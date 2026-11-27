@@ -2874,6 +2874,9 @@ class Emulator:
                 'SBDisablePhoneRelaunch': True,
             },
         }
+        if self.firmware == IOS6:
+            # The stock iOS 6 Setup app records these when completing its setup flow.
+            preferences['com.apple.purplebuddy'].update(SetupVersion=2, SetupFinishedAllSteps=True)
         for domain, values in preferences.items():
             path = f'/var/mobile/Library/Preferences/{domain}.plist'
             with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
