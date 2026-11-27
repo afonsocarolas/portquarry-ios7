@@ -49,7 +49,8 @@ def answer_udp(sock):
 
 def main(path):
     image = read_image(path)
-    assert Emulator().run(image, None, [str(path), '0', '0', '0', '0'], 2_000_000) == 0
+    offline = Emulator().run(image, None, [str(path), '0', '0', '0', '0'], 2_000_000)
+    assert offline == 0, f'ARM guest offline socket probe exited with {offline}'
     with ExitStack() as stack:
         tcp4 = stack.enter_context(listener(socket.AF_INET, socket.SOCK_STREAM, '127.0.0.1'))
         udp4 = stack.enter_context(listener(socket.AF_INET, socket.SOCK_DGRAM, '127.0.0.1'))

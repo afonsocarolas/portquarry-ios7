@@ -148,11 +148,39 @@ static int accept_loopback(void) {
     return CALL(6, connection) || CALL(6, client) || CALL(6, listener) ? 8 : 0;
 }
 
+static int local_socketpairs(void) {
+    int streams[2], packets[2];
+    if (CALL(135, 1, 1, 0, ADDRESS(streams)) || CALL(135, 1, 2, 0, ADDRESS(packets)))
+        return 1;
+    char data = 'A';
+    if (CALL(4, streams[0], ADDRESS(&data), 1) != 1 || CALL(4, packets[0], ADDRESS(&data), 1) != 1)
+        return 2;
+    data = 'B';
+    if (CALL(4, packets[0], ADDRESS(&data), 1) != 1)
+        return 3;
+    u32 readers = (1u << streams[1]) | (1u << packets[1]);
+    u32 ready = readers;
+    int timeout[2] = {0, 0};
+    if (CALL(93, packets[1] + 1, ADDRESS(&ready), 0, 0, ADDRESS(timeout)) != 2 || ready != readers)
+        return 4;
+    char response[2];
+    if (CALL(3, streams[1], ADDRESS(response), sizeof response) != 1 || response[0] != 'A')
+        return 5;
+    if (CALL(3, packets[1], ADDRESS(response), sizeof response) != 1 || response[0] != 'A'
+        || CALL(3, packets[1], ADDRESS(response), sizeof response) != 1 || response[0] != 'B')
+        return 6;
+    return CALL(6, streams[0]) || CALL(6, streams[1]) || CALL(6, packets[0]) || CALL(6, packets[1]) ? 7 : 0;
+}
+
 int network_test(int argc, const char **argv) {
     if (argc != 5)
         return 100;
-    if (port_number(argv[1]) == 0)
-        return CALL(97, 2, 1, 0) == -47 ? 0 : 101;  // EAFNOSUPPORT
+    if (port_number(argv[1]) == 0) {
+        if (CALL(97, 2, 1, 0) != -47)  // EAFNOSUPPORT
+            return 101;
+        int result = local_socketpairs();
+        return result ? 101 + result : 0;
+    }
     int result = tcp(2, port_number(argv[1]), 0);
     if (result)
         return 10 + result;
