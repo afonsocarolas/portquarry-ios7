@@ -65,12 +65,14 @@ class MobileDisplay:
             return False
 
     @staticmethod
-    def valid_open(body, task):
+    def open_type(body, task):
         if (len(body) != 52 or body[28:36] != NDR or body[40:48] != NDR or any(body[16:24])
-                or body[27] != 1 or any(body[36:40]) or any(body[48:])):
-            return False
+                or body[27] != 1 or any(body[48:])):
+            return None
         count, owner = struct.unpack_from('<2I', body)
-        return count == 2 and owner == task and body[14:16] == b'\x13\0'
+        if count == 2 and owner == task and body[14:16] == b'\x13\0':
+            return struct.unpack_from('<I', body, 36)[0]
+        return None
 
     def call(self, body, trace):
         request = IOCall.parse(body)

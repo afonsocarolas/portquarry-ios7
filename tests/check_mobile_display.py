@@ -4,13 +4,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from guest_surfaces import BGRA, Surface
+from guest_surfaces import BGRA, GuestSurfaces, Surface
 from mobile_display import IO_BAD_ARGUMENT, IO_NOT_SUPPORTED, NDR, MobileDisplay
 
 
-def call(selector, words, data=b''):
+def call(selector, words, data=b'', *, bytes_out=0):
     return (NDR + struct.pack('<3I', selector, 0, len(data)) + data + bytes(-len(data) % 4)
-            + bytes(16) + struct.pack('<2I', 0, words) + bytes(16))
+            + bytes(16) + struct.pack('<2I', bytes_out, words) + bytes(16))
 
 
 display = MobileDisplay()
@@ -53,4 +53,19 @@ assert struct.unpack_from('<2Q7I', wide, 0) == (
 )
 assert struct.unpack_from('<H2B', wide, 0x38) == (4, 1, 1)
 
-print('PASS: iPhone 4 display queries and frame swaps use the ARMv7 IOKit ABI')
+owner = 0x10b
+open_body = struct.pack('<IIIHBB', 2, owner, 0, 0, 19, 0) + struct.pack('<II4B', 0, 0, 0, 0, 0, 1)
+open_body += NDR + struct.pack('<I', surface.identifier) + NDR + bytes(4)
+assert MobileDisplay.open_type(open_body, owner) == surface.identifier
+assert MobileDisplay.open_type(open_body, owner + 4) is None
+
+surfaces = GuestSurfaces(None, None, wide_addresses=True)
+surfaces.surfaces[surface.identifier] = surface
+shared = surfaces.export_port(surface.identifier)
+assert shared is not None
+assert surfaces.export_port(0) is None
+assert shared.call(call(0, 0, bytes_out=len(wide)), trace) == (
+    NDR + struct.pack('<2I', 0, len(wide)) + wide + bytes(12)
+)
+
+print('PASS: iPhone 4 display queries, frame swaps, and IOSurface ports use the ARMv7 IOKit ABI')

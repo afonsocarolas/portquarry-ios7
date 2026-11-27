@@ -4048,15 +4048,23 @@ class Emulator:
                 reply_bits |= 0x80000000
                 payload = struct.pack('<IIIBBBB', 1, address, len(xml), 1, 0, 0, 1) + NDR + struct.pack('<I', len(xml))
         elif message_id == 2862 and remote in self.io_services:  # io_service_open_extended
-            if not MobileDisplay.valid_open(data, TASK_PORT):
+            client_type = MobileDisplay.open_type(data, TASK_PORT)
+            if client_type is None:
                 return None
             client = self.io_services[remote]
-            connection = self.allocate_port()
-            self.io_connections[connection] = client
-            self.send_rights[connection] += 1
-            self.log(f'IOKit {type(client).__name__} opened -> 0x{connection:x}')
-            reply_bits |= 0x80000000
-            payload = struct.pack('<IIIHBB', 1, connection, 0, 0, 17, 0) + NDR + bytes(4)
+            if client_type:
+                client = self.surfaces.export_port(client_type) if client is self.surfaces else None
+            if client is None:
+                payload = NDR + struct.pack('<I', IO_NOT_SUPPORTED)
+            else:
+                if client_type:
+                    self.log(f'IOSurface exported {client_type} as a Mach port')
+                connection = self.allocate_port()
+                self.io_connections[connection] = client
+                self.send_rights[connection] += 1
+                self.log(f'IOKit {type(client).__name__} opened -> 0x{connection:x}')
+                reply_bits |= 0x80000000
+                payload = struct.pack('<IIIHBB', 1, connection, 0, 0, 17, 0) + NDR + bytes(4)
         elif message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT):
             registration = self.power.register(data, self.receive_rights, self.mig_string, self.allocate_port)
             if registration is None:

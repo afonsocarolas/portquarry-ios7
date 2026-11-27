@@ -43,6 +43,20 @@ class Surface:
         return bytes(data)
 
 
+class SurfacePort:
+    def __init__(self, surface):
+        self.surface = surface
+
+    def call(self, body, trace):
+        request = IOCall.parse(body)
+        if request is None:
+            return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+        if request.selector == 0 and not request.scalars and not request.data and request.bytes_out == 0x548:
+            trace(f'IOSurface imported {self.surface.identifier} from a Mach port')
+            return request.reply(data=self.surface.client_info(wide_addresses=True))
+        return NDR + struct.pack('<I', IO_NOT_SUPPORTED)
+
+
 class GuestSurfaces:
     def __init__(self, allocate, write, *, wide_addresses=False):
         self.allocate = allocate
@@ -57,6 +71,11 @@ class GuestSurfaces:
             return plistlib.loads(xml, fmt=plistlib.FMT_XML) == {'IONameMatch': SURFACE_CLASS.decode()}
         except (ValueError, plistlib.InvalidFileException):
             return False
+
+    def export_port(self, identifier):
+        if self.wide_addresses and (surface := self.surfaces.get(identifier)) is not None:
+            return SurfacePort(surface)
+        return None
 
     def create(self, width, height, stride, bytes_per_element, pixel_format, size=None):
         size = height * stride if size is None else size
