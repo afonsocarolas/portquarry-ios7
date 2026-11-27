@@ -48,6 +48,7 @@ from guest_launch import LAUNCH_SOCKET
 from guest_memory import FileView, MachMemoryEntry, SharedDescriptor, SharedMemory
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
+from guest_render import prepare_ios6_renderer
 from guest_dns import DNS_PATH, open_resolver
 from guest_trust import (ERR_SEC_NOT_AVAILABLE, ERR_SEC_UNIMPLEMENTED, MAX_TRUST_BYTES, SECURITY_SERVICE,
                          TRUST_EVALUATE, TRUST_REPLY, TRUST_REQUEST, TrustService, firmware_anchors, read_trust_anchor)
@@ -529,6 +530,9 @@ class Emulator:
         try:
             if self.network and self.device_info is not None:
                 self.load_trust_service()
+            if (self.firmware == IOS6 and dyld and main.entry and not self.stop_at_entry
+                    and (self.frame is not None or self.stop_on_notify == b'com.apple.springboard.bootedcleanly')):
+                prepare_ios6_renderer(self, self.guest_path(CACHE_PATH), main.entry)
             self.execute(entry, limit)
         except UcError as exc:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
@@ -2596,7 +2600,6 @@ class Emulator:
                 self.shared_memory.seed(CAPABILITIES, struct.pack('<I', len(data) + 4) + data)
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
-            self.bootstrap_services[b'com.apple.CARenderServer'] = 0
 
     def load_trust_service(self):
         try:
