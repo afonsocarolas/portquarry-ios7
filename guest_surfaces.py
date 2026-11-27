@@ -8,6 +8,9 @@ from mobile_display import IO_BAD_ARGUMENT, IO_NOT_SUPPORTED, NDR, IOCall
 
 SURFACE_CLASS = b'IOCoreSurfaceRoot'
 BGRA = int.from_bytes(b'BGRA', 'big')
+MAX_DIMENSION = 8192
+MAX_ELEMENT_BYTES = 16
+MAX_ALLOCATION = 64 * 1024 * 1024
 
 
 @dataclass
@@ -22,6 +25,7 @@ class Surface:
     pixel_format: int
     shared_info: int
     seed: int = 0
+    use_count: int = 0
 
     def client_info(self, *, wide_addresses=False):
         if wide_addresses:
@@ -79,9 +83,9 @@ class GuestSurfaces:
         if type(stride) is not int:
             return None
         size = properties.get('IOSurfaceAllocSize', stride * height)
-        if (type(size) is not int or not 0 < width <= 8192 or not 0 < height <= 8192
-                or not 0 < element <= 16 or not 0 <= pixel_format <= 0xffffffff
-                or not width * element <= stride or not stride * height <= size <= 64 * 1024 * 1024):
+        if (type(size) is not int or not 0 < width <= MAX_DIMENSION or not 0 < height <= MAX_DIMENSION
+                or not 0 < element <= MAX_ELEMENT_BYTES or not 0 <= pixel_format <= 0xffffffff
+                or not width * element <= stride or not stride * height <= size <= MAX_ALLOCATION):
             return None
         return self.create(width, height, stride, element, pixel_format, size)
 
@@ -104,6 +108,24 @@ class GuestSurfaces:
             surface = self.surfaces.get(request.scalars[0])
             if surface is not None:
                 return request.reply(data=surface.client_info(wide_addresses=self.wide_addresses))
+        if self.wide_addresses and not request.data:
+            if request.selector == 16 and not request.scalars and request.bytes_out == 20:
+                # Offset and row alignment masks, followed by the row, width, and height limits.
+                limits = (4095, 63, MAX_ALLOCATION, MAX_DIMENSION, MAX_DIMENSION)
+                return request.reply(data=struct.pack('<5I', *limits))
+            if request.selector in (17, 18, 25) and len(request.scalars) == 1:
+                surface = self.surfaces.get(request.scalars[0])
+                if surface is None:
+                    return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+                if request.selector == 25:  # IOSurfaceIsTiled
+                    return request.reply(scalars=(0,))
+                # IOSurfaceIsInUse reads the global use count in the shared metadata.
+                count = surface.use_count + (1 if request.selector == 17 else -1)
+                if not 0 <= count <= 0xffffffff:
+                    return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+                surface.use_count = count
+                self.write(surface.shared_info + 12, struct.pack('<I', count))
+                return request.reply()
         if request.selector in (2, 3) and not request.scalars and len(request.data) == 12:
             identifier, options, _ = struct.unpack('<3I', request.data)
             surface = self.surfaces.get(identifier)

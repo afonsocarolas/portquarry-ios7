@@ -45,7 +45,7 @@ from firmware_profile import (
 from guest_files import GuestDirectory, GuestFiles
 from guest_gles import GuestGLES1, verify_gles_cache
 from guest_installation import (
-    INSTALL_MESSAGE, INSTALL_SERVICE, INSTALL_XPC_CONNECT, INSTALL_XPC_MESSAGE, GuestInstallation,
+    INSTALL_MESSAGE, INSTALL_SERVICE, XPC_CONNECT, XPC_MESSAGE, GuestInstallation,
     installation_xpc_data, installation_xpc_message,
 )
 from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM_EVENT_SERVICE, GuestInput
@@ -65,6 +65,7 @@ from guest_trust import (ERR_SEC_NOT_AVAILABLE, ERR_SEC_UNIMPLEMENTED, MAX_TRUST
 from guest_socket import (AF_INET, AF_INET6, AF_LOCAL, MSG_DONTWAIT, NONBLOCK, LocalSocket, NetworkSocket,
                           SocketWait, guest_message_flags, host_message_flags, pack_address, socket_address)
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
+from guest_webbookmarks import BOOKMARKS_SERVICE, GuestWebBookmarks
 from guest_wifi import GuestWiFi, WIFI_SERVICE
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 from mobile_display import DISPLAY_CLASS, IO_NOT_SUPPORTED, MobileDisplay
@@ -294,7 +295,7 @@ class Emulator:
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
-                 host_gles1=False):
+                 host_gles1=False, initial_event=None):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -352,7 +353,9 @@ class Emulator:
         self.trust_service = None
         self.installation = None
         self.install_port = None
-        self.host_input = GuestInput(input_fd, self.app_exited if launch_job else None) if input_fd is not None else None
+        self.web_bookmarks = None
+        self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None, initial_event=initial_event)
+                           if input_fd is not None or initial_event is not None else None)
         self.display = None
         self.surfaces = None
         self.default_surface = None
@@ -2754,6 +2757,9 @@ class Emulator:
         self.installation = GuestInstallation(self.filesystem)
         self.install_port = self.allocate_port()
         self.bootstrap_services[INSTALL_SERVICE] = self.install_port
+        if self.firmware == IOS6 and BOOKMARKS_SERVICE not in self.bootstrap_services:
+            self.web_bookmarks = GuestWebBookmarks(self.allocate_port())
+            self.bootstrap_services[BOOKMARKS_SERVICE] = self.web_bookmarks.port
         if self.firmware == IOS6 and self.network:
             self.wifi = GuestWiFi(self, self.disconnect_guest_network)
             self.bootstrap_services[WIFI_SERVICE] = self.wifi.port
@@ -2910,6 +2916,8 @@ class Emulator:
             del self.receive_rights[name]
             if self.installation is not None:
                 self.installation.channels.pop(name, None)
+            if self.web_bookmarks is not None:
+                self.web_bookmarks.close_channel(name)
             self.mach_timers.pop(name, None)
             self.send_once = {alias: port for alias, port in self.send_once.items() if port != name}
             self.notifications.remove_port(name)
@@ -3438,16 +3446,29 @@ class Emulator:
                  f'bits=0x{bits:x}, size={len(data)})')
         if self.wifi is not None and self.wifi.handles(remote) and self.send_rights[remote]:
             return self.wifi.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
+        if self.web_bookmarks is not None:
+            if remote == self.web_bookmarks.port and self.send_rights[remote]:
+                if bits != 0x80000013 or local or message_id != XPC_CONNECT:
+                    return MACH_SEND_INVALID_DATA
+                return self.open_xpc_channel(data[MSG_HEADER.size:], self.web_bookmarks.channels)
+            if remote in self.web_bookmarks.channels:
+                if not self.send_rights[remote]:
+                    return MACH_SEND_INVALID_DEST
+                if bits != 0x13 or local or message_id != XPC_MESSAGE:
+                    return MACH_SEND_INVALID_DATA
+                if self.web_bookmarks.request(remote, data[MSG_HEADER.size:], self.log):
+                    return 0
+                return MACH_SEND_INVALID_DATA
         if remote == self.install_port and self.send_rights[remote]:
-            if self.firmware == IOS6 and bits == 0x80000013 and not local and message_id == INSTALL_XPC_CONNECT:
-                return self.open_installation_xpc_channel(data[MSG_HEADER.size:])
+            if self.firmware == IOS6 and bits == 0x80000013 and not local and message_id == XPC_CONNECT:
+                return self.open_xpc_channel(data[MSG_HEADER.size:], self.installation.channels)
             if bits != 0x80000013 or local or message_id != INSTALL_MESSAGE:
                 return MACH_SEND_INVALID_DATA
             return self.installation_request(data[MSG_HEADER.size:])
         if self.installation is not None and remote in self.installation.channels:
             if not self.send_rights[remote]:
                 return MACH_SEND_INVALID_DEST
-            if bits != 0x13 or local or message_id != INSTALL_XPC_MESSAGE:
+            if bits != 0x13 or local or message_id != XPC_MESSAGE:
                 return MACH_SEND_INVALID_DATA
             return self.installation_xpc_request(remote, data[MSG_HEADER.size:])
         if remote == self.security_port and self.send_rights[remote]:
@@ -3557,7 +3578,7 @@ class Emulator:
         self.enqueue_mach_message(port, header + body, kernel=True)
         self.log(f'guest securityd reply {status}, {len(data)} bytes')
 
-    def open_installation_xpc_channel(self, data):
+    def open_xpc_channel(self, data, channels):
         if len(data) != 28:
             return MACH_SEND_INVALID_DATA
         (count, server, _, _, server_right, server_kind, receiver, _, _, receiver_right,
@@ -3570,7 +3591,7 @@ class Emulator:
         self.move_port_member(server, 0)
         self.transferred_receivers[server] = receiver
         self.receive_rights[receiver].make_send_count += 1
-        self.installation.channels[server] = receiver
+        channels[server] = receiver
         return 0
 
     def installation_xpc_request(self, server, data):
@@ -3588,7 +3609,7 @@ class Emulator:
             encoded = installation_xpc_message(dumps_plist15(response))
         except ValueError:
             return MACH_SEND_INVALID_DATA
-        header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(encoded), 0, receiver, 0, INSTALL_XPC_MESSAGE)
+        header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(encoded), 0, receiver, 0, XPC_MESSAGE)
         self.enqueue_mach_message(port, header + encoded)
         return 0
 

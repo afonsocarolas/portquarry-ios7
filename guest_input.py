@@ -5,22 +5,25 @@ import select
 import struct
 import time
 from collections import deque
+from urllib.parse import urlsplit
 
 
 SYSTEM_EVENT_SERVICE = b'PurpleSystemEventPort'
 SYSTEM_APP_EVENT_SERVICE = b'PurpleSystemAppPort'
 GRAPHICS_EVENT_MESSAGE = 123
+OPEN_URL_EVENT = 2006
+MAX_OPEN_URL = 4096
 EVENT_RECORD = struct.Struct('<2I4fIQ4I')
 BUTTON_EVENTS = {b'home': 1000, b'power': 1010}
 TOUCH_PHASES = {b'down': 1, b'move': 2, b'up': 6, b'cancel': 8}
 
 
 class GuestInput:
-    def __init__(self, descriptor, app_exit=None):
+    def __init__(self, descriptor, app_exit=None, *, initial_event=None):
         self.descriptor = descriptor
         self.app_exit = app_exit
         self.buffer = b''
-        self.pending = deque()
+        self.pending = deque(() if initial_event is None else (initial_event,))
         self.touch_active = False
         self.touch_identity = 0
 
@@ -82,3 +85,13 @@ class GuestInput:
     @staticmethod
     def record(kind, x=0.0, y=0.0, payload=b'', *, sender=42):
         return EVENT_RECORD.pack(kind, 0, 0.0, 0.0, x, y, 0, time.monotonic_ns(), 0, 0, sender, len(payload)) + payload
+
+
+def open_url_event(url):
+    if not url.isascii() or len(url) > MAX_OPEN_URL or any(ord(char) <= 32 or ord(char) == 127 for char in url):
+        raise ValueError('expected an ASCII HTTP or HTTPS URL of at most 4096 bytes')
+    target = urlsplit(url)
+    if target.scheme not in ('http', 'https') or not target.hostname:
+        raise ValueError('expected an absolute HTTP or HTTPS URL')
+    # The original iOS 6 GSEventSendApplicationOpenURL puts the UTF-8 URL after two zero words.
+    return GuestInput.record(OPEN_URL_EVENT, payload=bytes(8) + url.encode('ascii') + b'\0', sender=0)

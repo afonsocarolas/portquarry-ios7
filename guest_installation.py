@@ -6,8 +6,8 @@ from pathlib import PurePosixPath
 
 INSTALL_SERVICE = b'com.apple.mobile.installd'
 INSTALL_MESSAGE = 0xac7450
-INSTALL_XPC_CONNECT = 0x77303074  # 'w00t' in the guest's XPC connection code
-INSTALL_XPC_MESSAGE = 0x10000000
+XPC_CONNECT = 0x77303074  # 'w00t' in the guest's XPC connection code
+XPC_MESSAGE = 0x10000000
 XPC_OBJECT_HEADER = struct.Struct('<5I')
 XPC_DATA_HEADER = struct.Struct('<2I')
 XPC_MAGIC = 0x58504321
