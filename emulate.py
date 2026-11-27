@@ -23,6 +23,7 @@ from collections import Counter, deque
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 
 from unicorn import (
     Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_INTR,
@@ -104,6 +105,7 @@ CALENDAR_CLOCK_PORT = 0x11B
 IO_MASTER_PORT = 0x11F
 NOTIFY_PORT = 0x123
 TASK_NAME_PORT = 0x127
+VIRTUAL_PLATFORM_UUID = uuid5(NAMESPACE_URL, "portquarry:virtual-device:iPhone3,1").bytes
 DEVICE_TREE = {
     b'IODeviceTree:/': {b'model': b'iPhone3,1\0', b'compatible': b'N90AP\0iPhone3,1\0AppleARM\0'},
     b'IODeviceTree:/chosen': {b'display-rotation': bytes(4), b'display-scale': bytes(4)},
@@ -1312,6 +1314,12 @@ class Emulator:
                 name = self.cstring(args[0])
                 self.log(f'BSD rmdir({name!r})')
                 self.filesystem.rmdir(name)
+                return 0, False
+            case 142:  # gethostuuid
+                address, timeout = args[:2]
+                self.cpu.mem_read(timeout, 8)  # XNU copies in the ARM32 timespec before returning the UUID.
+                self.cpu.mem_write(address, VIRTUAL_PLATFORM_UUID)
+                self.log('BSD gethostuuid()')
                 return 0, False
             case 153 | 154 | 414 | 415:  # pread and pwrite, including the nocancel forms
                 return self.positioned_io(*args[:5], write=syscall in (154, 415))

@@ -367,6 +367,13 @@ void start(void) {
     expect(CALL(60, 010027) == 022, 146);
     expect(CALL(60, 022) == 027, 147);
     expect(CALL(0x80000000u, ADDR(start), 4, 0, 0) == 0, 148);
+    u32 platform_uuid[4] = {0}, second_uuid[4] = {0};
+    expect(CALL(142, ADDR(platform_uuid), ADDR(immediate)) == 0, 149);
+    expect(CALL(142, ADDR(second_uuid), ADDR(immediate)) == 0, 150);
+    expect(platform_uuid[0] && platform_uuid[0] == second_uuid[0]
+           && platform_uuid[1] == second_uuid[1] && platform_uuid[2] == second_uuid[2]
+           && platform_uuid[3] == second_uuid[3], 151);
+    expect(CALL(142, ADDR(platform_uuid), 0) == -1 && CALL(142, 0, ADDR(immediate)) == -1, 152);
     guarded_file_roundtrip();
     event_roundtrip();
     vm_and_timer_roundtrip();
