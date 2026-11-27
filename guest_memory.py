@@ -8,6 +8,19 @@ import stat
 from tempfile import TemporaryFile
 
 
+def mappings_after_unmap(ranges, first, end):
+    remaining = []
+    for low, high in ranges:
+        if low < end and first < high:
+            if low < first:
+                remaining.append((low, first))
+            if end < high:
+                remaining.append((end, high))
+        else:
+            remaining.append((low, high))
+    return remaining
+
+
 class FileView:
     def __init__(self, file, offset, size):
         info = os.fstat(file.fileno())
@@ -23,16 +36,7 @@ class FileView:
         self.ranges = []
 
     def remove(self, first, end):
-        remaining = []
-        for low, high in self.ranges:
-            if low < end and first < high:
-                if low < first:
-                    remaining.append((low, first))
-                if end < high:
-                    remaining.append((end, high))
-            else:
-                remaining.append((low, high))
-        self.ranges = remaining
+        self.ranges = mappings_after_unmap(self.ranges, first, end)
 
 
 class SharedObject:
@@ -60,6 +64,22 @@ class SharedObject:
         if self.buffer is not None:
             self.buffer.close()
         self.file.close()
+
+
+class MachMemoryEntry(SharedObject):
+    def __init__(self, length, protection, purgeable):
+        super().__init__()
+        try:
+            self.truncate(length, length)
+        except OSError:
+            self.close()
+            raise
+        self.protection = protection
+        self.purge_state = 0 if purgeable else None  # VM_PURGABLE_NONVOLATILE
+        self.ranges = []
+
+    def remove(self, first, end):
+        self.ranges = mappings_after_unmap(self.ranges, first, end)
 
 
 class SharedDescriptor(io.RawIOBase):

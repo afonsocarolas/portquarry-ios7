@@ -45,7 +45,7 @@ from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM
 from guest_icons import seed_icon_cache
 from guest_key_store import KEY_STORE_PATH, GuestKeyStore
 from guest_launch import LAUNCH_SOCKET
-from guest_memory import FileView, SharedDescriptor, SharedMemory
+from guest_memory import FileView, MachMemoryEntry, SharedDescriptor, SharedMemory
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
 from guest_dns import DNS_PATH, open_resolver
@@ -282,6 +282,8 @@ class Emulator:
         if app_home is not None:
             self.filesystem.cwd = app_home
         self.shared_memory = SharedMemory()
+        self.memory_entries = {}
+        self.memory_entry_bytes = 0
         self.file_views = []
         self.root = self.filesystem.root
         self.files = {0: ConsoleDevice(), 1: ConsoleDevice(sys.stdout.buffer), 2: ConsoleDevice(sys.stderr.buffer)}
@@ -541,6 +543,8 @@ class Emulator:
                     self.cpu.mem_unmap(start, end - start)
                 view.buffer.close()
             self.shared_memory.close()
+            for entry in self.memory_entries.values():
+                entry.close()
             self.filesystem.close()
         if self.reached_checkpoint():
             return 0
@@ -2348,7 +2352,7 @@ class Emulator:
         self.next_mapping = start + size
         return start
 
-    def map_guest_vm(self, address, size, mask, flags, protection, maximum):
+    def map_guest_vm(self, address, size, mask, flags, protection, maximum, *, shared_pointer=None):
         flags &= 0x00ffffff  # The upper byte is a Darwin VM allocation tag.
         if (not size or mask & (mask + 1) or flags & ~1
                 or maximum & ~UC_PROT_ALL or protection & ~maximum):
@@ -2359,18 +2363,71 @@ class Emulator:
         try:
             if flags & 1:  # VM_FLAGS_ANYWHERE
                 address = self.map_anonymous(size, protection, alignment=max(mask + 1, PAGE),
-                                             minimum=address)
+                                             minimum=address, shared_pointer=shared_pointer)
             else:
                 address &= -PAGE
                 if not PAGE <= address <= 2**32 - rounded or address & mask:
                     return 1, 0  # KERN_INVALID_ADDRESS
-                self.cpu.mem_map(address, rounded, protection)
+                if shared_pointer is None:
+                    self.cpu.mem_map(address, rounded, protection)
+                else:
+                    self.cpu.mem_map_ptr(address, rounded, protection, shared_pointer)
         except (OSError, UcError):
             return 3, 0  # KERN_NO_SPACE
         if maximum != UC_PROT_ALL:
             self.vm_max_protection.update(dict.fromkeys(range(address, address + rounded, PAGE), maximum))
         self.log(f'Mach vm_map(size=0x{size:x}, mask=0x{mask:x}) -> 0x{address:x}')
         return 0, address
+
+    def make_memory_entry(self, size, offset, permission, parent):
+        named_create, purgeable = 0x20000, 0x40000
+        protection = permission & UC_PROT_ALL
+        if (parent or offset or not permission & named_create
+                or permission & ~(named_create | purgeable | UC_PROT_ALL)
+                or (permission & purgeable and not protection & UC_PROT_WRITE)):
+            return 4, 0, 0
+        rounded = (size + PAGE - 1) & -PAGE
+        if not rounded:
+            return 0, 0, 0
+        if rounded > MEMORY_SIZE - self.memory_entry_bytes:
+            return 3, 0, 0
+        try:
+            entry = MachMemoryEntry(rounded, protection, bool(permission & purgeable))
+        except OSError:
+            return 3, 0, 0
+        port = self.allocate_port()
+        self.send_rights[port] = 1
+        self.memory_entries[port] = entry
+        self.memory_entry_bytes += rounded
+        self.log(f'Mach mach_make_memory_entry_64(size=0x{rounded:x}, permission=0x{permission:x}) -> 0x{port:x}')
+        return 0, port, rounded
+
+    def map_guest_memory_entry(self, port, offset, copy, address, size, mask, flags, protection, maximum):
+        entry = self.memory_entries.get(port)
+        rounded = (size + PAGE - 1) & -PAGE
+        if (entry is None or not self.send_rights[port] or not rounded
+                or offset % PAGE or offset + rounded > entry.length):
+            return 4, 0
+        if (protection | maximum) & ~entry.protection:
+            return 2, 0  # KERN_PROTECTION_FAILURE
+        pointer = None if copy else entry.pointer(offset)
+        status, address = self.map_guest_vm(address, size, mask, flags, protection, maximum,
+                                            shared_pointer=pointer)
+        if status:
+            return status, 0
+        if copy:
+            for start in range(0, rounded, MAX_IO):
+                self.cpu.mem_write(address + start, entry.buffer[offset + start:offset + min(start + MAX_IO, rounded)])
+        else:
+            entry.ranges.append((address, address + rounded))
+        return 0, address
+
+    def release_unused_memory_entry(self, port):
+        entry = self.memory_entries.get(port)
+        if entry is not None and not self.send_rights[port] and not entry.ranges:
+            del self.memory_entries[port]
+            self.memory_entry_bytes -= entry.length
+            entry.close()
 
     def map_shared_memory(self, file, flags, offset, length, protection):
         backing = file.backing
@@ -2779,6 +2836,7 @@ class Emulator:
                 if rights[port]:
                     rights[port] -= 1
                     if rights is self.send_rights:
+                        self.release_unused_memory_entry(port)
                         self.notify_no_senders(port)
                     return 0
             return 15
@@ -2799,6 +2857,7 @@ class Emulator:
                     return 15
                 rights[port] += delta
                 if right == 0:
+                    self.release_unused_memory_entry(port)
                     self.notify_no_senders(port)
                 return 0
             return 4
@@ -2874,6 +2933,9 @@ class Emulator:
             if not view.ranges:
                 self.file_views.remove(view)
                 view.buffer.close()
+        for port, entry in tuple(self.memory_entries.items()):
+            entry.remove(low, high)
+            self.release_unused_memory_entry(port)
 
     def vm_regions(self, address, length):
         end = address + length
@@ -2963,6 +3025,16 @@ class Emulator:
         self.log(f'Mach vm_purgable_control(0x{address:x}, op={control}, state=0x{state:x})')
         if control not in (0, 1):
             return 4, 0
+        for entry in self.memory_entries.values():
+            if entry.purge_state is not None and any(start <= address < end for start, end in entry.ranges):
+                old = entry.purge_state
+                if control == 0:
+                    entry.purge_state = state & 3
+                    if entry.purge_state == 2 and old != 2:
+                        for start in range(0, entry.length, MAX_IO):
+                            end = min(start + MAX_IO, entry.length)
+                            entry.buffer[start:end] = bytes(end - start)
+                return 0, old
         layout = next(((start, end, old) for start, (end, old) in self.purgeable_memory.items()
                        if start <= address < end), None)
         if layout is None:
@@ -3130,7 +3202,8 @@ class Emulator:
                     and remote not in self.io_connections):
                 return MACH_SEND_INVALID_DEST
         complex_request = ((remote, message_id) in ((BOOTSTRAP_PORT, 403), (TASK_PORT, SEMAPHORE_DESTROY),
-                                                   (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION), (TASK_PORT, 3812))
+                                                   (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION), (TASK_PORT, 3812),
+                                                   (TASK_PORT, 3825), (TASK_PORT, 3826), (TASK_PORT, 4811))
                            or (message_id == 2862 and remote in self.io_services)
                            or (message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT))
                            or (remote == NOTIFY_PORT and bits & 0x80000000))
@@ -3792,18 +3865,36 @@ class Emulator:
             ndr, source, length, target = struct.unpack('<8s3I', data)
             status = self.vm_copy(source, length, target) if ndr == NDR else 4
             payload = NDR + struct.pack('<I', status)
-        elif route == (TASK_PORT, 3812):  # vm_map
-            if len(data) != 60:
+        elif remote == TASK_PORT and message_id in (3812, 3826, 4811):  # vm_map / vm_map_64 / mach_vm_map
+            layout = {3812: '<IIIHBB8s9I', 3826: '<IIIHBB8s4IQ4I', 4811: '<IIIHBB8s3QIQ4I'}[message_id]
+            if len(data) != struct.calcsize(layout):
                 return None
             (count, object_port, _, _, disposition, kind, ndr, address, size, mask, flags,
-             offset, copy, protection, maximum, inheritance) = struct.unpack('<IIIHBB8s9I', data)
+             offset, copy, protection, maximum, inheritance) = struct.unpack(layout, data)
             if count != 1 or kind or disposition not in (17, 19) or ndr != NDR:
                 return None
-            if object_port or offset or copy not in (0, 1) or inheritance not in (0, 1, 2):
+            if copy not in (0, 1) or inheritance not in (0, 1, 2) or (not object_port and offset):
                 status, result = 4, 0
+            elif object_port:
+                status, result = self.map_guest_memory_entry(object_port, offset, copy, address, size, mask, flags,
+                                                             protection, maximum)
             else:
                 status, result = self.map_guest_vm(address, size, mask, flags, protection, maximum)
-            payload = NDR + (struct.pack('<I', status) if status else struct.pack('<2I', 0, result))
+            payload = NDR + struct.pack('<I', status)
+            if not status:
+                payload += struct.pack('<Q' if message_id == 4811 else '<I', result)
+        elif route == (TASK_PORT, 3825):  # mach_make_memory_entry_64
+            if len(data) != 44:
+                return None
+            count, parent, _, _, disposition, kind, ndr, size, offset, permission = struct.unpack('<IIIHBB8sQQI', data)
+            if count != 1 or kind or disposition not in (17, 19) or ndr != NDR:
+                return None
+            status, port, size = self.make_memory_entry(size, offset, permission, parent)
+            if status:
+                payload = NDR + struct.pack('<I', status)
+            else:
+                reply_bits |= 0x80000000
+                payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0) + NDR + struct.pack('<Q', size)
         elif route == (TASK_PORT, 3830):  # vm_purgable_control
             if len(data) != 20:
                 return None
