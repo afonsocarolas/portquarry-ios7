@@ -125,6 +125,8 @@ make settings-simulator FIRMWARE_ROOT="$ios6_dir/mount" SETTINGS_FRAME=build/ios
 
 `firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知、CoreGraphics 像素、原版 libSystem DNS 和「设置」的完整画面，并保存 `build/ios6-settings.png`。它还运行 `settings-interaction-smoke`，给原版「设置」发送触摸，并从客体画面验证「勿扰模式」完成关闭、开启、恢复关闭的切换。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。
 
+手动验证的页面、开关和仍缺失的系统服务记录在 [iOS 6 设置实测](docs/ios6-settings.md)。
+
 准备工具校验 10A403 的 IPSW SHA-1 `4553077c61fd9c487c906ee419d2159f807a00fb`，然后读取解密所需的根镜像 key。 [10A403 固件资料](https://theapplewiki.com/wiki/Keys:Sundance_10A403_(iPhone3,1))
 
 <details>
