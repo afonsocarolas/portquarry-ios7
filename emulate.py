@@ -634,7 +634,7 @@ class Emulator:
         now = time.monotonic()
         for thread in tuple(self.event_waiters):
             try:
-                value = thread.event_wait.poll(self.cpu, now)
+                value = thread.event_wait.poll(self.cpu, now, thread)
                 if value is None:
                     continue
                 error = False
@@ -1446,7 +1446,8 @@ class Emulator:
                 fd = self.free_fd()
                 if fd is None:
                     return errno.EMFILE, True
-                self.files[fd] = EventQueue(self.port_sets, self.mach_port_event, self.files.get, self.guest_processes)
+                self.files[fd] = EventQueue(self.port_sets, self.mach_port_event, self.files.get,
+                                            self.guest_processes, mach_receive=self.receive_mach_event)
                 self.file_status[fd] = 2
                 self.log(f'BSD kqueue() -> {fd}')
                 return fd, False
@@ -2245,7 +2246,7 @@ class Emulator:
             return errno.EBADF, True
         try:
             count = queue.submit(self.cpu, layout, changes, change_count, events, event_count,
-                                 args[fixed - 1], self.log)
+                                 args[fixed - 1], self.log, thread=self.thread)
         except UcError:
             return errno.EFAULT, True
         except ValueError as exc:
@@ -3438,6 +3439,17 @@ class Emulator:
             return None
         sequence, message, _ = port.messages[0]
         return sequence, struct.unpack_from('<I', message, 12)[0]
+
+    def receive_mach_event(self, name, address, capacity, options, thread):
+        if options >> 24 not in MACH_TRAILER_SIZES:
+            return MACH_RCV_INVALID_TRAILER, 0
+        port = self.mach_mailbox(name)
+        if port is None or not port.messages:
+            return MACH_RCV_TIMED_OUT, 0
+        size = len(port.messages[0][1])
+        now = time.monotonic()
+        wait = MachReceive(name, address, capacity, options, now)
+        return self.receive_mach_message(wait, now, thread), size
 
     def receive_mach_message(self, wait, now, thread):
         if ((wait.port not in self.receive_rights and wait.port not in self.port_sets)

@@ -279,6 +279,23 @@ static void semaphore_roundtrip(void) {
     expect(CALL(363, handshake_queue, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 66);
     expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, receiver, 0, 0) == 0
            && request[0] >> 31 && request[5] == 4243 && !request[6], 67);
+
+    int direct_queue = CALL(362, 0);
+    expect(direct_queue >= 3, 123);
+    u32 envelope[7] = {0x13, sizeof envelope, receiver, 0, 0, 4244, 0x5678};
+    expect(CALL(-31, ADDR(envelope), 1, sizeof envelope, 0, 0, 0, 0) == 0, 124);
+    struct event64 direct = {port_set, -8, ADD_CLEAR, 0x04000006, 0, 0x321, {ADDR(request), 16}};
+    expect(CALL(369, direct_queue, ADDR(&direct), 1, ADDR(&result64), 1, 0, ADDR(immediate)) == 1, 125);
+    expect(result64.fflags == 0x10004004 && result64.ext[1] == sizeof envelope, 126);
+    direct.ext[1] = sizeof request;
+    expect(CALL(369, direct_queue, ADDR(&direct), 1, ADDR(&result64), 1, 0, ADDR(immediate)) == 1, 127);
+    expect(result64.ident == port_set && result64.filter == -8 && !result64.fflags && !result64.data
+           && result64.udata == 0x321 && result64.ext[0] == ADDR(request)
+           && result64.ext[1] == sizeof envelope && request[3] == receiver && request[5] == 4244
+           && request[6] == 0x5678 && !request[7] && request[8] == 60, 128);
+    expect(CALL(369, direct_queue, 0, 0, ADDR(&result64), 1, 0, ADDR(immediate)) == 0, 129);
+    expect(CALL(6, direct_queue) == 0, 130);
+
     expect(CALL(-17, CALL(-28, 0), port_set) == 0, 68);
     expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port_set, 0, 0) == 0x10004002, 69);
     expect(CALL(-23, CALL(-28, 0), receiver, other_set) == 0, 83);

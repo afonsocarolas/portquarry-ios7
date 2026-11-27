@@ -1,4 +1,4 @@
-"""iOS 5's ARM kevent layouts and guest-owned event queues."""
+"""ARM Darwin kevent layouts and guest-owned event queues."""
 import errno
 import os
 import select
@@ -33,6 +33,8 @@ NOTE_EXIT = 0x80000000
 NOTE_REAP = 0x10000000
 NOTE_EXITSTATUS = 0x04000000
 NOTE_VM_PRESSURE = 0x80000000
+MACH_RCV_MSG = 0x02
+MACH_RCV_OPTIONS = MACH_RCV_MSG | 0x04 | 0xff000000  # Include MACH_RCV_LARGE and the trailer.
 MAX_EVENTS = 1024
 
 
@@ -43,8 +45,8 @@ class EventWait:
     capacity: int
     deadline: float | None
 
-    def poll(self, cpu, now):
-        count = self.queue.poll(cpu, self.address, self.capacity)
+    def poll(self, cpu, now, thread):
+        count = self.queue.poll(cpu, self.address, self.capacity, thread=thread)
         if count or (self.deadline is not None and now >= self.deadline):
             return count
         return None
@@ -63,6 +65,8 @@ class VMNote:
 class MachPortNote:
     flags: int
     udata: int
+    receive_options: int = 0
+    buffer: tuple = (0, 0)
     enabled: bool = True
     delivered: int | None = None
 
@@ -84,7 +88,7 @@ class ProcessNote:
 
 
 class EventQueue:
-    def __init__(self, port_sets, mach_event, descriptor, processes):
+    def __init__(self, port_sets, mach_event, descriptor, processes, *, mach_receive=None):
         self.backend = select.kqueue()
         self.layout = None
         self.vm_notes = {}
@@ -96,6 +100,7 @@ class EventQueue:
         self.process_notes = {}
         self.port_sets = port_sets
         self.mach_event = mach_event
+        self.mach_receive = mach_receive
         self.descriptor = descriptor
         self.processes = processes
 
@@ -183,12 +188,12 @@ class EventQueue:
         return 0
 
     def change(self, ident, filt, flags, fflags, data, udata, *extensions):
+        if filt == EVFILT_MACHPORT:
+            return self.change_mach_port(ident, flags, fflags, udata, extensions)
         if any(extensions):
             raise ValueError(f'unsupported kevent extensions for filter {filt}')
         if filt == EVFILT_VM:
             return self.change_vm(ident, flags, fflags, udata)
-        if filt == EVFILT_MACHPORT:
-            return self.change_mach_port(ident, flags, fflags, udata)
         if filt in (EVFILT_READ, EVFILT_WRITE):
             target = self.descriptor(ident)
             if isinstance(target, NetworkSocket):
@@ -265,7 +270,7 @@ class EventQueue:
             note.enabled = False
         return 0
 
-    def change_mach_port(self, ident, flags, fflags, udata):
+    def change_mach_port(self, ident, flags, fflags, udata, extensions):
         current = self.mach_notes.get(ident)
         if flags & EV_DELETE:
             if current is None:
@@ -273,12 +278,24 @@ class EventQueue:
             del self.mach_notes[ident]
             return 0
         if flags & EV_ADD:
-            if fflags or ident not in self.port_sets:
-                return errno.EINVAL if fflags else errno.ENOENT
-            current = MachPortNote(flags & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH), udata)
+            if ident not in self.port_sets:
+                return errno.ENOENT
+            if fflags:
+                if fflags & ~MACH_RCV_OPTIONS or not fflags & MACH_RCV_MSG or self.layout is not KEVENT64:
+                    return errno.EINVAL
+                if len(extensions) != 2 or any(not 0 < value < 2**32 for value in extensions):
+                    return errno.EINVAL
+                if self.mach_receive is None:
+                    return errno.ENOTSUP
+            elif any(extensions):
+                return errno.EINVAL
+            current = MachPortNote(flags & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH), udata,
+                                   fflags, extensions if fflags else (0, 0))
             self.mach_notes[ident] = current
         elif current is None:
             return errno.ENOENT
+        elif fflags or any(extensions):
+            return errno.EINVAL
         if flags & EV_ENABLE:
             current.enabled = True
         if flags & EV_DISABLE:
@@ -310,7 +327,7 @@ class EventQueue:
             note.enabled = False
         return 0
 
-    def submit(self, cpu, layout, changes, change_count, events, event_count, timeout, trace):
+    def submit(self, cpu, layout, changes, change_count, events, event_count, timeout, trace, *, thread=None):
         if change_count > MAX_EVENTS or event_count > MAX_EVENTS:
             raise OSError(errno.EINVAL, 'invalid kevent count')
         if (change_count and not changes) or (event_count and not events):
@@ -341,10 +358,10 @@ class EventQueue:
                     raise OSError(error, 'kevent change failed')
         if replies or not event_count:
             return replies
-        ready = self.poll(cpu, events, event_count)
+        ready = self.poll(cpu, events, event_count, thread=thread)
         return ready if ready or immediate else EventWait(self, events, event_count, wait_deadline)
 
-    def poll(self, cpu, address, capacity):
+    def poll(self, cpu, address, capacity, *, thread=None):
         if self.backend.closed:
             raise OSError(errno.EBADF, 'closed kqueue')
         ready = self.backend.control(None, capacity, 0)
@@ -376,7 +393,13 @@ class EventQueue:
             sequence, member = event
             if note.flags & EV_CLEAR and note.delivered == sequence:
                 continue
-            self.write(cpu, address, count, (ident, EVFILT_MACHPORT, note.flags, 0, member, note.udata))
+            status, extensions = 0, (0, 0)
+            if note.receive_options:
+                buffer, length = note.buffer
+                status, size = self.mach_receive(ident, buffer, length, note.receive_options, thread)
+                member, extensions = 0, (buffer, size)
+            self.write(cpu, address, count, (ident, EVFILT_MACHPORT, note.flags, status, member, note.udata),
+                       extensions=extensions)
             count += 1
             note.delivered = sequence
             if note.flags & EV_ONESHOT:
@@ -404,7 +427,7 @@ class EventQueue:
                     break
         return count
 
-    def write(self, cpu, address, index, fields):
+    def write(self, cpu, address, index, fields, *, extensions=(0, 0)):
         if self.layout is KEVENT64:
-            fields += (0, 0)
+            fields += extensions
         cpu.mem_write(address + index * self.layout.size, self.layout.pack(*fields))
