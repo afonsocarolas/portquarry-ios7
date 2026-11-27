@@ -6,6 +6,7 @@
 import argparse
 import base64
 import errno
+import fcntl
 import io
 import json
 import math
@@ -45,7 +46,8 @@ from guest_launch import LAUNCH_SOCKET
 from guest_memory import FileView, SharedDescriptor, SharedMemory
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
-from guest_socket import LocalSocket
+from guest_socket import (AF_INET, AF_INET6, MSG_DONTWAIT, NONBLOCK, LocalSocket, NetworkSocket,
+                          SocketWait, guest_message_flags, host_message_flags, pack_address, socket_address)
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 from mobile_display import DISPLAY_CLASS, IO_NOT_SUPPORTED, MobileDisplay
@@ -185,6 +187,7 @@ class GuestThread:
     terminated: bool = False
     event_wait: EventWait | None = None
     selection: 'DescriptorWait | None' = None
+    socket_wait: SocketWait | None = None
     flock: int = 0
     condition: int = 0
     condition_deadline: float | None = None
@@ -258,7 +261,7 @@ class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
-                 app_home=None, pid=42, timeout=5):
+                 app_home=None, pid=42, timeout=5, network=False):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -297,6 +300,7 @@ class Emulator:
         self.notifications = GuestNotify(self.handle_notification if stop_on_notify else None)
         self.device_info = None
         self.configured = configured
+        self.network = network
         self.installation = None
         self.install_port = None
         self.host_input = GuestInput(input_fd, self.app_exited if launch_job else None) if input_fd is not None else None
@@ -323,6 +327,7 @@ class Emulator:
         self.ready = deque()
         self.event_waiters = []
         self.selection_waiters = []
+        self.socket_waiters = []
         self.mach_waiters = []
         self.sleeping = []
         self.timed_semaphores = []
@@ -543,6 +548,7 @@ class Emulator:
             self.expire_mach_timers()
             self.wake_event_waiters()
             self.wake_descriptor_waiters()
+            self.wake_socket_waiters()
             self.expire_conditions()
             self.wake_mach_waiters()
             self.wake_sleeping_threads()
@@ -577,7 +583,8 @@ class Emulator:
 
             self.thread = thread
             thread.yielded = False
-            pending_wake = self.event_waiters or self.selection_waiters or self.host_input or self.thread_deadlines()
+            pending_wake = (self.event_waiters or self.selection_waiters or self.socket_waiters
+                            or self.host_input or self.thread_deadlines())
             quantum = min(limit, THREAD_QUANTUM) if self.ready or pending_wake else limit
             self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
             if self.exit_status is not None or self.reached_checkpoint():
@@ -589,7 +596,7 @@ class Emulator:
             if thread.returned:
                 queue.idle.append(thread)
             elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.selection or thread.flock or thread.condition
-                      or thread.mach_receive or thread.switch_deadline):
+                      or thread.socket_wait or thread.mach_receive or thread.switch_deadline):
                 self.ready.append(thread)
 
             queue = self.workqueue
@@ -618,28 +625,41 @@ class Emulator:
     def wait_for_guest_wake(self):
         deadlines = [self.deadline]
         backends = set()
+        read_filter, write_filter = select.KQ_FILTER_READ, select.KQ_FILTER_WRITE
         if self.host_input is not None and not self.host_input.pending and self.host_input.descriptor is not None:
-            backends.add(self.host_input.descriptor)
+            backends.add((self.host_input.descriptor, read_filter))
         for thread in self.event_waiters:
             wait = thread.event_wait
             if wait.deadline is not None:
                 deadlines.append(wait.deadline)
-            backends.update(wait.queue.backend_descriptors())
+            backends.update((fd, read_filter) for fd in wait.queue.backend_descriptors())
         for thread in self.selection_waiters:
             wait = thread.selection
             if wait.deadline is not None:
                 deadlines.append(wait.deadline)
-            for fd in wait.sets[0][1]:
-                file = self.files.get(fd)
-                if isinstance(file, EventQueue):
-                    backends.update(file.backend_descriptors())
+            for direction, (_, descriptors) in enumerate(wait.sets):
+                for fd in descriptors:
+                    file = self.files.get(fd)
+                    if direction == 0 and isinstance(file, EventQueue):
+                        backends.update((backend, read_filter) for backend in file.backend_descriptors())
+                    elif isinstance(file, NetworkSocket):
+                        if direction < 2:
+                            backends.add((file.fileno(), (read_filter, write_filter)[direction]))
+                        else:
+                            # Legacy iOS select exposes TCP urgent data on exceptfds.
+                            deadlines.append(time.monotonic() + 0.01)
+        for thread in self.socket_waiters:
+            wait = thread.socket_wait
+            if wait.deadline is not None:
+                deadlines.append(wait.deadline)
+            backends.add((wait.target.fileno(), (read_filter, write_filter)[wait.direction]))
         deadlines.extend(self.thread_deadlines())
         if not backends and len(deadlines) == 1:
             return False
         timeout = max(0, min(deadlines) - time.monotonic())
         if backends:
             with closing(select.kqueue()) as poller:
-                changes = [select.kevent(fd, select.KQ_FILTER_READ, select.KQ_EV_ADD) for fd in backends]
+                changes = [select.kevent(fd, filt, select.KQ_EV_ADD) for fd, filt in backends]
                 poller.control(changes, len(backends), timeout)
         else:
             time.sleep(timeout)
@@ -819,6 +839,8 @@ class Emulator:
                 result, error = errno.EBADF, True
             except OSError as exc:
                 result, error = exc.errno, True
+            except UcError:
+                result, error = errno.EFAULT, True
             self.write_bsd_result(cpu, result, error)
             return
         cpu.reg_write(UC_ARM_REG_R0, result)
@@ -841,6 +863,8 @@ class Emulator:
                 file = self.files.get(fd)
                 if file is None or isinstance(file, EventQueue) or self.file_status[fd] & 3 == 1:
                     return errno.EBADF, True
+                if isinstance(file, NetworkSocket):
+                    return self.socket_transfer(fd, address, count, 0, 0, 0, receive=True)
                 data = file.read(min(count, MAX_IO))
                 self.cpu.mem_write(address, bytes(data))
                 self.log(f'BSD read(fd={fd}, len={count}) -> {len(data)}')
@@ -866,6 +890,8 @@ class Emulator:
                 except UcError:
                     return errno.EFAULT, True
                 self.log(f'BSD write(fd={fd}, len={len(data)})')
+                if isinstance(file, NetworkSocket):
+                    return self.socket_io(fd, file, 1, lambda: file.backend.send(data))
                 return file.write(data), False
             case 5 | 398:
                 name, flags = self.cstring(args[0]), args[1]
@@ -937,6 +963,14 @@ class Emulator:
                 return self.socket_vectors(*args[:3], receive=syscall in (27, 401))
             case 29 | 403:  # recvfrom
                 return self.socket_transfer(*args[:6], receive=True)
+            case 30 | 404:  # accept
+                return self.socket_accept(*args[:3])
+            case 31 | 32:  # getpeername / getsockname
+                fd, address, length = args[:3]
+                file = self.network_descriptor(fd)
+                peer = file.backend.getpeername() if syscall == 31 else file.backend.getsockname()
+                self.write_socket_address(address, length, peer)
+                return 0, False
             case 33:  # access
                 name, mode = self.cstring(args[0]), args[1]
                 if mode & ~7:
@@ -991,6 +1025,15 @@ class Emulator:
                 fd, request = args[:2]
                 if fd not in self.files:
                     return errno.EBADF, True
+                file = self.files[fd]
+                if isinstance(file, NetworkSocket):
+                    if request == 0x8004667e:  # FIONBIO
+                        mode, = struct.unpack('<I', self.cpu.mem_read(args[2], 4))
+                        flags = self.file_status[fd] & ~NONBLOCK
+                        return self.fcntl(fd, 4, flags | (NONBLOCK if mode else 0))
+                    if request == 0x4004667f:  # FIONREAD
+                        self.cpu.mem_write(args[2], fcntl.ioctl(file.fileno(), request, bytes(4)))
+                        return 0, False
                 self.log(f'BSD ioctl(fd={fd}, request=0x{request:08x}) -> ENOTTY')
                 return errno.ENOTTY, True
             case 73:
@@ -1025,7 +1068,7 @@ class Emulator:
             case 95 | 408:  # fsync
                 fd = args[0]
                 file = self.files.get(fd)
-                if file is None or isinstance(file, (EventQueue, LocalSocket, RandomDevice, SharedDescriptor)):
+                if file is None or isinstance(file, (EventQueue, LocalSocket, NetworkSocket, RandomDevice, SharedDescriptor)):
                     return errno.EBADF, True
                 if isinstance(file, GuestDirectory):
                     directory = os.open(file.path, os.O_RDONLY | os.O_DIRECTORY)
@@ -1038,32 +1081,31 @@ class Emulator:
                 return 0, False
             case 97:  # socket
                 family, kind, protocol = args[:3]
-                if family != 1:  # AF_LOCAL
-                    return errno.EAFNOSUPPORT, True
-                if kind not in (1, 2) or protocol:
-                    return errno.EPROTONOSUPPORT, True
                 fd = self.free_fd()
                 if fd is None:
                     return errno.EMFILE, True
-                self.files[fd] = LocalSocket(kind)
+                if family == 1:  # AF_LOCAL
+                    if kind not in (1, 2) or protocol:
+                        return errno.EPROTONOSUPPORT, True
+                    file = LocalSocket(kind)
+                elif self.network and family in (AF_INET, AF_INET6):
+                    file = NetworkSocket(family, kind, protocol)
+                else:
+                    return errno.EAFNOSUPPORT, True
+                self.files[fd] = file
                 self.file_status[fd] = 2  # O_RDWR
-                self.log(f'BSD socket(AF_LOCAL, {kind}) -> {fd}')
+                self.log(f'BSD socket({family}, {kind}) -> {fd}')
                 return fd, False
             case 98 | 409:  # connect / connect_nocancel
+                return self.socket_connect(*args[:3])
+            case 104:  # bind
                 fd, address, length = args[:3]
-                if fd not in self.file_status:
-                    return errno.EBADF, True
-                if not isinstance(self.files.get(fd), LocalSocket):
-                    return errno.ENOTSOCK, True
-                if not 3 <= length <= 255:
-                    return errno.EINVAL, True
-                sock_addr = bytes(self.cpu.mem_read(address, min(length, 106)))
-                if sock_addr[1] != 1:
-                    return errno.EAFNOSUPPORT, True
-                path = sock_addr[2:].partition(b'\0')[0]
-                self.log(f'BSD connect(fd={fd}, path={path!r})')
-                launch = self.handle_launch_request if self.device_info is not None else None
-                self.files[fd].connect(path, self.device_info, self.log, launch)
+                file = self.network_descriptor(fd)
+                file.bind(self.read_socket_address(address, length, file.family))
+                return 0, False
+            case 106:  # listen
+                fd, backlog = args[:2]
+                self.network_descriptor(fd).backend.listen(min(backlog, 128))
                 return 0, False
             case 105 | 118:
                 return self.socket_option(*args[:5], read=syscall == 118)
@@ -1077,6 +1119,19 @@ class Emulator:
                     self.cpu.mem_write(timezone, bytes(8))
                 self.log('BSD gettimeofday()')
                 return (seconds if timeval else 0), False
+            case 120 | 411:  # readv
+                fd, address, count = args[:3]
+                file = self.network_descriptor(fd)
+                buffers, size = self.socket_buffers(address, count)
+                if not size:
+                    return 0, False
+
+                def read_vectors():
+                    data = file.backend.recv(size)
+                    self.write_vectors(buffers, data)
+                    return len(data)
+
+                return self.socket_io(fd, file, 0, read_vectors)
             case 128:  # rename
                 source, target = (self.cstring(arg) for arg in args[:2])
                 self.log(f'BSD rename({source!r}, {target!r})')
@@ -1090,6 +1145,9 @@ class Emulator:
                 file = self.files.get(args[0])
                 if file is None:
                     return errno.EBADF, True
+                if isinstance(file, NetworkSocket):
+                    file.backend.shutdown(args[1])
+                    return 0, False
                 if not isinstance(file, LocalSocket):
                     return errno.ENOTSOCK, True
                 file.shutdown(args[1])
@@ -1400,6 +1458,12 @@ class Emulator:
 
     def close_fd(self, fd):
         file = self.files.pop(fd)
+        if isinstance(file, NetworkSocket):
+            for queue in set(item for item in self.files.values() if isinstance(item, EventQueue)):
+                queue.close_descriptor(fd)
+            for thread in tuple(self.socket_waiters):
+                if thread.socket_wait.fd == fd:
+                    self.finish_socket_wait(thread, errno.EBADF, True)
         if not any(other is file for other in self.files.values()):
             file.close()
         self.file_status.pop(fd, None)
@@ -1453,9 +1517,11 @@ class Emulator:
                 file = self.files.get(fd)
                 if file is None:
                     raise OSError(errno.EBADF, 'invalid descriptor in guest select')
-                if direction == 2:
+                if isinstance(file, NetworkSocket):
+                    ready = file.ready(direction)
+                elif direction == 2:
                     continue
-                if isinstance(file, EventQueue):
+                elif isinstance(file, EventQueue):
                     ready = direction == 0 and file.pending_count()
                 elif isinstance(file, LocalSocket):
                     ready = file.service is not None and (
@@ -1548,7 +1614,7 @@ class Emulator:
             return errno.EBADF, True
         if isinstance(file, SharedDescriptor):
             key = file.backing
-        elif isinstance(file, (ConsoleDevice, EventQueue, LocalSocket, RandomDevice)):
+        elif isinstance(file, (ConsoleDevice, EventQueue, LocalSocket, NetworkSocket, RandomDevice)):
             return errno.ENOTSUP, True
         else:
             info = file.path.stat() if isinstance(file, GuestDirectory) else os.fstat(file.fileno())
@@ -1600,11 +1666,140 @@ class Emulator:
         if not lock.waiters and not lock.holders and key not in self.fd_locks.values():
             del self.file_locks[key]
 
-    def socket_option(self, fd, level, name, address, size, *, read):
-        if fd not in self.file_status:
+    def network_descriptor(self, fd):
+        file = self.files.get(fd)
+        if file is None:
+            raise OSError(errno.EBADF, 'invalid socket descriptor')
+        if not isinstance(file, NetworkSocket):
+            raise OSError(errno.ENOTSOCK, 'descriptor is not a network socket')
+        return file
+
+    def read_socket_address(self, pointer, length, family):
+        if not 2 <= length <= 255:
+            raise OSError(errno.EINVAL, 'invalid guest socket address length')
+        data = self.cpu.mem_read(pointer, length)
+        if data[1] != family:
+            raise OSError(errno.EAFNOSUPPORT, 'socket address does not match the socket family')
+        return socket_address(data)
+
+    def write_socket_address(self, pointer, length, address, capacity=None):
+        if not pointer:
+            return
+        if capacity is None:
+            capacity, = struct.unpack('<I', self.cpu.mem_read(length, 4))
+        data = pack_address(address)
+        if capacity and data:
+            self.cpu.mem_write(pointer, data[:capacity])
+        self.cpu.mem_write(length, struct.pack('<I', len(data)))
+
+    def socket_connect(self, fd, address, length):
+        file = self.files.get(fd)
+        if file is None:
             return errno.EBADF, True
-        socket = self.files.get(fd)
-        if not isinstance(socket, LocalSocket):
+        if isinstance(file, NetworkSocket):
+            peer = self.read_socket_address(address, length, file.family)
+            result = file.backend.connect_ex(peer)
+            if result != errno.EINPROGRESS:
+                return result, bool(result)
+            if self.file_status[fd] & NONBLOCK:
+                return result, True
+
+            def finish_connect():
+                error = file.backend.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                if error:
+                    raise OSError(error, os.strerror(error))
+                return 0
+
+            return self.block_socket(fd, file, 1, finish_connect)
+        if not isinstance(file, LocalSocket):
+            return errno.ENOTSOCK, True
+        if not 3 <= length <= 255:
+            return errno.EINVAL, True
+        sock_addr = bytes(self.cpu.mem_read(address, min(length, 106)))
+        if sock_addr[1] != 1:
+            return errno.EAFNOSUPPORT, True
+        path = sock_addr[2:].partition(b'\0')[0]
+        self.log(f'BSD connect(fd={fd}, path={path!r})')
+        launch = self.handle_launch_request if self.device_info is not None else None
+        file.connect(path, self.device_info, self.log, launch)
+        return 0, False
+
+    def socket_accept(self, fd, address, length):
+        file = self.network_descriptor(fd)
+        capacity = struct.unpack('<I', self.cpu.mem_read(length, 4))[0] if address else 0
+
+        def accept():
+            new_fd = self.free_fd()
+            if new_fd is None:
+                raise OSError(errno.EMFILE, 'no guest descriptors available')
+            connection, peer = file.accept()
+            try:
+                self.write_socket_address(address, length, peer, capacity)
+            except UcError:
+                connection.close()
+                raise
+            self.files[new_fd] = connection
+            self.file_status[new_fd] = self.file_status[fd]  # Darwin inherits the listening status flags.
+            return new_fd
+
+        return self.socket_io(fd, file, 0, accept)
+
+    def socket_io(self, fd, file, direction, operation, flags=0):
+        try:
+            return operation(), False
+        except BlockingIOError:
+            if flags & MSG_DONTWAIT or self.file_status[fd] & NONBLOCK:
+                raise
+        return self.block_socket(fd, file, direction, operation)
+
+    def block_socket(self, fd, file, direction, operation):
+        self.thread.socket_wait = SocketWait(fd, file, direction, operation, file.deadline(direction))
+        self.socket_waiters.append(self.thread)
+        self.cpu.emu_stop()
+        return 0, False
+
+    def finish_socket_wait(self, thread, value, error):
+        self.write_bsd_result(thread.context, value, error)
+        thread.socket_wait = None
+        self.socket_waiters.remove(thread)
+        self.ready.append(thread)
+
+    def wake_socket_waiters(self):
+        now = time.monotonic()
+        for thread in tuple(self.socket_waiters):
+            wait = thread.socket_wait
+            try:
+                if wait.target.ready(wait.direction):
+                    self.finish_socket_wait(thread, wait.complete(), False)
+                    continue
+            except BlockingIOError:
+                pass
+            except OSError as exc:
+                self.finish_socket_wait(thread, exc.errno, True)
+                continue
+            except UcError:
+                self.finish_socket_wait(thread, errno.EFAULT, True)
+                continue
+            if wait.deadline is not None and now >= wait.deadline:
+                self.finish_socket_wait(thread, errno.EAGAIN, True)
+
+    def socket_option(self, fd, level, name, address, size, *, read):
+        file = self.files.get(fd)
+        if file is None:
+            return errno.EBADF, True
+        if isinstance(file, NetworkSocket):
+            if read:
+                capacity, = struct.unpack('<I', self.cpu.mem_read(size, 4))
+                value = file.option(level, name)[:capacity]
+                if value:
+                    self.cpu.mem_write(address, value)
+                self.cpu.mem_write(size, struct.pack('<I', len(value)))
+            else:
+                if size > 8:
+                    return errno.EINVAL, True
+                file.option(level, name, bytes(self.cpu.mem_read(address, size)))
+            return 0, False
+        if not isinstance(file, LocalSocket):
             return errno.ENOTSOCK, True
         if (level, name) != (0xffff, 0x1022):  # SOL_SOCKET / SO_NOSIGPIPE
             return errno.ENOPROTOOPT, True
@@ -1612,55 +1807,103 @@ class Emulator:
             capacity, = struct.unpack('<I', self.cpu.mem_read(size, 4))
             if capacity < 4:
                 return errno.EINVAL, True
-            self.cpu.mem_write(address, struct.pack('<I', int(socket.no_sigpipe)))
+            self.cpu.mem_write(address, struct.pack('<I', int(file.no_sigpipe)))
             self.cpu.mem_write(size, struct.pack('<I', 4))
         else:
             if size != 4:
                 return errno.EINVAL, True
-            socket.no_sigpipe = any(self.cpu.mem_read(address, 4))
+            file.no_sigpipe = any(self.cpu.mem_read(address, 4))
         return 0, False
 
-    def socket_transfer(self, fd, address, size, flags, peer, _, *, receive):
-        if fd not in self.file_status:
-            return errno.EBADF, True
-        socket = self.files.get(fd)
-        if not isinstance(socket, LocalSocket):
-            return errno.ENOTSOCK, True
-        if flags & ~0x80 or peer:  # MSG_DONTWAIT on a connected stream
-            return errno.ENOTSUP, True
-        if size > MAX_IO:
-            return errno.EINVAL, True
-        if receive:
-            data = socket.read(size)
-            self.cpu.mem_write(address, data)
-            return len(data), False
-        return socket.write(bytes(self.cpu.mem_read(address, size))), False
-
-    def socket_vectors(self, fd, address, flags, *, receive):
+    def socket_transfer(self, fd, address, size, flags, peer, peer_length, *, receive):
         file = self.files.get(fd)
         if file is None:
             return errno.EBADF, True
-        if not isinstance(file, LocalSocket):
-            return errno.ENOTSOCK, True
-        name, name_size, vector, count, _, control_size, _ = struct.unpack('<7I', self.cpu.mem_read(address, 28))
-        if flags & ~0x80 or name or name_size or (control_size and not receive):
-            return errno.ENOTSUP, True
-        if count > FD_LIMIT:
-            return errno.EINVAL, True
-        buffers = tuple(struct.iter_unpack('<2I', self.cpu.mem_read(vector, count * 8))) if count else ()
-        size = sum(length for _, length in buffers)
         if size > MAX_IO:
             return errno.EINVAL, True
-        if not receive:
-            data = b''.join(self.cpu.mem_read(pointer, length) for pointer, length in buffers if length)
-            return file.write(data), False
-        data = file.read(size)
+        if isinstance(file, NetworkSocket):
+            host_flags = host_message_flags(flags)
+            if receive:
+                capacity = struct.unpack('<I', self.cpu.mem_read(peer_length, 4))[0] if peer else 0
+
+                def read():
+                    data, sender = file.backend.recvfrom(size, host_flags)
+                    if data:
+                        self.cpu.mem_write(address, data)
+                    self.write_socket_address(peer, peer_length, sender, capacity)
+                    return len(data)
+
+                if not size and file.kind == 1:
+                    return 0, False
+                return self.socket_io(fd, file, 0, read, flags)
+            data = bytes(self.cpu.mem_read(address, size)) if size else b''
+            if peer:
+                destination = self.read_socket_address(peer, peer_length, file.family)
+                return self.socket_io(fd, file, 1, lambda: file.backend.sendto(data, host_flags, destination), flags)
+            return self.socket_io(fd, file, 1, lambda: file.backend.send(data, host_flags), flags)
+        if not isinstance(file, LocalSocket):
+            return errno.ENOTSOCK, True
+        if flags & ~MSG_DONTWAIT or peer:
+            return errno.ENOTSUP, True
+        if receive:
+            data = file.read(size)
+            self.cpu.mem_write(address, data)
+            return len(data), False
+        return file.write(bytes(self.cpu.mem_read(address, size))), False
+
+    def socket_buffers(self, address, count):
+        if count > FD_LIMIT:
+            raise OSError(errno.EINVAL, 'too many guest socket buffers')
+        buffers = tuple(struct.iter_unpack('<2I', self.cpu.mem_read(address, count * 8))) if count else ()
+        size = sum(length for _, length in buffers)
+        if size > MAX_IO:
+            raise OSError(errno.EINVAL, 'guest socket message is too large')
+        return buffers, size
+
+    def write_vectors(self, buffers, data):
         offset = 0
         for pointer, capacity in buffers:
             part = data[offset:offset + capacity]
             if part:
                 self.cpu.mem_write(pointer, part)
             offset += len(part)
+
+    def socket_vectors(self, fd, address, flags, *, receive):
+        file = self.files.get(fd)
+        if file is None:
+            return errno.EBADF, True
+        if not isinstance(file, (LocalSocket, NetworkSocket)):
+            return errno.ENOTSOCK, True
+        name, name_size, vector, count, _, control_size, _ = struct.unpack('<7I', self.cpu.mem_read(address, 28))
+        buffers, size = self.socket_buffers(vector, count)
+        if isinstance(file, NetworkSocket):
+            if control_size and not receive:
+                return errno.ENOTSUP, True
+            host_flags = host_message_flags(flags)
+            if receive:
+
+                def read_message():
+                    data, _, returned_flags, sender = file.backend.recvmsg(size, 0, host_flags)
+                    self.write_vectors(buffers, data)
+                    self.write_socket_address(name, address + 4, sender, name_size)
+                    self.cpu.mem_write(address + 20, struct.pack('<2I', 0, guest_message_flags(returned_flags)))
+                    return len(data)
+
+                if not size and file.kind == 1:
+                    return 0, False
+                return self.socket_io(fd, file, 0, read_message, flags)
+            parts = tuple(bytes(self.cpu.mem_read(pointer, length)) for pointer, length in buffers if length)
+            if name:
+                peer = self.read_socket_address(name, name_size, file.family)
+                return self.socket_io(fd, file, 1, lambda: file.backend.sendmsg(parts, [], host_flags, peer), flags)
+            return self.socket_io(fd, file, 1, lambda: file.backend.sendmsg(parts, [], host_flags), flags)
+        if flags & ~MSG_DONTWAIT or name or name_size or (control_size and not receive):
+            return errno.ENOTSUP, True
+        if not receive:
+            data = b''.join(self.cpu.mem_read(pointer, length) for pointer, length in buffers if length)
+            return file.write(data), False
+        data = file.read(size)
+        self.write_vectors(buffers, data)
         self.cpu.mem_write(address + 20, bytes(8))  # no control messages or receive flags
         return len(data), False
 
@@ -3392,6 +3635,7 @@ def main():
     parser.add_argument('--argv0', help='path the guest sees in the process startup stack')
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
+    parser.add_argument('--network', action='store_true', help='enable guest TCP/UDP networking through the host')
     parser.add_argument('--frame', type=Path, help='write the latest full-size submitted display frame as a PNG')
     parser.add_argument('--input-stdin', action='store_true', help='read host button and pointer events from standard input')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
@@ -3432,7 +3676,7 @@ def main():
         options = dict(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
                        stop_on_receive=stop_on_receive, frame_path=args.frame, stop_on_frame=args.stop_on_frame,
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
-                       configured=args.configured, timeout=args.timeout)
+                       configured=args.configured, timeout=args.timeout, network=args.network)
         if args.installed_app:
             from guest_app_bundle import inspect_app
 

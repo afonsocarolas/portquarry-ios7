@@ -1,14 +1,18 @@
 """iOS 5's ARM kevent layouts and guest-owned event queues."""
 import errno
+import os
 import select
 import struct
 import time
 from dataclasses import dataclass
 
+from guest_socket import NetworkSocket
+
 KEVENT32 = struct.Struct('<IhHIiI')
 KEVENT64 = struct.Struct('<QhHIqQQQ')
 TIMESPEC32 = struct.Struct('<ii')
 EVFILT_READ = -1
+EVFILT_WRITE = -2
 EVFILT_PROC = -5
 EVFILT_TIMER = -7
 EVFILT_MACHPORT = -8
@@ -87,6 +91,8 @@ class EventQueue:
         self.mach_notes = {}
         self.fs_notes = set()
         self.read_notes = {}
+        self.socket_notes = {}
+        self.socket_idents = {}
         self.process_notes = {}
         self.port_sets = port_sets
         self.mach_event = mach_event
@@ -95,6 +101,19 @@ class EventQueue:
 
     def close(self):
         self.backend.close()
+        for descriptor in tuple(self.socket_notes):
+            self.drop_socket_note(descriptor)
+
+    def close_descriptor(self, fd):
+        for filt in (EVFILT_READ, EVFILT_WRITE):
+            key = (fd, filt)
+            if key in self.socket_notes:
+                self.drop_socket_note(key)
+
+    def drop_socket_note(self, key):
+        watch = self.socket_notes.pop(key)
+        del self.socket_idents[watch, key[1]]
+        os.close(watch)
 
     def fileno(self):
         return self.backend.fileno()
@@ -170,8 +189,13 @@ class EventQueue:
             return self.change_vm(ident, flags, fflags, udata)
         if filt == EVFILT_MACHPORT:
             return self.change_mach_port(ident, flags, fflags, udata)
-        if filt == EVFILT_READ:
-            return self.change_queue_read(ident, flags, fflags, udata)
+        if filt in (EVFILT_READ, EVFILT_WRITE):
+            target = self.descriptor(ident)
+            if isinstance(target, NetworkSocket):
+                return self.change_socket(ident, filt, flags, fflags, data, udata, target)
+            if filt == EVFILT_READ:
+                return self.change_queue_read(ident, flags, fflags, udata)
+            return errno.EBADF if target is None else errno.EINVAL
         if filt == EVFILT_PROC:
             return self.change_proc(ident, flags, fflags, udata)
         if filt == EVFILT_FS:
@@ -191,6 +215,33 @@ class EventQueue:
             raise ValueError(f'unsupported kevent filter {filt}')
         change = select.kevent(ident, filt, flags | EV_RECEIPT, fflags, data, udata)
         return self.backend.control([change], 1, 0)[0].data
+
+    def change_socket(self, fd, filt, flags, fflags, data, udata, target):
+        key = fd, filt
+        watch = self.socket_notes.get(key)
+        new = watch is None
+        if new:
+            if not flags & EV_ADD or flags & EV_DELETE:
+                return errno.ENOENT
+            try:
+                watch = os.dup(target.fileno())
+            except OSError as exc:
+                return exc.errno
+
+        change = select.kevent(watch, filt, flags | EV_RECEIPT, fflags, data, udata)
+        try:
+            error = self.backend.control([change], 1, 0)[0].data
+        except OSError as exc:
+            error = exc.errno
+        if new:
+            if error:
+                os.close(watch)
+            else:
+                self.socket_notes[key] = watch
+                self.socket_idents[watch, filt] = fd
+        elif not error and flags & EV_DELETE:
+            self.drop_socket_note(key)
+        return error
 
     def change_proc(self, pid, flags, fflags, udata):
         note = self.process_notes.get(pid)
@@ -298,7 +349,11 @@ class EventQueue:
             raise OSError(errno.EBADF, 'closed kqueue')
         ready = self.backend.control(None, capacity, 0)
         for index, event in enumerate(ready):
-            fields = (event.ident, event.filter, event.flags & ~EV_RECEIPT, event.fflags, event.data, event.udata)
+            fd = self.socket_idents.get((event.ident, event.filter))
+            ident = event.ident if fd is None else fd
+            if fd is not None and event.flags & EV_ONESHOT:
+                self.drop_socket_note((fd, event.filter))
+            fields = (ident, event.filter, event.flags & ~EV_RECEIPT, event.fflags, event.data, event.udata)
             self.write(cpu, address, index, fields)
         count = len(ready)
         for ident, note in tuple(self.vm_notes.items()):

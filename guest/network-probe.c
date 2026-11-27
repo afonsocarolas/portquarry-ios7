@@ -1,0 +1,140 @@
+// Run TCP, UDP, select and kevent through the actual ARM iOS 5 syscall ABI.
+typedef unsigned int u32;
+typedef unsigned short u16;
+typedef unsigned char u8;
+typedef unsigned long long u64;
+extern int net_call(u32 number, const u32 *arguments);
+#define CALL(number, ...) net_call(number, (u32[7]){__VA_ARGS__})
+#define ADDRESS(value) ((u32)(value))
+
+typedef struct {
+    u8 length, family, port[2], address[24];
+} SockAddr;
+
+typedef struct {
+    u32 ident;
+    short filter;
+    u16 flags;
+    u32 fflags;
+    int data;
+    u32 udata;
+} Event;
+
+typedef struct { u32 pointer, size; } Vector;
+typedef struct {
+    u32 name, name_size, vector, count, control, control_size, flags;
+} Message;
+
+static int port_number(const char *text) {
+    int value = 0;
+    for (; *text >= '0' && *text <= '9'; ++text)
+        value = value * 10 + (*text - '0');
+    return value;
+}
+
+static void sockaddr_loopback(SockAddr *address, int family, int port) {
+    address->length = family == 2 ? 16 : 28;
+    address->family = family;
+    address->port[0] = (u8)(port >> 8);
+    address->port[1] = (u8)port;
+    if (family == 2) {
+        address->address[0] = 127;
+        address->address[3] = 1;
+    } else {
+        address->address[19] = 1;
+    }
+}
+
+static int tcp(int family, int port) {
+    SockAddr target = {0}, actual = {0};
+    sockaddr_loopback(&target, family, port);
+    int descriptor = CALL(97, family, 1, 0);
+    if (descriptor < 0)
+        return 1;
+    if (CALL(92, descriptor, 4, 4) != 0)
+        return 2;
+    int connection = CALL(98, descriptor, ADDRESS(&target), target.length);
+    if (connection && connection != -36)  // EINPROGRESS
+        return 3;
+    int alias = CALL(41, descriptor);
+    int queue = CALL(362, 0);
+    if (alias < 0 || queue < 0)
+        return 4;
+    Event change = {(u32)alias, -2, 17, 0, 0, 0x314159};
+    Event event = {0};
+    int timeout[2] = {2, 0};
+    if (CALL(363, queue, ADDRESS(&change), 1, ADDRESS(&event), 1, ADDRESS(timeout)) != 1
+        || event.ident != (u32)alias || event.filter != -2 || event.udata != 0x314159)
+        return 5;
+    int error = -1;
+    u32 length = sizeof error;
+    if (CALL(118, descriptor, 0xffff, 0x1007, ADDRESS(&error), ADDRESS(&length)) || error || length != sizeof error)
+        return 6;
+    length = sizeof actual;
+    if (CALL(31, descriptor, ADDRESS(&actual), ADDRESS(&length))
+        || length != target.length || actual.family != family
+        || actual.port[0] != target.port[0] || actual.port[1] != target.port[1])
+        return 7;
+    if (CALL(92, alias, 4, 0) || CALL(92, descriptor, 3, 0) != 2 || CALL(6, alias))
+        return 8;
+    static const char request[] = "GET /portquarry HTTP/1.0\r\n\r\n";
+    if (CALL(4, descriptor, ADDRESS(request), sizeof request - 1) != sizeof request - 1)
+        return 9;
+    char response[80];
+    int cursor = 0;
+    while (cursor < (int)sizeof response) {
+        int count = CALL(3, descriptor, ADDRESS(response + cursor), sizeof response - cursor);
+        if (count < 0)
+            return 10;
+        if (!count)
+            break;
+        cursor += count;
+    }
+    if (cursor < 2 || response[cursor - 2] != 'O' || response[cursor - 1] != 'K')
+        return 11;
+    return CALL(6, descriptor) || CALL(6, queue) ? 12 : 0;
+}
+
+static int udp(int port) {
+    SockAddr target = {0}, sender = {0};
+    sockaddr_loopback(&target, 2, port);
+    int descriptor = CALL(97, 2, 2, 17);
+    if (descriptor < 0)
+        return 1;
+    u32 nonblock = 1;
+    char response[16];
+    if (CALL(54, descriptor, 0x8004667e, ADDRESS(&nonblock))
+        || CALL(29, descriptor, ADDRESS(response), sizeof response, 0, 0, 0) != -35)
+        return 2;
+    static const char request[] = "ping";
+    if (CALL(133, descriptor, ADDRESS(request), sizeof request - 1, 0, ADDRESS(&target), target.length) != 4)
+        return 3;
+    u32 readers = 1u << descriptor;
+    int timeout[2] = {2, 0};
+    if (CALL(93, descriptor + 1, ADDRESS(&readers), 0, 0, ADDRESS(timeout)) != 1 || readers != 1u << descriptor)
+        return 4;
+    Vector buffers[2] = {{ADDRESS(response), 2}, {ADDRESS(response + 2), sizeof response - 2}};
+    Message message = {ADDRESS(&sender), sizeof sender, ADDRESS(buffers), 2, 0, 0, 0};
+    if (CALL(27, descriptor, ADDRESS(&message), 0) != 4 || message.name_size != target.length
+        || sender.family != 2 || sender.port[0] != target.port[0] || sender.port[1] != target.port[1]
+        || response[0] != 'p' || response[1] != 'o' || response[2] != 'n' || response[3] != 'g')
+        return 5;
+    return CALL(6, descriptor) ? 6 : 0;
+}
+
+int network_test(int argc, const char **argv) {
+    if (argc != 4)
+        return 100;
+    if (port_number(argv[1]) == 0)
+        return CALL(97, 2, 1, 0) == -47 ? 0 : 101;  // EAFNOSUPPORT
+    int result = tcp(2, port_number(argv[1]));
+    if (result)
+        return 10 + result;
+    if (port_number(argv[2])) {
+        result = tcp(30, port_number(argv[2]));
+        if (result)
+            return 40 + result;
+    }
+    result = udp(port_number(argv[3]));
+    return result ? 70 + result : 0;
+}

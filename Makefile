@@ -109,3 +109,16 @@ build/runtime-probe.o: guest/runtime-probe.c | build
 
 build/runtime-probe-traps.o: guest/runtime-probe-traps.s | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@
+
+.PHONY: network-test
+network-test: build/network-probe
+	uv run --with unicorn==2.1.4 python tests/check_network.py $<
+
+build/network-probe: build/network-probe.o build/network-traps.o
+	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $^ -o $@
+
+build/network-probe.o: guest/network-probe.c | build
+	xcrun clang -target armv7-apple-ios5.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
+
+build/network-traps.o: guest/network-traps.s | build
+	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@

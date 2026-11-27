@@ -1,8 +1,13 @@
-"""Isolated Unix sockets for services emulated inside the guest."""
+"""Guest Unix services and opt-in TCP/UDP transport."""
 import errno
 import io
+import ipaddress
 import plistlib
+import select
+import socket
 import struct
+import time
+from dataclasses import dataclass
 
 from guest_launch import LAUNCH_SOCKET, LaunchConnection
 
@@ -113,3 +118,181 @@ class Lockdown:
         if domain is None and isinstance(key, str) and key in self.device_info:
             return {'Request': operation, 'Result': 'Success', 'Value': self.device_info[key]}
         return {'Request': operation, 'Error': 'MissingValue'}
+
+
+# The firmware uses Darwin's sockaddr layout even when the host's socket
+# constants differ. Host sockets always stay nonblocking for the guest scheduler.
+AF_INET = 2
+AF_INET6 = 30
+ADDRESS_SIZES = {AF_INET: 16, AF_INET6: 28}
+HOST_FAMILIES = {AF_INET: socket.AF_INET, AF_INET6: socket.AF_INET6}
+NONBLOCK = 4
+MSG_DONTWAIT = 0x80
+SOL_SOCKET = 0xffff
+SO_RCVTIMEO = 0x1006
+SO_SNDTIMEO = 0x1005
+SO_NOSIGPIPE = 0x1022
+SOCKET_OPTIONS = {
+    0x0004: 'SO_REUSEADDR', 0x0008: 'SO_KEEPALIVE', 0x0010: 'SO_DONTROUTE',
+    0x0020: 'SO_BROADCAST', 0x0100: 'SO_OOBINLINE', 0x0200: 'SO_REUSEPORT',
+    0x1001: 'SO_SNDBUF', 0x1002: 'SO_RCVBUF', 0x1003: 'SO_SNDLOWAT',
+    0x1004: 'SO_RCVLOWAT', 0x1007: 'SO_ERROR', 0x1008: 'SO_TYPE',
+}
+PROTOCOL_OPTIONS = {
+    0: {4: 'IP_TTL', 3: 'IP_TOS'},
+    6: {1: 'TCP_NODELAY', 0x10: 'TCP_KEEPALIVE'},
+    41: {4: 'IPV6_UNICAST_HOPS', 27: 'IPV6_V6ONLY'},
+}
+MESSAGE_FLAGS = {
+    0x01: 'MSG_OOB', 0x02: 'MSG_PEEK', 0x04: 'MSG_DONTROUTE',
+    0x08: 'MSG_EOR', 0x10: 'MSG_TRUNC', 0x20: 'MSG_CTRUNC',
+    0x40: 'MSG_WAITALL',
+}
+POLL_DIRECTIONS = (
+    select.POLLIN | select.POLLHUP | select.POLLERR,
+    select.POLLOUT | select.POLLHUP | select.POLLERR,
+    select.POLLPRI,
+)
+
+
+def socket_address(raw):
+    if len(raw) < 2:
+        raise OSError(errno.EINVAL, 'short guest socket address')
+    family = raw[1]
+    size = ADDRESS_SIZES.get(family)
+    if size is None:
+        raise OSError(errno.EAFNOSUPPORT, 'unsupported network socket family')
+    if len(raw) < size:
+        raise OSError(errno.EINVAL, 'short guest socket address')
+    port, = struct.unpack_from('>H', raw, 2)
+    if family == AF_INET:
+        return socket.inet_ntop(socket.AF_INET, raw[4:8]), port
+    flow, = struct.unpack_from('>I', raw, 4)
+    scope, = struct.unpack_from('<I', raw, 24)
+    return socket.inet_ntop(socket.AF_INET6, raw[8:24]), port, flow, scope
+
+
+def pack_address(address):
+    if not address:
+        return b''
+    if len(address) == 2:
+        host, port = address
+        return struct.pack('>BBH4s8x', 16, AF_INET, port, socket.inet_pton(socket.AF_INET, host))
+    host, port, flow, scope = address
+    return (struct.pack('>BBHI16s', 28, AF_INET6, port, flow,
+                        socket.inet_pton(socket.AF_INET6, host.partition('%')[0]))
+            + struct.pack('<I', scope))
+
+
+def host_message_flags(flags):
+    if flags & ~(sum(MESSAGE_FLAGS) | MSG_DONTWAIT):
+        raise OSError(errno.EOPNOTSUPP, 'unsupported guest socket message flags')
+    return sum(getattr(socket, name, 0) for bit, name in MESSAGE_FLAGS.items() if flags & bit)
+
+
+def guest_message_flags(flags):
+    return sum(bit for bit, name in MESSAGE_FLAGS.items() if flags & getattr(socket, name, 0))
+
+
+@dataclass
+class SocketWait:
+    fd: int
+    target: 'NetworkSocket'
+    direction: int
+    complete: object
+    deadline: float | None
+
+
+class NetworkSocket:
+    def __init__(self, family, kind, protocol=0, *, backend=None):
+        if family not in HOST_FAMILIES:
+            raise OSError(errno.EAFNOSUPPORT, 'unsupported network socket family')
+        if kind not in (1, 2):
+            raise OSError(errno.ESOCKTNOSUPPORT, 'unsupported network socket type')
+        if protocol not in (0, 6 if kind == 1 else 17):
+            raise OSError(errno.EPROTONOSUPPORT, 'unsupported network socket protocol')
+        self.family = family
+        self.kind = kind
+        self.backend = backend if backend is not None else socket.socket(
+            HOST_FAMILIES[family], socket.SOCK_STREAM if kind == 1 else socket.SOCK_DGRAM, protocol
+        )
+        try:
+            self.backend.setblocking(False)
+            if hasattr(socket, 'SO_NOSIGPIPE'):
+                self.backend.setsockopt(socket.SOL_SOCKET, socket.SO_NOSIGPIPE, 1)
+        except OSError:
+            self.backend.close()
+            raise
+        self.no_sigpipe = False
+        self.timeouts = {SO_RCVTIMEO: (0, 0), SO_SNDTIMEO: (0, 0)}
+
+    def close(self):
+        self.backend.close()
+
+    def fileno(self):
+        return self.backend.fileno()
+
+    def ready(self, direction):
+        watcher = select.poll()
+        watcher.register(self.backend, POLL_DIRECTIONS[direction])
+        return any(flags & POLL_DIRECTIONS[direction] for _, flags in watcher.poll(0))
+
+    def bind(self, address):
+        host = ipaddress.ip_address(address[0])
+        if host.is_unspecified:
+            loopback = '127.0.0.1' if self.family == AF_INET else '::1'
+            address = (loopback, *address[1:])
+        elif not host.is_loopback:
+            raise OSError(errno.EADDRNOTAVAIL, 'guest listeners bind to host loopback')
+        self.backend.bind(address)
+
+    def accept(self):
+        conn, address = self.backend.accept()
+        accepted = NetworkSocket(self.family, 1, backend=conn)
+        accepted.no_sigpipe = self.no_sigpipe
+        accepted.timeouts.update(self.timeouts)
+        return accepted, address
+
+    def deadline(self, direction):
+        sec, usec = self.timeouts[SO_RCVTIMEO if direction == 0 else SO_SNDTIMEO]
+        return time.monotonic() + sec + usec / 1_000_000 if sec or usec else None
+
+    def option(self, level, name, value=None):
+        if level == SOL_SOCKET:
+            if name == SO_NOSIGPIPE:
+                if value is not None:
+                    self.no_sigpipe = bool(self.option_int(value))
+                return struct.pack('<i', int(self.no_sigpipe))
+            if name in self.timeouts:
+                if value is not None:
+                    if len(value) != 8:
+                        raise OSError(errno.EINVAL, 'invalid guest timeval size')
+                    sec, usec = struct.unpack('<2i', value)
+                    if sec < 0 or not 0 <= usec < 1_000_000:
+                        raise OSError(errno.EDOM, 'invalid guest timeval')
+                    self.timeouts[name] = sec, usec
+                return struct.pack('<2i', *self.timeouts[name])
+            if name in (0x0080, 0x1080):  # SO_LINGER / SO_LINGER_SEC
+                if value is not None:
+                    if len(value) != 8:
+                        raise OSError(errno.EINVAL, 'invalid guest linger size')
+                    self.backend.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, value)
+                    return b''
+                return self.backend.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 8)
+            host_level, host_name = socket.SOL_SOCKET, SOCKET_OPTIONS.get(name)
+        else:
+            host_level = level
+            host_name = PROTOCOL_OPTIONS.get(level, {}).get(name)
+        if host_name is None or not hasattr(socket, host_name):
+            raise OSError(errno.ENOPROTOOPT, 'unsupported guest socket option')
+        option = getattr(socket, host_name)
+        if value is not None:
+            self.backend.setsockopt(host_level, option, self.option_int(value))
+            return b''
+        return struct.pack('<i', self.backend.getsockopt(host_level, option))
+
+    @staticmethod
+    def option_int(value):
+        if len(value) != 4:
+            raise OSError(errno.EINVAL, 'invalid guest integer socket option')
+        return struct.unpack('<i', value)[0]
