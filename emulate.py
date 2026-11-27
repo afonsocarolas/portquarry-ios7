@@ -7,10 +7,12 @@ import argparse
 import base64
 import errno
 import io
+import json
 import math
 import os
 import plistlib
 import select
+import socket
 import stat
 import struct
 import sys
@@ -38,6 +40,7 @@ from guest_files import GuestDirectory, GuestFiles
 from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
 from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_EVENT_SERVICE, GuestInput
 from guest_key_store import KEY_STORE_PATH, GuestKeyStore
+from guest_launch import LAUNCH_SOCKET
 from guest_memory import FileView, SharedDescriptor, SharedMemory
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
@@ -251,7 +254,7 @@ class DescriptorWait:
 class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
-                 configured=False, timeout=5):
+                 configured=False, on_notification=None, launch_job=None, pid=42, timeout=5):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -275,6 +278,8 @@ class Emulator:
         self.vm_max_protection = {}
         self.purgeable_memory = {}
         self.bootstrap_services = {}
+        self.launch_jobs = {}
+        self.launch_job = launch_job
         self.io_registry = {}
         self.io_devices = {}
         self.io_services = {}
@@ -318,6 +323,7 @@ class Emulator:
         self.images = []
         self.process_name = b''
         self.process_path = b''
+        self.pid = pid
         self.exit_status = None
         self.trace = trace
         self.stop_at_entry = stop_at_entry
@@ -325,6 +331,7 @@ class Emulator:
         self.frame = DisplayFrame(frame_path) if frame_path else None
         self.stop_on_frame = stop_on_frame
         self.stop_on_notify = stop_on_notify
+        self.on_notification = on_notification
         self.timeout = timeout
         self.reached_receive = False
         self.reached_entry = False
@@ -337,6 +344,8 @@ class Emulator:
             print(f'[guest] {message}', file=sys.stderr, flush=True)
 
     def handle_notification(self, name):
+        if self.on_notification is not None:
+            self.on_notification(name)
         if name == self.stop_on_notify:
             self.reached_notification = True
             self.log(f'reached notification {os.fsdecode(name)}')
@@ -896,10 +905,12 @@ class Emulator:
                 self.log(f'BSD chown({name!r})')
                 return 0, False
             case 20:
-                self.log('BSD getpid() -> 42')
-                return 42, False
+                self.log(f'BSD getpid() -> {self.pid}')
+                return self.pid, False
             case 24 | 25 | 43 | 47:
                 return 501, False
+            case 27 | 28 | 401 | 402:  # recvmsg / sendmsg, including the nocancel forms
+                return self.socket_vectors(*args[:3], receive=syscall in (27, 401))
             case 29 | 403:  # recvfrom
                 return self.socket_transfer(*args[:6], receive=True)
             case 33:  # access
@@ -1027,7 +1038,8 @@ class Emulator:
                     return errno.EAFNOSUPPORT, True
                 path = sock_addr[2:].partition(b'\0')[0]
                 self.log(f'BSD connect(fd={fd}, path={path!r})')
-                self.files[fd].connect(path, self.device_info, self.log)
+                launch = self.handle_launch_request if self.device_info is not None else None
+                self.files[fd].connect(path, self.device_info, self.log, launch)
                 return 0, False
             case 105 | 118:
                 return self.socket_option(*args[:5], read=syscall == 118)
@@ -1212,7 +1224,7 @@ class Emulator:
                     return errno.EINVAL, True
                 call, pid, flavor, _, _, buffer, capacity = args
                 if (call, flavor) == (5, 2):  # PROC_SELFSET_THREADNAME
-                    if pid != 42:
+                    if pid != self.pid:
                         return errno.EINVAL, True
                     if capacity > 63:
                         return errno.ENAMETOOLONG, True
@@ -1221,7 +1233,7 @@ class Emulator:
                     return 0, False
                 if call != 2 or flavor not in (3, 11, 13):
                     raise ValueError(f'{self.location(self.trap_pc)}: unsupported proc_info call {call}, flavor {flavor}')
-                if pid != 42:
+                if pid != self.pid:
                     return errno.ESRCH, True
                 if flavor == 11:  # PROC_PIDPATHINFO
                     if capacity > 4096:
@@ -1597,6 +1609,34 @@ class Emulator:
             return len(data), False
         return socket.write(bytes(self.cpu.mem_read(address, size))), False
 
+    def socket_vectors(self, fd, address, flags, *, receive):
+        file = self.files.get(fd)
+        if file is None:
+            return errno.EBADF, True
+        if not isinstance(file, LocalSocket):
+            return errno.ENOTSOCK, True
+        name, name_size, vector, count, _, control_size, _ = struct.unpack('<7I', self.cpu.mem_read(address, 28))
+        if flags & ~0x80 or name or name_size or (control_size and not receive):
+            return errno.ENOTSUP, True
+        if count > FD_LIMIT:
+            return errno.EINVAL, True
+        buffers = tuple(struct.iter_unpack('<2I', self.cpu.mem_read(vector, count * 8))) if count else ()
+        size = sum(length for _, length in buffers)
+        if size > MAX_IO:
+            return errno.EINVAL, True
+        if not receive:
+            data = b''.join(self.cpu.mem_read(pointer, length) for pointer, length in buffers if length)
+            return file.write(data), False
+        data = file.read(size)
+        offset = 0
+        for pointer, capacity in buffers:
+            part = data[offset:offset + capacity]
+            if part:
+                self.cpu.mem_write(pointer, part)
+            offset += len(part)
+        self.cpu.mem_write(address + 20, bytes(8))  # no control messages or receive flags
+        return len(data), False
+
     def positioned_io(self, fd, address, size, low, high, *, write):
         file = self.files.get(fd)
         if not isinstance(file, (io.FileIO, io.BufferedReader)):
@@ -1970,9 +2010,23 @@ class Emulator:
             (6, 24): struct.pack('<Q', MEMORY_SIZE),
             (6, 25): struct.pack('<I', 1),
         }
-        if new or new_size:
-            return errno.EPERM, True
-        value = values.get(mib)
+        if mib == (0, 3):  # sysctl.name2oid, used by the original sysctlbyname wrapper
+            if not new or not 1 <= new_size <= 128:
+                return errno.EINVAL, True
+            key = bytes(self.cpu.mem_read(new, new_size)).removesuffix(b'\0')
+            names = {
+                b'kern.ostype': (1, 1), b'kern.osrelease': (1, 2), b'kern.hostname': (1, 10),
+                b'kern.maxfilesperproc': (1, 29), b'kern.usrstack': (1, 35), b'kern.osversion': (1, 65),
+                b'hw.machine': (6, 1), b'hw.model': (6, 2), b'hw.ncpu': (6, 3), b'hw.pagesize': (6, 7),
+                b'hw.memsize': (6, 24), b'hw.availcpu': (6, 25),
+            }
+            self.log(f'BSD sysctl.name2oid({key!r})')
+            number = names.get(key)
+            value = struct.pack('<2I', *number) if number else None
+        else:
+            if new or new_size:
+                return errno.EPERM, True
+            value = values.get(mib)
         if value is None:
             return errno.ENOENT, True
         if output:
@@ -2007,6 +2061,9 @@ class Emulator:
                 arguments = job.get('ProgramArguments') or ['']
                 if job.get('Program', arguments[0]) != executable:
                     continue
+                label = job.get('Label')
+                if isinstance(label, str):
+                    self.launch_jobs[label] = {'Label': label, 'PID': self.pid}
                 for name in job.get('MachServices', {}):
                     self.bootstrap_services[name.encode()] = 0
             except (OSError, plistlib.InvalidFileException):
@@ -2045,6 +2102,31 @@ class Emulator:
         path = '/var/mobile/Library/Preferences/com.apple.purplebuddy.plist'
         with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
             plistlib.dump({'SetupDone': True}, preference)
+
+    def handle_launch_request(self, request):
+        if request == 'GetJobs':
+            return self.launch_jobs
+        if not isinstance(request, dict) or len(request) != 1:
+            return errno.EINVAL
+        command, argument = next(iter(request.items()))
+        self.log(f'liblaunch {command}')
+        if command == 'GetJob' and isinstance(argument, str):
+            return self.launch_jobs.get(argument, errno.ESRCH)
+        if command == 'SubmitJob' and isinstance(argument, dict):
+            label = argument.get('Label')
+            argv = argument.get('ProgramArguments')
+            if not isinstance(label, str) or not isinstance(argv, list) or not argv or not isinstance(argv[0], str):
+                return errno.EINVAL
+            self.log(f'liblaunch requested {label!r}, executable={argv[0]!r}')
+            if label in self.launch_jobs:
+                return errno.EEXIST
+            if self.launch_job is not None:
+                pid = self.launch_job(label, argv[0], self.shared_memory)
+                if pid > 0:
+                    self.launch_jobs[label] = {'Label': label, 'PID': pid, 'Program': argv[0]}
+                    return 0
+            return errno.ENOTSUP
+        return errno.ENOTSUP
 
     def default_layer_id(self):
         if self.default_surface is None:
@@ -2263,7 +2345,7 @@ class Emulator:
             return self.mach_msg(*args[:6])
         if trap in (-44, -45):  # task_name_for_pid / task_for_pid
             task, pid, output = args[:3]
-            if task != TASK_PORT or pid != 42:
+            if task != TASK_PORT or pid != self.pid:
                 self.cpu.mem_write(output, bytes(4))
                 return 5  # KERN_FAILURE
             port = TASK_NAME_PORT if trap == -44 else TASK_PORT
@@ -2274,7 +2356,7 @@ class Emulator:
             task, output = args[:2]
             if task not in (TASK_PORT, TASK_NAME_PORT) or not self.send_rights[task]:
                 return 5
-            self.cpu.mem_write(output, struct.pack('<I', 42))
+            self.cpu.mem_write(output, struct.pack('<I', self.pid))
             return 0
         if trap in (-59, -60):  # swtch_pri / swtch
             if self.ready or (self.workqueue and any(self.workqueue.pending)):
@@ -2833,7 +2915,7 @@ class Emulator:
             return MACH_RCV_TIMED_OUT if wait.deadline is not None and now >= wait.deadline else None
         _, message, kernel = port.messages[0]
         trailer_words = MACH_TRAILER_SIZES[wait.options >> 24]
-        sender = (0, 1, 0, 0, 0, 0, 0, 0, 0, 0) if kernel else (501, 501, 501, 501, 501, 501, 501, 42, 0, 0)
+        sender = (0, 1, 0, 0, 0, 0, 0, 0, 0, 0) if kernel else (501, 501, 501, 501, 501, 501, 501, self.pid, 0, 0)
         trailer_fields = (port.sequence, *sender, port.context & 0xFFFFFFFF, port.context >> 32, 0, 0)
         trailer = struct.pack(f'<{trailer_words}I', 0, trailer_words * 4, *trailer_fields[:trailer_words - 2])
         try:
@@ -3016,6 +3098,10 @@ class Emulator:
                 return None
             if payload is None:
                 return None
+        elif route == (BOOTSTRAP_PORT, 412) and self.device_info is not None:  # vprocmgr_getsocket
+            if data:
+                return None
+            payload = NDR + bytes(4) + LAUNCH_SOCKET.ljust(128, b'\0')
         elif route == (TASK_PORT, 3201):  # mach_port_type
             if len(data) != 12:
                 return None
@@ -3249,6 +3335,7 @@ def main():
     parser.add_argument('--frame', type=Path, help='write the latest full-size submitted display frame as a PNG')
     parser.add_argument('--input-stdin', action='store_true', help='read host button and pointer events from standard input')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
+    parser.add_argument('--launch-control-fd', type=int, help=argparse.SUPPRESS)
     stop = parser.add_mutually_exclusive_group()
     stop.add_argument('--stop-at-entry', action='store_true', help='stop successfully at the main executable entry')
     stop.add_argument('--stop-on-receive', nargs=2, metavar=('MSG_ID', 'THREAD_NAME'),
@@ -3280,12 +3367,37 @@ def main():
         if args.stop_on_receive:
             message_id, thread_name = args.stop_on_receive
             stop_on_receive = int(message_id, 0), thread_name.encode()
-        emulator = Emulator(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
-                            stop_on_receive=stop_on_receive, frame_path=args.frame,
-                            stop_on_frame=args.stop_on_frame, stop_on_notify=args.stop_on_notify,
-                            input_fd=sys.stdin.fileno() if args.input_stdin else None,
-                            configured=args.configured, timeout=args.timeout)
-        return emulator.run(image, dyld, [args.argv0 or str(args.image)], args.limit)
+        options = dict(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
+                       stop_on_receive=stop_on_receive, frame_path=args.frame, stop_on_frame=args.stop_on_frame,
+                       stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
+                       configured=args.configured, timeout=args.timeout)
+        argv = [args.argv0 or str(args.image)]
+        if args.launch_control_fd is None:
+            return Emulator(**options).run(image, dyld, argv, args.limit)
+
+        with socket.socket(fileno=args.launch_control_fd) as control:
+            control.settimeout(3)
+
+            def launch_job(label, program, memory):
+                if not label.startswith('UIKitApplication:com.apple.Preferences['):
+                    return 0
+                try:
+                    capabilities = memory.snapshot('GSCapabilities')
+                    message = json.dumps({'label': label, 'program': program, 'capabilities': capabilities.hex()})
+                    if len(message) >= 8192:
+                        return 0
+                    control.sendall(message.encode() + b'\n')
+                    result = bytearray()
+                    while len(result) <= 8 and not result.endswith(b'\n'):
+                        part = control.recv(8)
+                        if not part:
+                            return 0
+                        result.extend(part)
+                    return int(result) if result.endswith(b'\n') else 0
+                except (OSError, ValueError):
+                    return 0
+
+            return Emulator(**options, launch_job=launch_job).run(image, dyld, argv, args.limit)
     except (ValueError, OSError, UcError) as exc:
         print(f'emu: {exc}', file=sys.stderr)
         return 125

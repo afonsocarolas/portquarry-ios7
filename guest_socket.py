@@ -4,6 +4,8 @@ import io
 import plistlib
 import struct
 
+from guest_launch import LAUNCH_SOCKET, LaunchConnection
+
 
 LOCKDOWN_PATH = b'/var/run/lockdown.sock'
 PLIST_LENGTH = struct.Struct('>I')
@@ -19,12 +21,17 @@ class LocalSocket(io.RawIOBase):
         self.read_shutdown = False
         self.write_shutdown = False
 
-    def connect(self, path, device_info, trace):
+    def connect(self, path, device_info, trace, launch_request=None):
         if self.service is not None:
             raise OSError(errno.EISCONN, 'guest socket is already connected')
-        if self.socket_type != 1 or path != LOCKDOWN_PATH or not device_info:
+        if self.socket_type != 1:
             raise OSError(errno.ENOENT, 'guest socket path unavailable')
-        self.service = Lockdown(device_info, trace)
+        if path == LOCKDOWN_PATH and device_info:
+            self.service = Lockdown(device_info, trace)
+        elif path == LAUNCH_SOCKET and launch_request is not None:
+            self.service = LaunchConnection(launch_request)
+        else:
+            raise OSError(errno.ENOENT, 'guest socket path unavailable')
 
     def read(self, size):
         if self.service is None:

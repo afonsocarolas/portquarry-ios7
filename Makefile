@@ -2,9 +2,10 @@ PYTHON = uv run --script emulate.py
 GUEST = build/abi-probe
 ENTRY_FLAG ?= --stop-at-entry
 GUEST_TIMEOUT ?= 20
-FRAME_TIMEOUT ?= 90
+FRAME_TIMEOUT ?= 240
 FRAME ?= build/springboard.png
 LOCK_FRAME ?= build/ios5-lock-screen.png
+SETTINGS_FRAME ?= build/ios5-settings.png
 SIMULATOR_FLAGS ?=
 
 .PHONY: demo launchd springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen simulator
@@ -39,7 +40,13 @@ $(GUEST): build/abi-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
 
 .PHONY: firmware-smoke render
-firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen
+firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame
+
+.PHONY: settings-first-frame
+settings-first-frame: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
+		--frame "$(SETTINGS_FRAME)" --stop-on-frame
 
 render: build/graphics-probe
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }

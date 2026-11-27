@@ -109,6 +109,17 @@ class SharedMemory:
         if self.objects.pop(name, None) is None:
             raise OSError(errno.ENOENT, 'shared-memory object does not exist')
 
+    def snapshot(self, name):
+        backing = self.objects.get(name)
+        if backing is None or backing.buffer is None:
+            raise OSError(errno.ENOENT, f'guest shared memory is not initialized: {name}')
+        return backing.buffer[:backing.length]
+
+    def seed(self, name, data):
+        with self.open(name, 0xa02) as descriptor:  # O_CREAT | O_EXCL | O_RDWR
+            descriptor.backing.truncate(len(data), len(data))
+            descriptor.backing.buffer[:len(data)] = data
+
     def close(self):
         for obj in self.all_objects:
             obj.close()

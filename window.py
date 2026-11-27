@@ -4,14 +4,16 @@
 # ///
 """Show the original SpringBoard framebuffer and forward mouse and button input."""
 import argparse
+import json
+import socket
 import subprocess
 import sys
 import tkinter as tk
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from tkinter import ttk
 
-
-SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
+from system_app import SETTINGS, SPRINGBOARD
 
 
 def main():
@@ -25,6 +27,12 @@ def main():
     firmware = args.root.resolve(strict=True)
     frame = args.frame.absolute()
     frame.parent.mkdir(parents=True, exist_ok=True)
+    temporary = TemporaryDirectory(prefix='portquarry-app-')
+    app_directory = Path(temporary.name)
+    app_frame = app_directory / 'settings.png'
+    app = None
+    app_visible = False
+    app_pid = 43
 
     root = tk.Tk()
     root.title('PortQuarry')
@@ -38,35 +46,85 @@ def main():
     toolbar.columnconfigure(1, weight=1)
     ttk.Label(toolbar, textvariable=status, anchor='center').grid(row=0, column=1, padx=8)
 
+    control, control_guest = socket.socketpair()
+    control.setblocking(False)
     command = [sys.executable, str(Path(__file__).with_name('emulate.py')), '--root', str(firmware),
                '--argv0', SPRINGBOARD, '--dyld', str(firmware / 'usr/lib/dyld'),
                '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout),
+               '--launch-control-fd', str(control_guest.fileno()),
                '--limit', '120000000', str(firmware / SPRINGBOARD.lstrip('/'))]
     if args.trace:
         command.append('--trace')
     if args.configured:
         command.append('--configured')
-    seen = frame.stat().st_mtime_ns if frame.exists() else None
-    guest = subprocess.Popen(command, stdin=subprocess.PIPE)
+    seen = (frame, frame.stat().st_mtime_ns) if frame.exists() else None
+    with control_guest:
+        guest = subprocess.Popen(command, stdin=subprocess.PIPE, pass_fds=(control_guest.fileno(),))
     active_photo = None
+    requests = bytearray()
 
-    def send(events):
-        if guest.poll() is not None:
+    def launch(request):
+        nonlocal app, app_visible
+        if (request.get('program') != SETTINGS
+                or not request.get('label', '').startswith('UIKitApplication:com.apple.Preferences[')):
+            return 0
+        capabilities = bytes.fromhex(request['capabilities'])
+        if not 0 < len(capabilities) <= 32 * 1024:
+            return 0
+        if app is None or app.poll() is not None:
+            seed = app_directory / 'capabilities.bin'
+            seed.write_bytes(capabilities)
+            app_frame.unlink(missing_ok=True)
+            app_command = [sys.executable, str(Path(__file__).with_name('system_app.py')), '--root', str(firmware),
+                           '--capabilities', str(seed), '--frame', str(app_frame), '--guest-pid', str(app_pid),
+                           '--input-stdin', '--timeout', str(args.timeout)]
+            if args.trace:
+                app_command.append('--trace')
+            app = subprocess.Popen(app_command, stdin=subprocess.PIPE)
+        app_visible = True
+        return app_pid
+
+    def poll_launches():
+        try:
+            chunk = control.recv(8192)
+        except BlockingIOError:
+            return
+        if not chunk:
+            return
+        requests.extend(chunk)
+        if len(requests) > 8192:
+            requests.clear()
+            control.sendall(b'0\n')
+        while (end := requests.find(b'\n')) >= 0:
+            payload = bytes(requests[:end])
+            del requests[:end + 1]
+            try:
+                pid = launch(json.loads(payload))
+            except (OSError, ValueError, TypeError, AttributeError, KeyError):
+                pid = 0
+            control.sendall(f'{pid}\n'.encode())
+
+    def send(events, process):
+        if process.poll() is not None:
             return
         try:
-            guest.stdin.write(events.encode('ascii'))
-            guest.stdin.flush()
+            process.stdin.write(events.encode('ascii'))
+            process.stdin.flush()
         except BrokenPipeError:
             pass
 
     def button(name):
-        send(f'{name} down\n')
-        root.after(90, lambda: send(f'{name} up\n'))
+        nonlocal app_visible
+        if app_visible:
+            app_visible = False
+        send(f'{name} down\n', guest)
+        root.after(90, lambda: send(f'{name} up\n', guest))
 
     def touch(phase, event):
         x = min(319, max(0, event.x))
         y = min(479, max(0, event.y))
-        send(f'touch {phase} {x} {y}\n')
+        process = app if app_visible and app_frame.exists() else guest
+        send(f'touch {phase} {x} {y}\n', process)
 
     ttk.Button(toolbar, text='Home', command=lambda: button('home')).grid(row=0, column=0)
     ttk.Button(toolbar, text='Power', command=lambda: button('power')).grid(row=0, column=2)
@@ -77,17 +135,24 @@ def main():
     root.bind('<Escape>', lambda _event: button('power'))
 
     def refresh_frame():
-        nonlocal active_photo, seen
-        if frame.exists() and (stamp := frame.stat().st_mtime_ns) != seen:
+        nonlocal active_photo, app_visible, seen
+        try:
+            poll_launches()
+        except OSError:
+            pass
+        if app is not None and app.poll() is not None:
+            app_visible = False
+        source = app_frame if app_visible and app_frame.exists() else frame
+        if source.exists() and (stamp := (source, source.stat().st_mtime_ns)) != seen:
             try:
-                active_photo = tk.PhotoImage(file=str(frame)).subsample(2, 2)
+                active_photo = tk.PhotoImage(file=str(source)).subsample(2, 2)
             except tk.TclError:
                 pass
             else:
                 screen.itemconfigure(screen_image, image=active_photo)
-                status.set('iOS 5.0 · 9A334')
+                status.set('Settings' if source == app_frame else 'iOS 5.0 · 9A334')
                 seen = stamp
-        if (code := guest.poll()) is None:
+        if (code := guest.poll()) is None or app_visible:
             root.after(80, refresh_frame)
         else:
             status.set(f'Guest exited · {code}')
@@ -96,13 +161,16 @@ def main():
     try:
         root.mainloop()
     finally:
-        if guest.poll() is None:
-            guest.terminate()
-            try:
-                guest.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                guest.kill()
-                guest.wait()
+        control.close()
+        for process in (app, guest):
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+        temporary.cleanup()
 
 
 if __name__ == '__main__':
