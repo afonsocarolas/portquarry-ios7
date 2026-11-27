@@ -127,6 +127,15 @@ static void mach_timer_roundtrip(void) {
     expect(CALL(-93, port, (u32)expires, (u32)(expires >> 32)) == 0, 76);
     expect(CALL(-31, ADDR(request), 0x7000102, 0, sizeof request, port, 250, 0) == 0, 77);
     expect(request[1] == 48 && request[3] == (u32)port && request[5] == 0 && request[13] == 68, 78);
+    // Expire twice while the timer port's preallocated message is still queued.
+    for (int attempt = 0; attempt < 2; attempt++) {
+        expect(CALL(-93, port, 1, 0) == 0, 172);
+        expect(CALL(-61, 0, 0, 0) == 0, 173);
+    }
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port, 0, 0) == 0, 174);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port, 0, 0) == 0x10004003, 175);
+    expect(CALL(-93, port, 1, 0) == 0 && CALL(-61, 0, 0, 0) == 0, 176);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port, 0, 0) == 0, 177);
     expect(CALL(-92, port) == 0, 79);
 }
 

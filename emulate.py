@@ -3512,8 +3512,12 @@ class Emulator:
             if expires is None or expires > now:
                 continue
             self.mach_timers[name] = None
+            port = self.receive_rights[name]
             message = MSG_HEADER.pack(17 << 8, 48, 0, name, 0, 0) + bytes(24)
-            self.enqueue_mach_message(self.receive_rights[name], message, kernel=True)
+            # XNU allocates one kernel message buffer per timer port at creation.
+            if any(kernel and queued == message for _, queued, kernel in port.messages):
+                continue
+            self.enqueue_mach_message(port, message, kernel=True)
             self.log(f'Mach mk_timer(0x{name:x}) fired')
 
     def mach_msg(self, address, options, send_size, receive_size, receive_name, timeout):
