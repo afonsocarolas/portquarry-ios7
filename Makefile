@@ -97,6 +97,7 @@ test: demo build/workqueue-probe build/runtime-probe network-test
 	uv run python tests/check_lockdown.py
 	uv run python tests/check_guest_files.py
 	uv run python tests/check_guest_app_bundle.py
+	uv run python tests/check_guest_plist15.py
 	uv run python tests/check_mobile_display.py
 	uv run python tests/check_guest_notify.py
 
