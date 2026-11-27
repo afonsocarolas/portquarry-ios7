@@ -1081,6 +1081,18 @@ class Emulator:
                         return 0, False
                 self.log(f'BSD ioctl(fd={fd}, request=0x{request:08x}) -> ENOTTY')
                 return errno.ENOTTY, True
+            case 65 | 405:  # msync / msync_nocancel
+                address, length, flags = args[:3]
+                if address % PAGE or not length or address + length > 2**32 or flags not in (0, 1, 0x10):
+                    return errno.EINVAL, True
+                if self.vm_regions(address, length) is None:
+                    return errno.ENOMEM, True
+                end = address + length
+                for view in self.file_views:
+                    if any(address < high and low < end for low, high in view.ranges):
+                        view.buffer.flush()
+                self.log(f'BSD msync(0x{address:x}, 0x{length:x}, flags=0x{flags:x})')
+                return 0, False
             case 73:
                 start, length = args[:2]
                 if not length or start % PAGE or start + length > 2**32:
@@ -2597,7 +2609,7 @@ class Emulator:
                     raise ValueError('invalid iPhone 4 board capabilities')
                 data = plistlib.dumps(board['capabilities'], fmt=plistlib.FMT_BINARY)
                 # SpringBoard adds runtime values to the capabilities published for the virtual device.
-                self.shared_memory.seed(CAPABILITIES, struct.pack('<I', len(data) + 4) + data)
+                self.shared_memory.seed(CAPABILITIES, struct.pack('<I', len(data)) + data)
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
 
