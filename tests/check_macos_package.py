@@ -1,11 +1,13 @@
 """Install the disk image into a temporary Applications folder and run the app."""
 import argparse
 import os
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from check_safari_http import check as check_safari
 from check_settings_frame import check as check_settings_frame
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -34,7 +36,11 @@ def main():
             raise ValueError('The PortQuarry disk image did not detach.')
 
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True)
-        executable = app / 'Contents' / 'MacOS' / 'PortQuarry'
+        contents = app / 'Contents'
+        metadata = plistlib.loads((contents / 'Info.plist').read_bytes())
+        if metadata['CFBundleExecutable'] != 'PortQuarryLauncher':
+            raise ValueError('The bundle does not use the native Finder launcher.')
+        executable = contents / 'MacOS' / metadata['CFBundleExecutable']
         subprocess.run([executable, '--package-check'], env=env, cwd=home, check=True, timeout=30)
         if args.ios6_root:
             frame = temporary / 'Settings.png'
@@ -42,6 +48,7 @@ def main():
                 subprocess.run([executable, '--system-app', '--root', firmware, '--frame', frame,
                                 '--timeout', '100', '--stop-on-frame'], env=env, cwd=home,
                                check=True, timeout=105)
+                check_safari(firmware, executable, environment=env)
             check_settings_frame(frame)
             if args.ios6_root.is_file() and firmware.exists():
                 raise ValueError('The iOS firmware image did not detach.')

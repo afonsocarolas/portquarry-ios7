@@ -8,10 +8,11 @@ import hashlib
 import hmac
 import os
 import struct
+import sys
 from getpass import getpass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from Crypto.Cipher import AES
 
@@ -58,13 +59,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('ipsw', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--key-stdin', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        key = bytes.fromhex(getpass('iPhone3,1 root filesystem key (hexadecimal): '))
+        encoded = (sys.stdin.readline(1024) if args.key_stdin
+                   else getpass('iPhone3,1 root filesystem key (hexadecimal): '))
+        key = bytes.fromhex(encoded)
         if len(key) != 36:
             raise ValueError('the key must contain 36 bytes in hexadecimal')
         export_root(args.ipsw, args.output, key)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, BadZipFile) as exc:
         parser.exit(1, f'prepare_firmware: {exc}\n')
     print(args.output)
 

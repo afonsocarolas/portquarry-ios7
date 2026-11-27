@@ -30,7 +30,9 @@ def main():
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     parser.add_argument('--network', action='store_true', help='let guest apps use host TCP and UDP')
+    parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')
     parser.add_argument('--host-gles1', action='store_true', help='use experimental OpenGL ES 1 translation for local iOS 6 apps')
+    parser.add_argument('--host-openal', action='store_true', help='play supported local iOS 6 OpenAL sound effects')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
                         help='add a PEM or DER trust anchor to guest apps (repeatable)')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the standalone app')
@@ -38,14 +40,17 @@ def main():
                         help='set an environment variable only in the standalone iOS process')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--settings', action='store_true', help='run Settings in UIKit’s standalone mode')
+    mode.add_argument('--system-app', metavar='BUNDLE_ID', help='open an application from the firmware')
     mode.add_argument('--run-app', type=Path, metavar='PATH', help='launch a local IPA or app bundle directly')
     mode.add_argument('--app', type=Path, action='append', default=[], metavar='PATH',
                       help='add a local IPA or app bundle to the SpringBoard home screen (repeatable)')
     args = parser.parse_args()
-    if (args.guest_arg or args.guest_env) and not (args.run_app or args.settings):
-        parser.error('--guest-arg and --guest-env require --run-app or --settings')
-    if args.host_gles1 and not (args.run_app or args.app):
-        parser.error('--host-gles1 requires a local app')
+    if (args.guest_arg or args.guest_env) and not (args.run_app or args.settings or args.system_app):
+        parser.error('--guest-arg and --guest-env require a standalone application')
+    if args.open_url is not None and (not args.system_app or not args.network):
+        parser.error('--open-url requires --system-app and --network')
+    if (args.host_gles1 or args.host_openal) and not (args.run_app or args.app):
+        parser.error('--host-gles1 and --host-openal require a local app')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
 
@@ -53,8 +58,8 @@ def main():
         with ExitStack() as stack:
             firmware = stack.enter_context(open_firmware(args.root))
             profile = read_firmware_profile(firmware / SYSTEM_VERSION.lstrip('/'))
-            if args.host_gles1 and profile != IOS6:
-                raise ValueError('--host-gles1 requires iPhone3,1 iOS 6.0 firmware (10A403)')
+            if (args.host_gles1 or args.host_openal) and profile != IOS6:
+                raise ValueError('host graphics and audio require iPhone3,1 iOS 6.0 firmware (10A403)')
             bundles = [stack.enter_context(prepare_app(path, ios_version=profile.version)) for path in args.app]
             direct = (stack.enter_context(prepare_app(args.run_app, ios_version=profile.version))
                       if args.run_app else None)
@@ -94,13 +99,21 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     control, control_guest = socket.socketpair()
     control.setblocking(False)
     common_args = ['--root', str(firmware), '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout)]
-    standalone = args.settings or direct is not None
+    standalone = args.settings or args.system_app or direct is not None
     network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []
-    graphics_args = ['--host-gles1'] if args.host_gles1 else []
+    app_options = []
+    if args.host_gles1:
+        app_options.append('--host-gles1')
+    if args.host_openal:
+        app_options.append('--host-openal')
     if standalone:
         command = portquarry_command('system-app', *common_args)
         if direct is not None:
-            command.extend(['--app', str(direct.path), *graphics_args])
+            command.extend(['--app', str(direct.path), *app_options])
+        if args.system_app:
+            command.extend(['--system-app', args.system_app])
+        if args.open_url is not None:
+            command.extend(['--open-url', args.open_url])
         command.extend(f'--guest-arg={argument}' for argument in args.guest_arg)
         command.extend(f'--guest-env={assignment}' for assignment in args.guest_env)
         command.extend(network_args)
@@ -146,7 +159,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 '--guest-pid', str(pid), '--input-stdin', '--timeout', str(args.timeout),
             )
             if target[2] is not None:
-                app_command.extend(['--app', str(target[2]), *graphics_args])
+                app_command.extend(['--app', str(target[2]), *app_options])
             app_command.extend(network_args)
             if args.trace:
                 app_command.append('--trace')
@@ -232,7 +245,13 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 pass
         reap_apps()
         source = frame
-        title = direct.name if direct is not None else 'Settings' if args.settings else f'iOS {profile.version} · {profile.build}'
+        title = f'iOS {profile.version} · {profile.build}'
+        if direct is not None:
+            title = direct.name
+        elif args.settings:
+            title = 'Settings'
+        elif args.system_app:
+            title = 'Safari' if args.system_app == 'com.apple.mobilesafari' else args.system_app
         if visible_app is not None:
             _, app_frame, _ = apps[visible_app]
             if app_frame.exists():

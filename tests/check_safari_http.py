@@ -2,30 +2,50 @@
 # requires-python = ">=3.10"
 # dependencies = ["unicorn==2.1.4"]
 # ///
-"""Verify that the original iOS 6 Safari loads a page and runs its script."""
+"""Verify that original iOS 6 Safari loads, renders and runs a local page."""
 import argparse
 import os
 import subprocess
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Queue
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic
 
+from check_settings_frame import ROW_SIZE, read_retina_frame
 
-PAGE = b"""<!doctype html><title>PortQuarry Safari test</title>
-<body><h1>PortQuarry Safari test</h1><script>
+
+PAGE = b"""<!doctype html><html><head><title>PortQuarry Safari test</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="background:#e7a75c;margin:0"><div style="height:430px">
+<h1>PortQuarry Safari test</h1></div><script>
 window.onload = function () {
     var image = new Image();
     image.src = "/did-load";
     document.body.appendChild(image);
 };
-</script>"""
+</script></body></html>"""
 
 
-def check(root, executable):
+def paints_fixture(frame):
+    if not frame.is_file():
+        return False
+    pixels = read_retina_frame(frame)
+    expected = (0xe7, 0xa7, 0x5c)
+    matching = 0
+    for x in (80, 320, 560):
+        for y in (380, 550, 720):
+            start = y * ROW_SIZE + 1 + 3 * x
+            if all(abs(channel - reference) <= 4
+                   for channel, reference in zip(pixels[start:start + 3], expected)):
+                matching += 1
+    return matching >= 6
+
+
+def check(root, executable, *, environment=None, capture=None):
     requests = Queue()
 
     class Fixture(BaseHTTPRequestHandler):
@@ -46,33 +66,38 @@ def check(root, executable):
         def log_message(self, *_args):
             pass
 
-    with HTTPServer(('127.0.0.1', 0), Fixture) as fixture, TemporaryDirectory() as directory:
+    with ThreadingHTTPServer(('127.0.0.1', 0), Fixture) as fixture, TemporaryDirectory() as directory:
         server = Thread(target=fixture.serve_forever)
         server.start()
         try:
             work = Path(directory)
+            frame = work / 'frame.png'
             url = f'http://127.0.0.1:{fixture.server_port}/test-page'
             cmd = ([executable, '--system-app'] if executable else
                    [sys.executable, Path(__file__).resolve().parents[1] / 'system_app.py'])
             log = work / 'safari.log'
             with log.open('wb') as output, subprocess.Popen(
-                    [*cmd, '--system-app', 'com.apple.mobilesafari', '--root', root, '--frame', work / 'frame.png',
-                     '--network', '--timeout', '70', '--open-url', url],
-                    env=dict(os.environ, TMPDIR=directory), stdout=output, stderr=subprocess.STDOUT) as guest:
+                    [*cmd, '--system-app', 'com.apple.mobilesafari', '--root', root, '--frame', frame,
+                     '--network', '--input-stdin', '--trace', '--timeout', '150', '--open-url', url],
+                    env=dict(os.environ if environment is None else environment, TMPDIR=directory),
+                    stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as guest:
                 try:
                     seen = set()
-                    deadline = monotonic() + 65
+                    deadline = monotonic() + 145
                     while guest.poll() is None and monotonic() < deadline:
                         try:
                             path, user_agent = requests.get(timeout=0.3)
                         except Empty:
-                            continue
-                        if 'AppleWebKit/536.26' in user_agent and 'Mobile/10A403' in user_agent:
-                            seen.add(path)
-                        if seen >= {'/test-page', '/did-load'}:
+                            pass
+                        else:
+                            if 'AppleWebKit/536.26' in user_agent and 'Mobile/10A403' in user_agent:
+                                seen.add(path)
+                        if seen >= {'/test-page', '/did-load'} and paints_fixture(frame):
+                            if capture is not None:
+                                copyfile(frame, capture)
                             break
                     else:
-                        raise RuntimeError(f'iOS 6 Safari did not load and execute the fixture script; requests {seen}\n'
+                        raise RuntimeError(f'iOS 6 Safari did not render and run the local fixture; requests {seen}\n'
                                            + log.read_text(errors='replace')[-6000:])
                 finally:
                     if guest.poll() is None:
@@ -84,12 +109,13 @@ def check(root, executable):
         finally:
             fixture.shutdown()
             server.join()
-    print('PASS: original iOS 6 MobileSafari fetched HTTP and ran a WebKit JavaScript onload handler')
+    print('PASS: original iOS 6 MobileSafari fetched HTTP, ran the WebKit script and rendered the page')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--executable', type=Path, help='optional installed PortQuarry executable')
+    parser.add_argument('--capture', type=Path, help='save the verified native Safari frame')
     args = parser.parse_args()
-    check(args.root, args.executable)
+    check(args.root, args.executable, capture=args.capture)

@@ -114,7 +114,7 @@ make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 
 ## iOS 6.0 实验
 
-PortQuarry 可直接运行 iPhone 4 GSM 原版 iOS 6.0（10A403）的「设置」，并截取完整的 640 × 960 Retina 画面。`launchd`、`backboardd`、SpringBoard 和「设置」均进入原始程序入口。SpringBoard 发出了 `com.apple.springboard.bootedcleanly`。完整主屏与解锁流程仍在适配。
+PortQuarry 可直接运行 iPhone 4 GSM 原版 iOS 6.0（10A403）的「设置」和 Safari，输出 640 × 960 Retina 画面。`launchd`、`backboardd` 和 SpringBoard 均进入原始程序入口。原版 `lsd` 生成应用目录后，SpringBoard 画出开机标志并发出 `com.apple.springboard.bootedcleanly`。完整主屏与解锁流程仍在适配。
 
 iOS 6 继续使用 ARMv7 和同类共享缓存格式。启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。显示与触摸服务迁到独立的 `backboardd`，应用清单查询改用 XPC。PortQuarry 在 UI 来宾中启动原版 QuartzCore 渲染服务，通过共享映射接收像素，并为原版 MobileInstallation 客户端提供应用清单。
 
@@ -129,7 +129,7 @@ make firmware-ios6-smoke FIRMWARE_ROOT="$ios6_dir/mount"
 make settings-simulator FIRMWARE_ROOT="$ios6_dir/mount" SETTINGS_FRAME=build/ios6-settings-window.png
 ```
 
-`firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知、CoreGraphics 像素、原版 libSystem DNS 与 Security.framework，以及「设置」的完整画面。它还给原版「设置」发送触摸并验证「勿扰模式」和 Wi-Fi 开关可往返切换。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。
+`firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知和开机标志、CoreGraphics 像素、原版 libSystem DNS 与 Security.framework，以及「设置」和 Safari 的完整画面。它还给原版「设置」发送触摸并检查「勿扰模式」和 Wi-Fi 开关。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。
 
 手动验证的页面、开关和仍缺失的系统服务记录在 [iOS 6 设置实测](docs/ios6-settings.md)。
 

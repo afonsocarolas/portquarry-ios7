@@ -76,12 +76,17 @@ def build(workspace, version):
     contents = app / 'Contents'
     info = contents / 'Info.plist'
     metadata = plistlib.loads(info.read_bytes())
-    metadata.update(CFBundleShortVersionString=version, CFBundleVersion=version)
+    launcher = contents / 'MacOS' / 'PortQuarryLauncher'
+    run('/usr/bin/xcrun', 'swiftc', '-O', '-parse-as-library', '-target', 'arm64-apple-macos13.0',
+        ROOT / 'macos' / 'Launcher.swift', '-o', launcher)
+    metadata.update(CFBundleShortVersionString=version, CFBundleVersion=version,
+                    CFBundleExecutable=launcher.name, LSMinimumSystemVersion='13.0')
     info.write_bytes(plistlib.dumps(metadata))
     include_notices(contents / 'Resources' / 'Third-Party Notices')
+    run('/usr/bin/codesign', '--force', '--sign', '-', contents / 'MacOS' / 'PortQuarry')
     run('/usr/bin/codesign', '--force', '--sign', '-', app)
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
-    run(contents / 'MacOS' / 'PortQuarry', '--package-check')
+    run(launcher, '--package-check')
     (staging / 'Applications').symlink_to('/Applications')
     image = workspace / f'PortQuarry-{version}-macOS-arm64.dmg'
     run('/usr/bin/hdiutil', 'create', '-format', 'UDZO', '-volname', 'PortQuarry', '-srcfolder', staging, image)

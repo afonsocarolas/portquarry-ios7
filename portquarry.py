@@ -3,7 +3,9 @@
 # dependencies = ["unicorn==2.1.4", "pycryptodome==3.23.0"]
 # ///
 """Entry point for the standalone PortQuarry application."""
+import os
 import sys
+from pathlib import Path
 
 
 def package_check():
@@ -26,9 +28,10 @@ def package_check():
 
 def main():
     if len(sys.argv) == 1:
-        import mac_launcher
-
-        return mac_launcher.main()
+        if getattr(sys, 'frozen', False):
+            launcher = Path(sys.executable).with_name('PortQuarryLauncher')
+            os.execv(launcher, [str(launcher)])
+        sys.argv.append('--help')
 
     command = sys.argv.pop(1)
     if command == '--window':
@@ -50,7 +53,7 @@ def main():
     if command == '--package-check' and len(sys.argv) == 1:
         return package_check()
     if command in ('-h', '--help'):
-        print('Open PortQuarry without arguments to choose a firmware image and an app.')
+        print('Open PortQuarry.app to choose a firmware image and an app.')
         print('Commands: --window, --system-app, --emulate, --prepare-firmware, --package-check')
         return 0
     raise SystemExit(f'Unknown PortQuarry command {command}')
