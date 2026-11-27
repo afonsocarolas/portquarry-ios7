@@ -138,6 +138,43 @@ static void shared_memory_roundtrip(void) {
     expect(second[2] == 0x1234 && CALL(6, reader) == 0 && CALL(6, writer) == 0, 105);
 }
 
+static volatile u32 *map_mach_entry(u32 task, u32 reply, u32 entry) {
+    u32 message[32] = {0x80001513, 100, task, reply, 0, 4811,
+                       1, entry, 0, 0x00130000, 0, 1,
+                       0, 0, 4096, 0, 4095, 0, 1, 0, 0, 0, 3, 3, 2};
+    expect(CALL(-31, ADDR(message), 3, 100, sizeof message, reply, 0, 0) == 0
+           && message[1] == 44 && message[5] == 4911 && !message[8] && message[9] && !message[10], 132);
+    return (volatile u32 *)message[9];
+}
+
+static void mach_memory_roundtrip(void) {
+    u32 task = CALL(-28, 0), reply = CALL(-26, 0);
+    u32 create[32] = {0x80001513, 68, task, reply, 0, 3825,
+                      1, 0, 0, 0x00130000, 0, 1, 4096, 0, 0, 0, 0x60003};
+    expect(CALL(-31, ADDR(create), 3, 68, sizeof create, reply, 0, 0) == 0
+           && create[1] == 56 && create[5] == 3925 && create[6] == 1 && create[7]
+           && create[12] == 4096 && !create[13], 131);
+
+    u32 entry = create[7];
+    volatile u32 *first = map_mach_entry(task, reply, entry);
+    volatile u32 *second = map_mach_entry(task, reply, entry);
+    expect(first != second && !first[0] && !second[0], 133);
+    first[0] = 0x44332211;
+    expect(second[0] == 0x44332211, 134);
+    expect(CALL(-18, task, entry) == 0, 135);
+    second[1] = 0x77665544;
+    expect(first[1] == 0x77665544, 136);
+
+    u32 read[32] = {0x1513, 40, task, reply, 0, 3805, 0, 1, ADDR(first) + 1, 3};
+    expect(CALL(-31, ADDR(read), 3, 40, sizeof read, reply, 0, 0) == 0
+           && read[1] == 52 && read[5] == 3905 && read[6] == 1 && read[7] != ADDR(first) + 1 && read[8] == 3
+           && read[12] == 3, 137);
+    volatile unsigned char *copy = (volatile unsigned char *)read[7];
+    expect(copy[0] == 0x22 && copy[1] == 0x33 && copy[2] == 0x44, 138);
+    expect(CALL(-13, task, read[7], 3) == 0 && CALL(-13, task, ADDR(first), 4096) == 0
+           && CALL(-13, task, ADDR(second), 4096) == 0, 139);
+}
+
 static void local_mach_roundtrip(void) {
     u32 task = CALL(-28, 0);
     u32 service = CALL(-26, 0);
@@ -318,6 +355,7 @@ void start(void) {
     mach_timer_roundtrip();
     allocate_roundtrip();
     shared_memory_roundtrip();
+    mach_memory_roundtrip();
     local_mach_roundtrip();
     semaphore_roundtrip();
     static const char message[] = "PASS: Darwin event queues, Mach IPC, and ARM pthread synchronization\n";
