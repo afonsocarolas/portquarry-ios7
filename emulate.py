@@ -11,7 +11,7 @@ import stat
 import struct
 import sys
 import time
-from collections import Counter
+from collections import Counter, deque
 from pathlib import Path
 
 from unicorn import (
@@ -20,7 +20,7 @@ from unicorn import (
 )
 from unicorn.arm_const import (
     UC_CPU_ARM_CORTEX_A9, UC_ARM_REG_C1_C0_2, UC_ARM_REG_CPSR, UC_ARM_REG_FPEXC,
-    UC_ARM_REG_PC, UC_ARM_REG_SP,
+    UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP,
     UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4,
     UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R12,
 )
@@ -32,6 +32,7 @@ REG_ARGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
 COMMPAGE = 0x40000000
 STACK_TOP = 0x2FD00000
 STACK_SIZE = 1024 * 1024
+WORKER_STACK_SIZE = 512 * 1024
 NDR = b'\0\0\0\0\1\0\0\0'
 MSG_HEADER = struct.Struct('<5Ii')
 HOST_PORT = 0x103
@@ -58,6 +59,24 @@ class RandomDevice(io.RawIOBase):
         return os.urandom(size)
 
 
+class WorkQueue:
+    def __init__(self, entry, pthread_size):
+        self.entry = entry
+        self.pthread_size = pthread_size
+        self.pending = [deque() for _ in range(4)]
+        self.stack_base = None
+        self.port = None
+        self.idle_context = None
+        self.running = False
+        self.returned = False
+
+    def add(self, item, priority):
+        self.pending[priority].append(item)
+
+    def take(self):
+        return next((queue.popleft() for queue in self.pending if queue), None)
+
+
 class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
@@ -74,10 +93,13 @@ class Emulator:
         self.semaphores = {}
         self.next_port = 0x203
         self.thread_registration = None
+        self.workqueue = None
+        self.thread_port = THREAD_PORT
         self.next_mapping = 0x50000000
         self.cpu.hook_add(UC_HOOK_INTR, self.interrupt)
         self.cpu.hook_add(UC_HOOK_MEM_INVALID, self.invalid_memory)
         self.images = []
+        self.process_name = b''
         self.exit_status = None
         self.trace = trace
         self.stop_at_entry = stop_at_entry
@@ -191,6 +213,7 @@ class Emulator:
         self.cpu.reg_write(UC_ARM_REG_SP, sp)
 
     def run(self, main, dyld, argv, limit):
+        self.process_name = main.path.name.encode()[:15]
         self.map_image(main)
         start_image = main
         stack_prefix = []
@@ -211,7 +234,7 @@ class Emulator:
         self.stack(stack_prefix, argv)
         self.log(f'entry {self.location(entry & ~1)}, sp=0x{self.cpu.reg_read(UC_ARM_REG_SP):08x}')
         try:
-            self.cpu.emu_start(entry, 0, timeout=5_000_000, count=limit)
+            self.execute(entry, limit)
         except UcError as exc:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
             raise ValueError(f'{self.location(pc)}: {exc}') from exc
@@ -226,6 +249,65 @@ class Emulator:
         if self.stop_at_entry:
             raise ValueError(f'{main.path}: guest exited before reaching the executable entry')
         return self.exit_status
+
+    def execute(self, entry, limit):
+        deadline = time.monotonic() + 5
+        while True:
+            timeout = int((deadline - time.monotonic()) * 1_000_000)
+            if timeout <= 0:
+                return
+            self.cpu.emu_start(entry, 0, timeout=timeout, count=limit)
+            if self.exit_status is not None or (self.stop_at_entry and self.reached_entry):
+                return
+            queue = self.workqueue
+            item = queue.take() if queue is not None else None
+            if item is None:
+                return
+            context = self.cpu.context_save()
+            while item is not None:
+                timeout = int((deadline - time.monotonic()) * 1_000_000)
+                if timeout <= 0:
+                    raise ValueError('guest exceeded its time limit while dispatching work')
+                self.run_worker(queue, item, limit, timeout)
+                if self.exit_status is not None:
+                    return
+                item = queue.take()
+            self.cpu.context_restore(context)
+            entry = self.cpu.reg_read(UC_ARM_REG_PC)
+            entry |= bool(self.cpu.reg_read(UC_ARM_REG_CPSR) & 0x20)
+
+    def run_worker(self, queue, item, limit, timeout):
+        if queue.stack_base is None:
+            queue.stack_base = self.map_anonymous(
+                PAGE + WORKER_STACK_SIZE + queue.pthread_size, UC_PROT_READ | UC_PROT_WRITE,
+            )
+            self.cpu.mem_protect(queue.stack_base, PAGE, 0)
+            queue.port = self.allocate_port()
+            self.send_rights[queue.port] = 1
+            self.thread_port = queue.port
+            self.cpu.cpr_write(15, 0, 13, 0, 3, 0, False, 0)
+        else:
+            self.thread_port = queue.port
+            self.cpu.context_restore(queue.idle_context)
+
+        stack = queue.stack_base + PAGE
+        pthread = stack + WORKER_STACK_SIZE
+        arguments = (pthread, queue.port, stack, item, int(queue.idle_context is not None), 0)
+        for register, value in zip(REG_ARGS, arguments):
+            self.cpu.reg_write(register, value)
+        self.cpu.reg_write(UC_ARM_REG_SP, pthread - 16)
+        self.cpu.reg_write(UC_ARM_REG_LR, 0)
+        queue.running = True
+        queue.returned = False
+        self.log(f'work queue dispatch entry=0x{queue.entry:08x}, item=0x{item:08x}')
+        try:
+            self.cpu.emu_start(queue.entry, 0, timeout=timeout, count=limit)
+            if not queue.returned and self.exit_status is None:
+                raise ValueError('guest work-queue callback stopped before returning')
+            queue.idle_context = self.cpu.context_save()
+        finally:
+            queue.running = False
+            self.thread_port = THREAD_PORT
 
     def main_entry(self, cpu, address, size, data):
         self.reached_entry = True
@@ -382,6 +464,21 @@ class Emulator:
             case 327:
                 self.log('BSD issetugid() -> 0')
                 return 0, False
+            case 336:  # proc_info(PROC_INFO_CALL_PIDINFO, pid, PROC_PIDT_SHORTBSDINFO, ...)
+                if len(args) != 7:
+                    return errno.EINVAL, True
+                call, pid, flavor, _, _, buffer, capacity = args
+                if call != 2 or flavor != 13:
+                    raise ValueError(f'{self.location(self.trap_pc)}: unsupported proc_info call {call}, flavor {flavor}')
+                if pid != 42:
+                    return errno.ESRCH, True
+                info = struct.pack('<4I16s8I', pid, 1, pid, 2, self.process_name, 0,
+                                   501, 501, 501, 501, 501, 501, 0)
+                if capacity < len(info):
+                    return errno.ENOMEM, True
+                self.cpu.mem_write(buffer, info)
+                self.log(f'BSD proc_info(pid={pid}, flavor={flavor})')
+                return len(info), False
             case 338:
                 name = self.cstring(args[0])
                 self.log(f'BSD stat64({name!r})')
@@ -408,9 +505,37 @@ class Emulator:
                 self.thread_registration = tuple(args)
                 self.log('BSD bsdthread_register()')
                 return 0, False
+            case 367:
+                if self.thread_registration is None:
+                    return errno.EINVAL, True
+                if self.workqueue is None:
+                    _, entry, pthread_size = self.thread_registration[:3]
+                    if not entry:
+                        return errno.EINVAL, True
+                    self.workqueue = WorkQueue(entry, pthread_size)
+                self.log('BSD workq_open()')
+                return 0, False
+            case 368:
+                action, item, _, priority = args[:4]
+                queue = self.workqueue
+                if queue is None:
+                    return errno.EINVAL, True
+                if action == 1:  # WQOPS_QUEUE_ADD
+                    priority &= ~0x10000  # WORKQUEUE_OVERCOMMIT
+                    if not item or priority >= 4:
+                        return errno.EINVAL, True
+                    queue.add(item, priority)
+                    if not queue.running:
+                        self.cpu.emu_stop()
+                    return 0, False
+                if action == 4 and queue.running:  # WQOPS_THREAD_RETURN
+                    queue.returned = True
+                    self.cpu.emu_stop()
+                    return 0, False
+                raise ValueError(f'{self.location(self.trap_pc)}: unsupported work queue operation {action}')
             case 372:  # thread_selfid (64-bit result)
                 self.cpu.reg_write(UC_ARM_REG_R1, 0)
-                return 1, False
+                return (1 if self.thread_port == THREAD_PORT else 2), False
             case 381:
                 self.log(f'BSD __mac_syscall({self.cstring(args[0])!r}, op={args[1]}) -> ENOSYS')
                 return errno.ENOSYS, True
@@ -467,7 +592,7 @@ class Emulator:
     def mach(self, trap, args):
         ports = {
             -26: ('mach_reply_port', REPLY_PORT),
-            -27: ('thread_self', THREAD_PORT),
+            -27: ('thread_self', self.thread_port),
             -28: ('task_self', TASK_PORT),
             -29: ('host_self', HOST_PORT),
         }
@@ -541,7 +666,7 @@ class Emulator:
         # The send side takes the byte count from the trap, not msgh_size in user memory.
         size = send_size
         self.log(f'Mach mach_msg(id={message_id}, remote=0x{remote:x}, local=0x{local:x}, size={size})')
-        if remote not in (HOST_PORT, TASK_PORT, BOOTSTRAP_PORT, THREAD_PORT,
+        if remote not in (HOST_PORT, TASK_PORT, BOOTSTRAP_PORT, self.thread_port,
                           SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT):
             return 0x10000003  # MACH_SEND_INVALID_DEST
         if bits != 0x1513 or local != receive_name:
@@ -638,7 +763,7 @@ def main():
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--stop-at-entry', action='store_true', help='stop successfully at the main executable entry')
-    parser.add_argument('--limit', type=int, default=2_000_000, help='guest instruction limit')
+    parser.add_argument('--limit', type=int, default=2_000_000, help='guest instruction limit per execution slice')
     args = parser.parse_args()
     if args.limit < 1:
         parser.error('--limit must be positive')

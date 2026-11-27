@@ -22,3 +22,35 @@ build/abi-probe.o: guest/abi-probe.s | build
 
 $(GUEST): build/abi-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
+
+.PHONY: firmware-smoke render
+firmware-smoke: launchd springboard render
+
+render: build/graphics-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	@set -e; frame=$$(mktemp build/coregraphics.XXXXXX); \
+		trap 'rm -f "$$frame" "$$frame.png"' EXIT; \
+		$(PYTHON) --trace --limit 120000000 --root "$(FIRMWARE_ROOT)" \
+			--argv0 /usr/bin/graphics-probe --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" $< > "$$frame"; \
+		uv run python tests/check_frame.py "$$frame"; \
+		sips -s format png "$$frame" -o "$$frame.png"; \
+		mv "$$frame.png" build/coregraphics.png
+
+build/graphics-probe: build/graphics.o build/graphics-traps.o guest/link/CoreGraphics.tbd guest/link/libSystem.B.tbd
+	xcrun ld -arch armv7 -ios_version_min 5.0 -bind_at_load -e _start $^ -o $@
+
+build/graphics.o: guest/graphics.c | build
+	xcrun clang -target armv7-apple-ios5.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
+
+build/graphics-traps.o: guest/graphics-traps.s | build
+	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@
+
+.PHONY: test
+test: demo build/workqueue-probe
+	$(PYTHON) --trace build/workqueue-probe
+
+build/workqueue-probe: build/workqueue-probe.o
+	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
+
+build/workqueue-probe.o: guest/workqueue-probe.s | build
+	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@

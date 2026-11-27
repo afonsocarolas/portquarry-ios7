@@ -11,10 +11,17 @@ permissions:
 
 jobs:
   armv7-smoke:
-    runs-on: macos-26
+    runs-on: ${{ vars.PORTQUARRY_RUNNER || 'macos-26' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - name: Build and execute the ARMv7 probe
-        run: make demo
+      - name: Run the ARMv7 probes
+        run: make test
+      - name: Test original iOS 5 firmware
+        if: ${{ vars.PORTQUARRY_FIRMWARE_ROOT != '' }}
+        env:
+          FIRMWARE_ROOT: ${{ vars.PORTQUARRY_FIRMWARE_ROOT }}
+        run: make firmware-smoke

@@ -6,23 +6,28 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 
 | 目标 | 结果 |
 | --- | --- |
-| 自编译的 ABI 探针 | 在 ARM / Thumb-2 之间切换，执行 `getpid` 和 `write`，验证 Mach `host_info` 请求 200 和回复 300，正常退出 |
+| 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、BSD 调用、Mach `host_info` 往返，以及同一个 ARM 工作线程的两次调度和返回 |
 | 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c`。继续执行后遇到 BSD 调用 41（`dup`） |
-| 原版 SpringBoard | 进入 SpringBoard 入口 `0x000040e0`。继续执行后遇到 BSD 调用 367（`workq_open`），未显示主屏幕 |
+| 原版 SpringBoard | 进入入口 `0x000040e0`，并执行其 libpthread 工作队列入口 `0x3621109c`。继续运行停在 BSD 调用 362（`kqueue`） |
+| 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
-这把问题缩小到了启动后的系统服务。截图作者提到的 syscall 和 MIG 确实是主要接口，但回复格式填对只是第一步。例如 SpringBoard 的 `workq_open` 后面需要线程和工作队列语义。显示、触摸还涉及进程间的服务、共享缓冲区及 CoreAnimation、IOSurface、IOKit 等接口。此处验证的是单进程启动，所以两个原版程序是分开测试的。
+![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
+
+SpringBoard 和 launchd 在两个独立的单进程环境里验证。工作队列使用一个协作式来宾工作线程。SpringBoard 主屏幕还需要事件队列、进程间服务及 CoreAnimation、IOSurface 和 IOKit 的窗口显示能力。上图是离屏绘图探针的实际输出。
 
 ## 在这台 Mac 上复跑
 
 需要 Xcode 命令行工具和 `uv`。
 
 ```sh
-make demo
-make launchd springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
+make test
+make firmware-smoke FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount ENTRY_FLAG=
 ```
 
-中间的命令在观测到各自的入口时成功退出。最后一条会继续执行，当前版本会在 `workq_open` 停下并报告调用位置。临时挂载消失后，可以按下面的步骤重新准备固件。
+`firmware-smoke` 验证两个原版程序的入口，并把像素校验通过的来宾帧保存到 `build/coregraphics.png`。`make render FIRMWARE_ROOT=…` 可单独生成这张图。最后一条命令让 SpringBoard 继续执行，并输出到达工作队列和后续系统调用的轨迹。临时挂载消失后，可以按下面的步骤重新准备固件。
+
+Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
 
 ## 准备固件
 
@@ -35,7 +40,7 @@ curl -fL 'https://secure-appldnld.apple.com/iPhone4/041-8358.20111012.FFc34/iPho
 uv run --script prepare_firmware.py "$lab_dir/firmware.ipsw" "$lab_dir/root.dmg"
 mkdir "$lab_dir/mount"
 hdiutil attach -readonly -nobrowse -noautofsck -mountpoint "$lab_dir/mount" "$lab_dir/root.dmg"
-make launchd springboard FIRMWARE_ROOT="$lab_dir/mount"
+make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 ```
 
 本机实测的根镜像 `SystemVersion.plist` 显示 `5.0 (9A334)`。固件和 Apple 二进制位于工作目录之外。
