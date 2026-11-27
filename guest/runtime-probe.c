@@ -62,6 +62,19 @@ static void guarded_file_roundtrip(void) {
     expect(CALL(5, ADDR(path), 0, 0) == fd && CALL(6, fd) == 0, 145);
 }
 
+static void process_dirty_roundtrip(void) {
+    int pid = CALL(20, 0);
+    expect(CALL(336, 8, pid, 3, 0, 0, 0, 0) == 0, 153);
+    expect(CALL(336, 8, pid, 2, 1, 0, 0, 0) == -1, 154);
+    expect(CALL(336, 8, pid, 1, 2, 0, 0, 0) == -1, 155);
+    expect(CALL(336, 8, pid, 1, 3, 0, 0, 0) == 0, 156);
+    expect(CALL(336, 8, pid, 2, 1, 0, 0, 0) == 0, 157);
+    expect(CALL(336, 8, pid, 2, 1, 0, 0, 0) == -1, 158);
+    expect(CALL(336, 8, pid, 3, 0, 0, 0, 0) == 7, 159);
+    expect(CALL(336, 8, pid, 2, 0, 0, 0, 0) == 0, 160);
+    expect(CALL(336, 8, pid, 3, 0, 0, 0, 0) == 3, 161);
+}
+
 static void event_roundtrip(void) {
     int a = CALL(362, 0);
     int b = CALL(362, 0);
@@ -374,6 +387,7 @@ void start(void) {
            && platform_uuid[1] == second_uuid[1] && platform_uuid[2] == second_uuid[2]
            && platform_uuid[3] == second_uuid[3], 151);
     expect(CALL(142, ADDR(platform_uuid), 0) == -1 && CALL(142, 0, ADDR(immediate)) == -1, 152);
+    process_dirty_roundtrip();
     guarded_file_roundtrip();
     event_roundtrip();
     vm_and_timer_roundtrip();

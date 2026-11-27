@@ -83,6 +83,9 @@ WORKER_STACK_SIZE = 512 * 1024
 MAX_WORKERS = 512
 THREAD_QUANTUM = 250_000
 FD_LIMIT = 256
+DIRTY_TRACKED = 0x1
+DIRTY_ALLOWS_IDLE_EXIT = 0x2
+DIRTY_IS_DIRTY = 0x4
 PTHREAD_START_CUSTOM = 0x01000000
 PTHREAD_MUTEX_FIRSTFIT = 0x80
 PTHREAD_SEQ_MASK = 0xFFFFFF00
@@ -380,6 +383,7 @@ class Emulator:
         self.images = []
         self.process_name = b''
         self.process_path = b''
+        self.process_dirty = 0
         self.pid = pid
         self.exit_status = None
         self.trace = trace
@@ -1484,7 +1488,9 @@ class Emulator:
             case 336:  # proc_info
                 if len(args) != 7:
                     return errno.EINVAL, True
-                call, pid, flavor, _, _, buffer, capacity = args
+                call, pid, flavor, argument, _, buffer, capacity = args
+                if call == 8:  # proc_dirtycontrol
+                    return self.proc_dirtycontrol(pid, flavor, argument)
                 if (call, flavor) == (5, 2):  # PROC_SELFSET_THREADNAME
                     if pid != self.pid:
                         return errno.EINVAL, True
@@ -2387,6 +2393,27 @@ class Emulator:
         thread.condition = 0
         thread.condition_deadline = None
         self.ready.append(thread)
+
+    def proc_dirtycontrol(self, pid, flavor, flags):
+        if pid != self.pid:
+            return errno.ESRCH, True
+        if flavor == 1:  # PROC_DIRTYCONTROL_TRACK
+            flags &= DIRTY_TRACKED | DIRTY_ALLOWS_IDLE_EXIT
+            if flags == DIRTY_ALLOWS_IDLE_EXIT:
+                return errno.EINVAL, True
+            self.process_dirty |= flags
+        elif flavor == 2:  # PROC_DIRTYCONTROL_SET
+            if not self.process_dirty & DIRTY_TRACKED:
+                return errno.EINVAL, True
+            if bool(self.process_dirty & DIRTY_IS_DIRTY) == bool(flags):
+                return errno.EALREADY, True
+            self.process_dirty ^= DIRTY_IS_DIRTY
+        elif flavor == 3:  # PROC_DIRTYCONTROL_GET
+            return self.process_dirty, False
+        else:
+            return errno.EINVAL, True
+        self.log(f'BSD proc_dirtycontrol(pid={pid}, flavor={flavor}, flags=0x{flags:x})')
+        return 0, False
 
     def kevent(self, syscall, args):
         layout = KEVENT32 if syscall == 363 else KEVENT64
