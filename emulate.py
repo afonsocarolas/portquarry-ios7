@@ -116,6 +116,10 @@ IO_NO_DEVICE = 0xe00002c0
 IO_BAD_ARGUMENT = 0xe00002c2
 NOTIFY_PORT = 0x123
 TASK_NAME_PORT = 0x127
+LAUNCH_SERVICES_DAEMON = '/usr/libexec/lsd'
+LAUNCH_SERVICES_PORT = b'com.apple.lsd'
+LAUNCH_SERVICES_STORE = '/var/mobile/Library/Caches/com.apple.LaunchServices-045.csstore'
+LAUNCH_SERVICES_GET_STORE = 14007
 VIRTUAL_PLATFORM_UUID = uuid5(NAMESPACE_URL, "portquarry:virtual-device:iPhone3,1").bytes
 DEVICE_TREE = {
     b'IODeviceTree:/': {b'model': b'iPhone3,1\0', b'compatible': b'N90AP\0iPhone3,1\0AppleARM\0'},
@@ -553,6 +557,9 @@ class Emulator:
             self.shared_memory.seed(CAPABILITIES, capabilities)
         if self.configured:
             self.configure_guest()
+            if (self.firmware == IOS6 and self.process_name == b'SpringBoard'
+                    and self.frame is not None and not self.stop_at_entry):
+                self.seed_launch_services_store(dyld, limit)
         self.map_image(main)
         start_image = main
         stack_prefix = []
@@ -2866,6 +2873,23 @@ class Emulator:
             return errno.ENOTSUP
         return errno.ENOTSUP
 
+    def seed_launch_services_store(self, dyld, limit):
+        if dyld is None or self.guest_path(LAUNCH_SERVICES_STORE).is_file():
+            return
+        try:
+            image = read_image(self.guest_path(LAUNCH_SERVICES_DAEMON))
+            builder = LaunchServicesBootstrap(root=self.root, configured=True, installed_apps=self.installed_apps,
+                                              timeout=min(45, self.timeout))
+            builder.run(image, dyld, [LAUNCH_SERVICES_DAEMON], limit)
+            if builder.store is None:
+                raise ValueError('original lsd exited without a LaunchServices store')
+            _, path = self.filesystem.writable_path(LAUNCH_SERVICES_STORE)
+            path.write_bytes(builder.store)
+        except (OSError, ValueError, UcError) as error:
+            self.log(f'native LaunchServices cache unavailable: {error}')
+        else:
+            self.log(f'loaded native LaunchServices cache ({len(builder.store)} bytes)')
+
     def default_layer_id(self):
         if self.default_surface is None:
             width, height = self.display.width, self.display.height
@@ -4472,6 +4496,40 @@ def inspect(image):
         print(f'  interpreter {image.interpreter}')
     for s in image.segments:
         print(f'  {s.name:<12} 0x{s.address:08x} size=0x{s.size:x} file=0x{s.file_size:x} prot={s.protection}')
+
+
+class LaunchServicesBootstrap(Emulator):
+    # Ask the original lsd to generate the cache from the applications in its guest filesystem.
+    reply_port = None
+    store = None
+
+    def deliver_host_events(self):
+        server = self.bootstrap_services.get(LAUNCH_SERVICES_PORT)
+        if self.reply_port is None and server and self.send_rights[server]:
+            self.reply_port = self.allocate_receive_right()
+            bits = 0x1513  # COPY_SEND | MAKE_SEND_ONCE
+            request = MSG_HEADER.pack(bits, MSG_HEADER.size, server, self.reply_port, 0, LAUNCH_SERVICES_GET_STORE)
+            if self.send_local_mach(request, bits, server, self.reply_port, LAUNCH_SERVICES_GET_STORE, MACH_SEND):
+                raise ValueError('original lsd refused the store request')
+        if self.reply_port is not None and (messages := self.receive_rights[self.reply_port].messages):
+            _, reply, _ = messages.popleft()
+            if len(reply) != 1336:
+                raise ValueError('invalid original lsd store reply')
+            bits, length, _, receiver, _, message_id = MSG_HEADER.unpack_from(reply)
+            if (bits, length, receiver, message_id) != (0x80001200, len(reply), self.reply_port,
+                                                        LAUNCH_SERVICES_GET_STORE + 100):
+                raise ValueError('invalid original lsd store header')
+            body = reply[MSG_HEADER.size:]
+            count, address, size, _, _, _, kind = struct.unpack_from('<III4B', body)
+            name = body[280:1304].split(b'\0', 1)[0]
+            reported_size, _ = struct.unpack_from('<II', body, 1304)
+            if (count != 1 or kind != 1 or name != os.fsencode(LAUNCH_SERVICES_STORE)
+                    or not 4 <= size <= MAX_IO or size != reported_size):
+                raise ValueError('invalid original lsd store descriptor')
+            self.store = bytes(self.cpu.mem_read(address, size))
+            if self.store[:4] != b'\xd0\xfa\xd0\xda':
+                raise ValueError('invalid original LaunchServices store')
+            self.reached_receive = True
 
 
 def main():

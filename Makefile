@@ -5,6 +5,7 @@ GUEST_TIMEOUT ?= 20
 FRAME_TIMEOUT ?= 240
 FRAME ?= build/springboard.png
 LOCK_FRAME ?= build/ios5-lock-screen.png
+IOS6_BOOT_FRAME ?= build/ios6-boot-logo.png
 SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
@@ -21,23 +22,24 @@ macos-package:
 macos-package-smoke:
 	uv run --python 3.12.14 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
 
-.PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen simulator
+.PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen simulator
 demo: $(GUEST)
 	$(PYTHON) --trace $(GUEST)
 
 launchd: GUEST_PATH = /sbin/launchd
 backboardd: GUEST_PATH = /usr/libexec/backboardd
 settings-entry: GUEST_PATH = /Applications/Preferences.app/Preferences
-springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen: GUEST_PATH = /System/Library/CoreServices/SpringBoard.app/SpringBoard
+springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen: GUEST_PATH = /System/Library/CoreServices/SpringBoard.app/SpringBoard
 springboard-render-smoke: ENTRY_FLAG = --stop-on-receive 40001 com.apple.CoreAnimation.render-server
 springboard-first-frame: ENTRY_FLAG = --stop-on-frame --frame "$(FRAME)"
 springboard-boot: ENTRY_FLAG = --stop-on-notify com.apple.springboard.bootedcleanly
 springboard-ios6-boot: ENTRY_FLAG = --configured --stop-on-notify com.apple.springboard.bootedcleanly
+springboard-ios6-first-frame: ENTRY_FLAG = --configured --stop-on-frame --frame "$(IOS6_BOOT_FRAME)"
 springboard-lock-screen: ENTRY_FLAG = --configured --stop-on-frame --frame "$(LOCK_FRAME)"
-springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen: GUEST_TIMEOUT = $(FRAME_TIMEOUT)
-springboard-first-frame springboard-lock-screen: | build
+springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen: GUEST_TIMEOUT = $(FRAME_TIMEOUT)
+springboard-first-frame springboard-ios6-first-frame springboard-lock-screen: | build
 
-launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen:
+launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	$(PYTHON) --trace --limit 120000000 --timeout $(GUEST_TIMEOUT) $(ENTRY_FLAG) --root "$(FIRMWARE_ROOT)" \
 		--argv0 "$(GUEST_PATH)" --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" "$(FIRMWARE_ROOT)$(GUEST_PATH)"
@@ -58,7 +60,8 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-smoke firmware-ios6-smoke safari-http-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
-firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test safari-http-smoke
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test safari-http-smoke
+	uv run python tests/check_boot_logo.py "$(IOS6_BOOT_FRAME)"
 	uv run python tests/check_settings_frame.py "$(SETTINGS_FRAME)"
 
 safari-http-smoke:

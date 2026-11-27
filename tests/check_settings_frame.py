@@ -22,14 +22,14 @@ def read_retina_frame(path):
         length, kind = struct.unpack_from('>I4s', data, offset)
         payload = data[offset + 8:offset + 8 + length]
         if kind == b'IHDR' and payload != expected_header:
-            raise ValueError('Expected a 640 × 960 RGB frame from iOS 6 Settings')
+            raise ValueError('Expected a 640 × 960 RGB frame')
         if kind == b'IDAT':
             compressed.extend(payload)
         offset += 12 + length
 
     pixels = zlib.decompress(compressed)
     if len(pixels) != HEIGHT * ROW_SIZE:
-        raise ValueError('The Settings frame is incomplete')
+        raise ValueError('The guest frame is incomplete')
     return pixels
 
 
