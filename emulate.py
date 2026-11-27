@@ -3716,17 +3716,19 @@ class Emulator:
             payload = struct.pack('<I', 32) + descriptor * 32 + NDR + bytes(4)
         elif remote == TASK_PORT and message_id in (3228, 3229):  # mach_port_get/set_context
             setting = message_id == 3229
-            if len(data) != (16 if setting else 12):
+            wide = (self.device_info or {}).get('BuildVersion') == '10A403'
+            context_word = struct.Struct('<Q' if wide else '<I')
+            if len(data) != 12 + (context_word.size if setting else 0):
                 return None
             name, = struct.unpack_from('<I', data, 8)
             port = self.receive_rights.get(name)
             if data[:8] != NDR or port is None or name in self.transferred_receivers:
                 payload = NDR + struct.pack('<i', 4)
             elif setting:
-                port.context, = struct.unpack_from('<I', data, 12)
+                port.context, = context_word.unpack_from(data, 12)
                 payload = NDR + bytes(4)
             else:
-                payload = NDR + struct.pack('<2I', 0, port.context)
+                payload = NDR + bytes(4) + context_word.pack(port.context)
         elif route == (TASK_PORT, SEMAPHORE_CREATE):
             if len(data) != 16:
                 return None
