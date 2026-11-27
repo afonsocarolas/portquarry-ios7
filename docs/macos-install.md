@@ -10,7 +10,7 @@ make macos-package-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 
 构建需要 Xcode 命令行工具、`uv` 和网络访问。输出为 `build/dist/PortQuarry-0.2.0-macOS-arm64.dmg` 和配套 SHA-256 文件。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 10A403 根文件系统时，测试还会运行原版 iOS 6 设置、Safari 和主屏，验证它们的 640 × 960 画面。画面和日志会保存在 `build/macos-package-smoke/` 下的独立运行目录。也可以给 `FIRMWARE_ROOT` 传尚未挂载的根 DMG。
 
-GitHub Actions 在全新的托管 Apple Silicon 虚拟机运行构建和安装检查。配置原版固件目录后，独立的原版固件任务会运行指定版本的完整测试。
+GitHub Actions 可以在独立的 Apple Silicon runner 运行构建和安装检查。仓库变量 `PORTQUARRY_PACKAGE_RUNNER` 指定该 runner，默认沿用现有的 `PORTQUARRY_RUNNER` 或 GitHub 托管的 `macos-26`。配置原版固件目录后，独立的原版固件任务会运行指定版本的完整测试。
 
 ## 打开来宾
 
