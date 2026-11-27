@@ -9,7 +9,7 @@ from firmware_profile import SYSTEM_VERSION
 
 
 CACHE_DIRECTORY = '/var/mobile/Library/Caches/com.apple.IconsCache'
-RETINA_ICON_NAMES = ('icon@2x~iphone.png', 'icon@2x.png', 'icon-celsius@2x.png')
+RETINA_ICON_NAMES = ('icon@2x~iphone.png', 'icon@2x.png', 'icon-57@2x.png', 'icon-celsius@2x.png')
 BGRA_BITMAP_INFO = 0x2002  # kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
 
 
