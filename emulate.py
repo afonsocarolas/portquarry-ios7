@@ -41,7 +41,7 @@ from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
 from firmware_profile import IOS5, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_files import GuestDirectory, GuestFiles
 from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
-from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_EVENT_SERVICE, GuestInput
+from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM_EVENT_SERVICE, GuestInput
 from guest_icons import seed_icon_cache
 from guest_key_store import KEY_STORE_PATH, GuestKeyStore
 from guest_launch import LAUNCH_SOCKET
@@ -696,8 +696,10 @@ class Emulator:
     def deliver_host_events(self):
         if self.host_input is None:
             return
-        self.host_input.poll()
-        name = self.bootstrap_services.get(SYSTEM_EVENT_SERVICE)
+        ios6 = self.firmware is IOS6
+        self.host_input.poll(ios6=ios6)
+        service = SYSTEM_APP_EVENT_SERVICE if ios6 else SYSTEM_EVENT_SERVICE
+        name = self.bootstrap_services.get(service)
         port = self.receive_rights.get(name)
         if port is None:
             return

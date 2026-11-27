@@ -1,4 +1,4 @@
-"""Translate host pointer and button input into iOS 5 GraphicsServices records."""
+"""Translate host pointer and button input into GraphicsServices records."""
 import math
 import os
 import select
@@ -8,6 +8,7 @@ from collections import deque
 
 
 SYSTEM_EVENT_SERVICE = b'PurpleSystemEventPort'
+SYSTEM_APP_EVENT_SERVICE = b'PurpleSystemAppPort'
 GRAPHICS_EVENT_MESSAGE = 123
 EVENT_RECORD = struct.Struct('<2I4fIQ4I')
 BUTTON_EVENTS = {b'home': 1000, b'power': 1010}
@@ -23,7 +24,7 @@ class GuestInput:
         self.touch_active = False
         self.touch_identity = 0
 
-    def poll(self):
+    def poll(self, *, ios6=False):
         if self.pending or self.descriptor is None or not select.select([self.descriptor], [], [], 0)[0]:
             return
         data = os.read(self.descriptor, 4096)
@@ -45,12 +46,12 @@ class GuestInput:
                     continue
                 if 0 < pid <= 32767 and 0 <= status <= 0xffff:
                     self.app_exit(pid, status)
-            elif (event := self.encode(fields)) is not None:
+            elif (event := self.encode(fields, ios6=ios6)) is not None:
                 self.pending.append(event)
 
-    def encode(self, fields):
+    def encode(self, fields, *, ios6=False):
         if len(fields) == 2 and fields[0] in BUTTON_EVENTS and fields[1] in (b'down', b'up'):
-            return self.record(BUTTON_EVENTS[fields[0]] + (fields[1] == b'up'))
+            return self.record(BUTTON_EVENTS[fields[0]] + (fields[1] == b'up'), sender=0 if ios6 else 42)
         if len(fields) != 4 or fields[0] != b'touch' or fields[1] not in TOUCH_PHASES:
             return None
         try:
@@ -74,6 +75,8 @@ class GuestInput:
         struct.pack_into('<H', hand, 34, 1)  # iOS 5 stores the path count in the final halfword
         proximity = 3 if self.touch_active else 0  # in range and touching
         path = struct.pack('<4B4fI', 1, self.touch_identity, proximity, 0, 0.0, 0.0, x, y, 0)
+        if ios6:
+            path += bytes(4)  # GraphicsServices sends each 10A403 touch path in 28 bytes.
         return self.record(3001, x, y, bytes(hand) + path, sender=0)
 
     @staticmethod
