@@ -8,6 +8,7 @@ LOCK_FRAME ?= build/ios5-lock-screen.png
 SETTINGS_FRAME ?= build/ios5-settings.png
 APP_FRAME ?= build/ios5-app.png
 SIMULATOR_FLAGS ?= --configured
+NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 
 .PHONY: demo launchd springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen simulator
 demo: $(GUEST)
@@ -32,7 +33,7 @@ build:
 
 simulator: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
-	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(FRAME)" $(if $(APP),--app "$(APP)") $(SIMULATOR_FLAGS)
+	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(FRAME)" $(if $(APP),--app "$(APP)") $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
 
 build/abi-probe.o: guest/abi-probe.s | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@
@@ -60,10 +61,10 @@ app-first-frame app-simulator: | build
 
 app-first-frame:
 	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
-		--frame "$(APP_FRAME)" --app "$(APP)" --stop-on-frame
+		--frame "$(APP_FRAME)" --app "$(APP)" --stop-on-frame $(NETWORK_FLAG)
 
 app-simulator:
-	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(APP_FRAME)" --run-app "$(APP)" $(SIMULATOR_FLAGS)
+	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(APP_FRAME)" --run-app "$(APP)" $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
 
 render: build/graphics-probe
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
@@ -85,7 +86,7 @@ build/graphics-traps.o: guest/graphics-traps.s | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@
 
 .PHONY: test
-test: demo build/workqueue-probe build/runtime-probe
+test: demo build/workqueue-probe build/runtime-probe network-test
 	$(PYTHON) --trace build/workqueue-probe
 	$(PYTHON) --trace build/runtime-probe
 	uv run python tests/check_event_queue.py

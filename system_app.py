@@ -23,7 +23,7 @@ PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 
 def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input_fd=None,
-            capabilities=None, guest_args=(), pid=42, timeout=120):
+            capabilities=None, guest_args=(), pid=42, timeout=120, network=False):
     root = root.resolve(strict=True)
     dyld = read_image(root / 'usr/lib/dyld')
 
@@ -49,7 +49,7 @@ def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input
     image = read_image(executable)
     app = Emulator(root=root, trace=trace, configured=True, frame_path=frame, input_fd=input_fd,
                    stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
-                   installed_apps=(bundle,) if bundle is not None else (), app_home=home)
+                   installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network)
     app.shared_memory.seed(CAPABILITIES, capabilities)
     for service in (b'com.apple.CARenderServer', b'com.apple.UIKit.statusbarserver', SYSTEM_EVENT_SERVICE):
         app.bootstrap_services[service] = 0
@@ -64,6 +64,7 @@ def main():
     parser.add_argument('--frame', type=Path, required=True)
     parser.add_argument('--app', type=Path, help='launch a local IPA or app bundle instead of Settings')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the iOS app')
+    parser.add_argument('--network', action='store_true', help='let the iOS app use host TCP and UDP')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--stop-on-frame', action='store_true')
     parser.add_argument('--input-stdin', action='store_true')
@@ -84,7 +85,7 @@ def main():
         with (prepare_app(args.app) if args.app else nullcontext()) as bundle:
             return run_app(args.root, args.frame, bundle=bundle, trace=args.trace, stop_on_frame=args.stop_on_frame,
                            input_fd=sys.stdin.fileno() if args.input_stdin else None, capabilities=capabilities,
-                           guest_args=args.guest_arg, pid=args.guest_pid, timeout=args.timeout)
+                           guest_args=args.guest_arg, pid=args.guest_pid, timeout=args.timeout, network=args.network)
     except (OSError, ValueError) as exc:
         print(f'app: {exc}', file=sys.stderr)
         return 125
