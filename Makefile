@@ -10,22 +10,23 @@ APP_FRAME ?= build/ios5-app.png
 SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 
-.PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen simulator
+.PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen simulator
 demo: $(GUEST)
 	$(PYTHON) --trace $(GUEST)
 
 launchd: GUEST_PATH = /sbin/launchd
 backboardd: GUEST_PATH = /usr/libexec/backboardd
 settings-entry: GUEST_PATH = /Applications/Preferences.app/Preferences
-springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen: GUEST_PATH = /System/Library/CoreServices/SpringBoard.app/SpringBoard
+springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen: GUEST_PATH = /System/Library/CoreServices/SpringBoard.app/SpringBoard
 springboard-render-smoke: ENTRY_FLAG = --stop-on-receive 40001 com.apple.CoreAnimation.render-server
 springboard-first-frame: ENTRY_FLAG = --stop-on-frame --frame "$(FRAME)"
 springboard-boot: ENTRY_FLAG = --stop-on-notify com.apple.springboard.bootedcleanly
+springboard-ios6-boot: ENTRY_FLAG = --configured --stop-on-notify com.apple.springboard.bootedcleanly
 springboard-lock-screen: ENTRY_FLAG = --configured --stop-on-frame --frame "$(LOCK_FRAME)"
-springboard-first-frame springboard-boot springboard-lock-screen: GUEST_TIMEOUT = $(FRAME_TIMEOUT)
+springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen: GUEST_TIMEOUT = $(FRAME_TIMEOUT)
 springboard-first-frame springboard-lock-screen: | build
 
-launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen:
+launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	$(PYTHON) --trace --limit 120000000 --timeout $(GUEST_TIMEOUT) $(ENTRY_FLAG) --root "$(FIRMWARE_ROOT)" \
 		--argv0 "$(GUEST_PATH)" --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" "$(FIRMWARE_ROOT)$(GUEST_PATH)"
@@ -45,7 +46,7 @@ $(GUEST): build/abi-probe.o
 
 .PHONY: firmware-smoke firmware-ios6-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
-firmware-ios6-smoke: launchd backboardd springboard settings-entry render firmware-dns-test
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot render firmware-dns-test
 
 .PHONY: settings-first-frame settings-simulator
 settings-first-frame: | build

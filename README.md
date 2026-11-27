@@ -108,9 +108,9 @@ make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 
 ## iOS 6.0 实验
 
-同一款 iPhone 4 GSM 可加载原版 iOS 6.0（10A403）的 ARMv7 共享缓存。实测 `launchd`、`backboardd`、SpringBoard 和「设置」均进入原始程序入口，原版 CoreGraphics 像素校验以及 libSystem DNS 查询也通过。
+同一款 iPhone 4 GSM 可加载原版 iOS 6.0（10A403）的 ARMv7 共享缓存。实测 `launchd`、`backboardd`、SpringBoard 和「设置」均进入原始程序入口。原版 SpringBoard 运行到自己发布 `com.apple.springboard.bootedcleanly`，原版 CoreGraphics 像素校验和 libSystem DNS 查询均通过。
 
-iOS 6 的启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。界面层把显示与触摸服务交给独立的 `backboardd`。两个版本可以共用 CPU 执行和多数文件系统接口，iOS 6 的跨进程 Core Animation 渲染仍在接入。
+iOS 6 的启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。界面层把显示与触摸服务交给独立的 `backboardd`。PortQuarry 在 UI 来宾中启动原版 QuartzCore 渲染服务并接收帧缓冲交换。当前交换出的画面仍是黑屏。
 
 ```sh
 ios6_dir=$(mktemp -d /tmp/portquarry-ios6.XXXXXX)
