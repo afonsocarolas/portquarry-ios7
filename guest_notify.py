@@ -76,6 +76,8 @@ class GuestNotify:
         trace(f'notify operation {operation}, name={name!r}, port=0x{port:x}')
         if operation == 0:
             if not status:
+                if name in self.states:
+                    trace(f'notify published state {name!r} = {self.states[name]}')
                 for item in self.subscriptions.values():
                     if item.name == name:
                         item.changed = True

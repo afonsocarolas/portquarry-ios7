@@ -11,7 +11,10 @@ ROW_SIZE = 1 + WIDTH * 3  # DisplayFrame writes unfiltered RGB scanlines.
 
 
 def read_retina_frame(path):
-    data = path.read_bytes()
+    return decode_retina_frame(path.read_bytes())
+
+
+def decode_retina_frame(data):
     signature = b'\x89PNG\r\n\x1a\n'
     if not data.startswith(signature):
         raise ValueError('Expected a PNG from the guest framebuffer')

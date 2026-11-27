@@ -2,17 +2,23 @@
 # requires-python = ">=3.10"
 # dependencies = ["unicorn==2.1.4"]
 # ///
-"""Wait for the stock iOS 6 Home grid to replace the boot framebuffer."""
+"""Slide to unlock the stock iOS 6 SpringBoard and verify its Home grid."""
 import argparse
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from check_settings_frame import ROW_SIZE, read_retina_frame
+from check_settings_frame import ROW_SIZE, decode_retina_frame
 
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
+STARTUP_TIMEOUT = 200
+WAKE_TIMEOUT = 55
+UNLOCK_TIMEOUT = 80
+LOCK_STATE_TIMEOUT = 5
+GUEST_TIMEOUT = 400
+LOCK_STATE_LINE = b"[guest] notify published state b'com.apple.springboard.lockstate' = "
 
 
 def matching_pixels(pixels, bounds, matches):
@@ -25,8 +31,7 @@ def matching_pixels(pixels, bounds, matches):
     return count
 
 
-def shows_home(frame):
-    pixels = read_retina_frame(frame)
+def shows_home(pixels):
     # Use four fixed stock icons; date, time, locale text and the wallpaper can vary.
     regions = (
         ((34, 75, 148, 175), lambda r, g, b: g > r + 55 and g > b + 55),       # Messages
@@ -37,28 +42,103 @@ def shows_home(frame):
     return all(matching_pixels(pixels, bounds, matches) >= 2_000 for bounds, matches in regions)
 
 
+def shows_lock(pixels):
+    def near_white(red, green, blue):
+        return min(red, green, blue) > 188 and max(red, green, blue) - min(red, green, blue) < 14
+
+    # Check the large clock, the left slider knob and the camera shortcut.
+    regions = (((170, 60, 475, 177), 800), ((56, 830, 145, 898), 2_200),
+               ((544, 853, 591, 879), 350))
+    return all(matching_pixels(pixels, bounds, near_white) >= count for bounds, count in regions)
+
+
+def wait_for_frame(guest, frame, tests, timeout, log_path):
+    deadline = time.monotonic() + timeout
+    stamp = None
+    while guest.poll() is None and time.monotonic() < deadline:
+        if frame.exists() and (current := frame.stat().st_mtime_ns) != stamp:
+            stamp = current
+            screenshot = frame.read_bytes()
+            pixels = decode_retina_frame(screenshot)
+            for name, matches in tests:
+                if matches(pixels):
+                    return name, screenshot
+        time.sleep(0.25)
+    expected = ' or '.join(name for name, _ in tests)
+    raise RuntimeError(f'Original iOS 6 {expected} did not appear (guest exit {guest.poll()}, log {log_path})')
+
+
+def wait_for_lock_state(guest, log_path, expected, *, from_offset=0):
+    deadline = time.monotonic() + LOCK_STATE_TIMEOUT
+    state = None
+    with log_path.open('rb') as log:
+        log.seek(from_offset)
+        while guest.poll() is None and time.monotonic() < deadline:
+            for line in log:
+                if line.startswith(LOCK_STATE_LINE):
+                    state = line[len(LOCK_STATE_LINE):].strip()
+            if state == expected:
+                return
+            time.sleep(0.25)
+    raise RuntimeError(f'SpringBoard did not publish lock state {expected.decode()} (log {log_path})')
+
+
+def input_event(guest, event):
+    guest.stdin.write((event + '\n').encode('ascii'))
+    guest.stdin.flush()
+
+
+def press(guest, name):
+    input_event(guest, f'{name} down')
+    time.sleep(0.15)
+    input_event(guest, f'{name} up')
+
+
+def slide_to_unlock(guest):
+    input_event(guest, 'touch down 50 430')
+    time.sleep(0.16)
+    for x in range(63, 252, 11):
+        input_event(guest, f'touch move {x} 430')
+        time.sleep(0.11)
+    time.sleep(0.6)
+    input_event(guest, 'touch up 245 430')
+
+
 def check(root, output, *, executable=None, environment=None):
     output.mkdir(parents=True, exist_ok=True)
-    frame = output / 'home.png'
-    frame.unlink(missing_ok=True)
+    frame = output / 'live.png'
+    locked_frame = output / 'lock.png'
+    home_frame = output / 'home.png'
+    for screenshot in (frame, locked_frame, home_frame):
+        screenshot.unlink(missing_ok=True)
     log_path = output / 'guest.log'
     runner = ([executable, '--emulate'] if executable else
               [sys.executable, Path(__file__).resolve().parents[1] / 'emulate.py'])
-    command = [*runner, '--root', root, '--dyld', root / 'usr/lib/dyld',
-               '--argv0', SPRINGBOARD, '--configured', '--frame', frame, '--trace',
-               '--limit', '120000000', '--timeout', '205', root / SPRINGBOARD.lstrip('/')]
-    with log_path.open('wb') as log, subprocess.Popen(command, env=environment, stdout=log, stderr=log) as guest:
+    command = [*runner, '--root', root, '--dyld', root / 'usr/lib/dyld', '--argv0', SPRINGBOARD,
+               '--configured', '--frame', frame, '--input-stdin', '--trace', '--limit', '120000000',
+               '--timeout', str(GUEST_TIMEOUT), root / SPRINGBOARD.lstrip('/')]
+    with log_path.open('wb') as log, subprocess.Popen(command, env=environment, stdin=subprocess.PIPE,
+                                                     stdout=log, stderr=log) as guest:
         try:
-            deadline = time.monotonic() + 200
-            stamp = None
-            while guest.poll() is None and time.monotonic() < deadline:
-                if frame.exists() and (current := frame.stat().st_mtime_ns) != stamp:
-                    stamp = current
-                    if shows_home(frame):
-                        print('PASS: original iOS 6 SpringBoard drew the Home icon grid and dock')
-                        return
-                time.sleep(0.25)
-            raise RuntimeError(f'Original iOS 6 Home did not appear (guest exit {guest.poll()}, log {log_path})')
+            lock = ('Lock screen', shows_lock)
+            home = ('Home', shows_home)
+            first, lock_screenshot = wait_for_frame(guest, frame, (lock, home), STARTUP_TIMEOUT, log_path)
+            if first == home[0]:
+                # Let the initial SpringBoard animations complete, then lock and wake it.
+                time.sleep(12)
+                press(guest, 'power')
+                time.sleep(8)
+                press(guest, 'home')
+                _, lock_screenshot = wait_for_frame(guest, frame, (lock,), WAKE_TIMEOUT, log_path)
+            locked_frame.write_bytes(lock_screenshot)
+            time.sleep(4)
+            wait_for_lock_state(guest, log_path, b'1')
+            before_drag = log_path.stat().st_size
+            slide_to_unlock(guest)
+            _, home_screenshot = wait_for_frame(guest, frame, (home,), UNLOCK_TIMEOUT, log_path)
+            wait_for_lock_state(guest, log_path, b'0', from_offset=before_drag)
+            home_frame.write_bytes(home_screenshot)
+            print('PASS: original iOS 6 SpringBoard unlocked and drew the Home icon grid and dock')
         finally:
             if guest.poll() is None:
                 guest.terminate()
