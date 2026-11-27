@@ -516,7 +516,8 @@ class Emulator:
                          info.st_ino, user, group, info.st_rdev & 0xffffffff)
         times = (info.st_atime_ns, info.st_mtime_ns, info.st_ctime_ns, int(info.st_birthtime * 1_000_000_000))
         for offset, timestamp in zip(range(28, 60, 8), times):
-            struct.pack_into('<2I', data, offset, *divmod(timestamp, 1_000_000_000))
+            seconds, nanoseconds = divmod(timestamp, 1_000_000_000)
+            struct.pack_into('<2I', data, offset, seconds & 0xffffffff, nanoseconds)
         struct.pack_into('<qqIII', data, 60, info.st_size if file_size is None else file_size, info.st_blocks,
                          info.st_blksize, info.st_flags, info.st_gen)
         self.cpu.mem_write(address, bytes(data))
