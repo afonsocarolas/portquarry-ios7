@@ -3565,7 +3565,7 @@ class Emulator:
             ticks = time.monotonic_ns() if remote == SYSTEM_CLOCK_PORT else time.time_ns()
             seconds, nanoseconds = divmod(ticks, 1_000_000_000)
             payload = NDR + struct.pack('<3I', 0, seconds & 0xffffffff, nanoseconds)
-        elif remote == IO_MASTER_PORT and message_id in (2809, 2872):
+        elif remote == IO_MASTER_PORT and message_id in (2809, 2873 if self.firmware == IOS6 else 2872):
             matching = self.mig_string(data, 512)
             if matching is None:
                 return None
