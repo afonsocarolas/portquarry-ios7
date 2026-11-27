@@ -2,7 +2,6 @@
 typedef unsigned int u32;
 typedef unsigned short u16;
 typedef unsigned char u8;
-typedef unsigned long long u64;
 extern int net_call(u32 number, const u32 *arguments);
 #define CALL(number, ...) net_call(number, (u32[7]){__VA_ARGS__})
 #define ADDRESS(value) ((u32)(value))
@@ -45,16 +44,16 @@ static void sockaddr_loopback(SockAddr *address, int family, int port) {
     }
 }
 
-static int tcp(int family, int port) {
+static int tcp(int family, int port, int wait) {
     SockAddr target = {0}, actual = {0};
     sockaddr_loopback(&target, family, port);
     int descriptor = CALL(97, family, 1, 0);
     if (descriptor < 0)
         return 1;
-    if (CALL(92, descriptor, 4, 4) != 0)
+    if (!wait && CALL(92, descriptor, 4, 4) != 0)
         return 2;
     int connection = CALL(98, descriptor, ADDRESS(&target), target.length);
-    if (connection && connection != -36)  // EINPROGRESS
+    if (connection && (wait || connection != -36))  // EINPROGRESS
         return 3;
     int alias = CALL(41, descriptor);
     int queue = CALL(362, 0);
@@ -95,10 +94,10 @@ static int tcp(int family, int port) {
     return CALL(6, descriptor) || CALL(6, queue) ? 12 : 0;
 }
 
-static int udp(int port) {
+static int udp(int family, int port) {
     SockAddr target = {0}, sender = {0};
-    sockaddr_loopback(&target, 2, port);
-    int descriptor = CALL(97, 2, 2, 17);
+    sockaddr_loopback(&target, family, port);
+    int descriptor = CALL(97, family, 2, 17);
     if (descriptor < 0)
         return 1;
     u32 nonblock = 1;
@@ -116,25 +115,60 @@ static int udp(int port) {
     Vector buffers[2] = {{ADDRESS(response), 2}, {ADDRESS(response + 2), sizeof response - 2}};
     Message message = {ADDRESS(&sender), sizeof sender, ADDRESS(buffers), 2, 0, 0, 0};
     if (CALL(27, descriptor, ADDRESS(&message), 0) != 4 || message.name_size != target.length
-        || sender.family != 2 || sender.port[0] != target.port[0] || sender.port[1] != target.port[1]
+        || sender.family != family || sender.port[0] != target.port[0] || sender.port[1] != target.port[1]
         || response[0] != 'p' || response[1] != 'o' || response[2] != 'n' || response[3] != 'g')
         return 5;
     return CALL(6, descriptor) ? 6 : 0;
 }
 
+static int accept_loopback(void) {
+    SockAddr local = {0}, peer = {0};
+    sockaddr_loopback(&local, 2, 0);
+    int listener = CALL(97, 2, 1, 0);
+    if (listener < 0 || CALL(104, listener, ADDRESS(&local), local.length) || CALL(106, listener, 2))
+        return 1;
+    u32 length = sizeof local;
+    if (CALL(32, listener, ADDRESS(&local), ADDRESS(&length)) || length != 16 || !(local.port[0] | local.port[1]))
+        return 2;
+    int client = CALL(97, 2, 1, 0);
+    if (client < 0 || CALL(98, client, ADDRESS(&local), local.length))
+        return 3;
+    length = sizeof peer;
+    int connection = CALL(30, listener, ADDRESS(&peer), ADDRESS(&length));
+    if (connection < 0 || peer.family != 2 || length != 16)
+        return 4;
+    char data = 'P';
+    if (CALL(4, client, ADDRESS(&data), 1) != 1 || CALL(134, client, 1))
+        return 5;
+    data = 0;
+    if (CALL(3, connection, ADDRESS(&data), 1) != 1 || data != 'P')
+        return 6;
+    if (CALL(3, connection, ADDRESS(&data), 1) != 0)
+        return 7;
+    return CALL(6, connection) || CALL(6, client) || CALL(6, listener) ? 8 : 0;
+}
+
 int network_test(int argc, const char **argv) {
-    if (argc != 4)
+    if (argc != 5)
         return 100;
     if (port_number(argv[1]) == 0)
         return CALL(97, 2, 1, 0) == -47 ? 0 : 101;  // EAFNOSUPPORT
-    int result = tcp(2, port_number(argv[1]));
+    int result = tcp(2, port_number(argv[1]), 0);
     if (result)
         return 10 + result;
     if (port_number(argv[2])) {
-        result = tcp(30, port_number(argv[2]));
+        result = tcp(30, port_number(argv[2]), 1);
         if (result)
-            return 40 + result;
+            return 30 + result;
     }
-    result = udp(port_number(argv[3]));
+    result = udp(2, port_number(argv[3]));
+    if (result)
+        return 50 + result;
+    if (port_number(argv[4])) {
+        result = udp(30, port_number(argv[4]));
+        if (result)
+            return 60 + result;
+    }
+    result = accept_loopback();
     return result ? 70 + result : 0;
 }

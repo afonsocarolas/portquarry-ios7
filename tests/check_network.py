@@ -1,7 +1,6 @@
 """Exercise the guest ARM probe against controlled host services."""
 import socket
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -26,7 +25,7 @@ def listener(family, kind, host):
     return sock
 
 
-def answer_tcp(sock, request_received):
+def answer_tcp(sock):
     connection, _ = sock.accept()
     with connection:
         connection.settimeout(4)
@@ -37,7 +36,6 @@ def answer_tcp(sock, request_received):
             request.extend(chunk)
             assert len(request) < 2048, request
         assert request == b'GET /portquarry HTTP/1.0\r\n\r\n', request
-        request_received.set()
         time.sleep(0.05)  # Force the ARM read to wait in the scheduler.
         connection.sendall(b'HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nOK')
 
@@ -51,26 +49,26 @@ def answer_udp(sock):
 
 def main(path):
     image = read_image(path)
-    assert Emulator().run(image, None, [str(path), '0', '0', '0'], 2_000_000) == 0
+    assert Emulator().run(image, None, [str(path), '0', '0', '0', '0'], 2_000_000) == 0
     with ExitStack() as stack:
         tcp4 = stack.enter_context(listener(socket.AF_INET, socket.SOCK_STREAM, '127.0.0.1'))
         udp4 = stack.enter_context(listener(socket.AF_INET, socket.SOCK_DGRAM, '127.0.0.1'))
-        tcp6 = None
+        tcp6, udp6 = None, None
         if socket.has_ipv6:
             tcp6 = stack.enter_context(listener(socket.AF_INET6, socket.SOCK_STREAM, '::1'))
-        workers = stack.enter_context(ThreadPoolExecutor(max_workers=3))
-        seen_tcp = threading.Event()
-        futures = [workers.submit(answer_tcp, tcp4, seen_tcp), workers.submit(answer_udp, udp4)]
+            udp6 = stack.enter_context(listener(socket.AF_INET6, socket.SOCK_DGRAM, '::1'))
+        workers = stack.enter_context(ThreadPoolExecutor(max_workers=4))
+        futures = [workers.submit(answer_tcp, tcp4), workers.submit(answer_udp, udp4)]
         if tcp6 is not None:
-            futures.append(workers.submit(answer_tcp, tcp6, threading.Event()))
-        ports = [sock.getsockname()[1] if sock else 0 for sock in (tcp4, tcp6, udp4)]
+            futures.extend((workers.submit(answer_tcp, tcp6), workers.submit(answer_udp, udp6)))
+        ports = [sock.getsockname()[1] if sock else 0 for sock in (tcp4, tcp6, udp4, udp6)]
         result = Emulator(network=True, trace='--trace' in sys.argv).run(
             image, None, [str(path), *map(str, ports)], 2_000_000,
         )
         assert result == 0, f'ARM guest network probe exited with {result}'
         for future in futures:
             future.result()
-    print('PASS: ARM guest TCP HTTP, UDP echo, IPv4/IPv6, kqueue, and select')
+    print('PASS: ARM guest TCP HTTP, UDP echo, IPv4/IPv6, bind/accept, kqueue, and select')
 
 
 if __name__ == '__main__':
