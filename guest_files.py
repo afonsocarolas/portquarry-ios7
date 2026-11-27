@@ -7,14 +7,26 @@ import stat
 import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import NAMESPACE_URL, uuid5
+
+
+USER_APPLICATIONS = '/var/mobile/Applications'
+
+
+def app_paths(app):
+    identifier = str(uuid5(NAMESPACE_URL, f'portquarry:{app.identifier}')).upper()
+    container = f'{USER_APPLICATIONS}/{identifier}'
+    return container, f'{container}/{app.path.name}'
 
 
 class GuestFiles:
     def __init__(self, root):
         self.root = root.resolve(strict=True) if root is not None else None
+        self.cwd = '/'
         self.overlay = None
         self.owners = {}
         self.removed = set()
+        self.app_bundles = set()
 
     def close(self):
         if self.overlay is not None:
@@ -23,6 +35,8 @@ class GuestFiles:
     def base_path(self, name, *, follow_final):
         if self.root is None:
             raise OSError(errno.ENOENT, 'no guest root')
+        if not name.startswith('/'):
+            name = f'{self.cwd}/{name}'
         path = self.root / name.lstrip('/')
         if follow_final or path == self.root or path.name == '..':
             path = path.resolve()
@@ -37,9 +51,22 @@ class GuestFiles:
         if self.overlay is not None:
             relative = base.relative_to(self.root)
             change = Path(self.overlay.name) / relative
-            if change.exists() or relative in self.removed:
+            if os.path.lexists(change) or relative in self.removed:
+                target = change.resolve() if follow_final or not relative.parts else change.parent.resolve()
+                if not target.is_relative_to(Path(self.overlay.name).resolve()):
+                    raise OSError(errno.ENOENT, 'outside guest data volume')
                 return change
         return base
+
+    def install_app(self, app):
+        container, bundle = app_paths(app)
+        self.mkdir(container, 0o700)
+        for name in ('Documents', 'Library', 'Library/Preferences', 'Library/Caches', 'tmp'):
+            self.mkdir(f'{container}/{name}', 0o700)
+        base, destination = self.writable_path(bundle)
+        shutil.copytree(app.path, destination, symlinks=True)
+        self.app_bundles.add(base)
+        return container, bundle
 
     def directory_entries(self, name):
         base = self.base_path(name, follow_final=True)
@@ -58,6 +85,8 @@ class GuestFiles:
         relative = base.relative_to(self.root)
         if len(relative.parts) <= 2 or relative.parts[:2] != ('private', 'var'):
             raise OSError(errno.EROFS, 'outside the guest data volume')
+        if any(base.is_relative_to(bundle) or bundle.is_relative_to(base) for bundle in self.app_bundles):
+            raise OSError(errno.EROFS, 'application bundles are read-only')
         if not self.path(str(Path(name).parent)).is_dir():
             raise OSError(errno.ENOENT, 'missing guest directory')
         if self.overlay is None:

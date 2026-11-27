@@ -1,8 +1,9 @@
-"""Populate the iOS 5 icon cache from the mounted firmware's own artwork."""
+"""Populate the iOS 5 icon cache from the original app bundle artwork."""
 import ctypes as ffi
 import os
 import struct
 from contextlib import ExitStack
+from pathlib import PurePosixPath
 
 
 CACHE_DIRECTORY = '/var/mobile/Library/Caches/com.apple.IconsCache'
@@ -43,7 +44,7 @@ class IconDecoder:
         self.context = bind(cg, 'CGBitmapContextCreate', ref, ref, size, size, size, size, ref, ffi.c_uint32)
         self.draw = bind(cg, 'CGContextDrawImage', None, ref, Rect, ref)
 
-    def bitmap(self, path):
+    def bitmap(self, path, *, legacy=False):
         with ExitStack() as release:
             def own(reference):
                 if not reference:
@@ -55,9 +56,11 @@ class IconDecoder:
             url = own(self.url(None, path_bytes, len(path_bytes), False))
             source = own(self.source(url, None))
             image = own(self.decode(source, 0, None))
-            width, height = self.width(image), self.height(image)
-            if (width, height) != (118, 120):
-                raise ValueError(f'unexpected retina icon size in {path.name}')
+            size = self.width(image), self.height(image)
+            width, height = 118, 120
+            allowed_sizes = {(width, height), (57, 57), (114, 114)} if legacy else {(width, height)}
+            if size not in allowed_sizes:
+                raise ValueError(f'unexpected icon size in {path.name}')
             offset = 64
             stride = (width * 4 + 63) & -64
             bitmap = bytearray(offset + height * stride)
@@ -86,11 +89,21 @@ def seed_icon_cache(filesystem, applications, trace):
             continue
         bundle = record['Path']
         names = {name.lower(): name for name, _ in filesystem.directory_entries(bundle)}
-        asset = next((names[name] for name in RETINA_ICON_NAMES if name in names), None)
+        candidates = list(RETINA_ICON_NAMES)
+        legacy = record['ApplicationType'] == 'User'
+        if legacy:
+            declared = record.get('CFBundleIconFiles')
+            icons = declared if isinstance(declared, list) else []
+            for name in [*icons, record.get('CFBundleIconFile'), 'Icon.png']:
+                if not isinstance(name, str) or PurePosixPath(name).name != name:
+                    continue
+                stem = PurePosixPath(name).stem.lower()
+                candidates.extend([f'{stem}@2x.png', f'{stem}.png', name.lower()])
+        asset = next((names[name] for name in candidates if name in names), None)
         if asset is None:
             continue
         try:
-            bitmap = decoder.bitmap(filesystem.path(f'{bundle}/{asset}'))
+            bitmap = decoder.bitmap(filesystem.path(f'{bundle}/{asset}'), legacy=legacy)
         except (OSError, ValueError) as error:
             trace(f'guest icon cache: {error}')
             continue

@@ -4,6 +4,7 @@ from pathlib import Path
 from struct import Struct, unpack_from
 
 CPU_ARM = 12
+ARM_V6 = 6
 ARM_V7 = 9
 MH_EXECUTE = 2
 MH_DYLINKER = 7
@@ -51,12 +52,14 @@ def arm_slice(data):
     count, = unpack_from('>I', data, 4)
     if count > (len(data) - 8) // FAT_ARCH.size:
         raise ValueError('truncated fat architecture table')
-    for cpu, subtype, offset, size, _ in FAT_ARCH.iter_unpack(data[8:8 + count * FAT_ARCH.size]):
-        if cpu == CPU_ARM and subtype & 0xFFFFFF == ARM_V7:
-            if offset + size > len(data):
-                raise ValueError('truncated ARMv7 slice')
-            return data[offset:offset + size]
-    raise ValueError('no ARMv7 slice in universal binary')
+    architectures = tuple(FAT_ARCH.iter_unpack(data[8:8 + count * FAT_ARCH.size]))
+    for supported in (ARM_V7, ARM_V6):
+        for cpu, subtype, offset, size, _ in architectures:
+            if cpu == CPU_ARM and subtype & 0xFFFFFF == supported:
+                if offset + size > len(data):
+                    raise ValueError('truncated ARM slice')
+                return data[offset:offset + size]
+    raise ValueError('no supported ARMv6 or ARMv7 slice in universal binary')
 
 
 def read_image(path):
@@ -64,8 +67,8 @@ def read_image(path):
     if len(data) < HEADER.size:
         raise ValueError(f'{path}: truncated Mach-O header')
     magic, cpu, subtype, file_type, count, command_bytes, _ = HEADER.unpack_from(data)
-    if (magic, cpu, subtype & 0xFFFFFF) != (0xFEEDFACE, CPU_ARM, ARM_V7):
-        raise ValueError(f'{path}: expected a 32-bit ARMv7 Mach-O')
+    if magic != 0xFEEDFACE or cpu != CPU_ARM or subtype & 0xFFFFFF not in (ARM_V6, ARM_V7):
+        raise ValueError(f'{path}: expected a 32-bit ARMv6 or ARMv7 Mach-O')
     if file_type not in (MH_EXECUTE, MH_DYLINKER):
         raise ValueError(f'{path}: expected MH_EXECUTE or MH_DYLINKER')
     end = HEADER.size + command_bytes

@@ -6,6 +6,7 @@ FRAME_TIMEOUT ?= 240
 FRAME ?= build/springboard.png
 LOCK_FRAME ?= build/ios5-lock-screen.png
 SETTINGS_FRAME ?= build/ios5-settings.png
+APP_FRAME ?= build/ios5-app.png
 SIMULATOR_FLAGS ?= --configured
 
 .PHONY: demo launchd springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen simulator
@@ -31,7 +32,7 @@ build:
 
 simulator: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
-	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(FRAME)" $(SIMULATOR_FLAGS)
+	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(FRAME)" $(if $(APP),--app "$(APP)") $(SIMULATOR_FLAGS)
 
 build/abi-probe.o: guest/abi-probe.s | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@
@@ -51,6 +52,18 @@ settings-first-frame: | build
 settings-simulator: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
 	uv run --script window.py --settings --root "$(FIRMWARE_ROOT)" --frame "$(SETTINGS_FRAME)" $(SIMULATOR_FLAGS)
+
+.PHONY: app-first-frame app-simulator
+app-first-frame app-simulator: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	@test -n "$(APP)" || { echo "Set APP to a local iOS application or IPA" >&2; exit 2; }
+
+app-first-frame:
+	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
+		--frame "$(APP_FRAME)" --app "$(APP)" --stop-on-frame
+
+app-simulator:
+	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(APP_FRAME)" --run-app "$(APP)" $(SIMULATOR_FLAGS)
 
 render: build/graphics-probe
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
@@ -78,6 +91,7 @@ test: demo build/workqueue-probe build/runtime-probe
 	uv run python tests/check_event_queue.py
 	uv run python tests/check_lockdown.py
 	uv run python tests/check_guest_files.py
+	uv run python tests/check_guest_app_bundle.py
 	uv run python tests/check_mobile_display.py
 	uv run python tests/check_guest_notify.py
 

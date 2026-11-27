@@ -109,7 +109,7 @@ MACH_RCV_INVALID_DATA = 0x10004008
 MACH_RCV_PORT_DIED = 0x10004009
 MACH_RCV_INVALID_TRAILER = 0x1000400F
 MACH_TRAILER_SIZES = {0: 2, 1: 3, 2: 5, 3: 13, 4: 15, 7: 17, 8: 17}
-CACHE_PATH = 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
+CACHE_PATH = '/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
 CACHE_MAPPING = struct.Struct('<3Q2I')
 HOST_INFO = 200
 HOST_GET_IO_MASTER = 205
@@ -257,13 +257,18 @@ class DescriptorWait:
 class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
-                 configured=False, on_notification=None, launch_job=None, pid=42, timeout=5):
+                 configured=False, on_notification=None, launch_job=None, installed_apps=(),
+                 app_home=None, pid=42, timeout=5):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
         self.cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.cpu.reg_write(UC_ARM_REG_CPSR, 0x10)  # user mode, ARM state
         self.filesystem = GuestFiles(root)
+        self.installed_apps = installed_apps
+        self.app_home = app_home
+        if app_home is not None:
+            self.filesystem.cwd = app_home
         self.shared_memory = SharedMemory()
         self.file_views = []
         self.root = self.filesystem.root
@@ -440,14 +445,25 @@ class Emulator:
     def stack(self, words, argv):
         self.cpu.mem_map(STACK_TOP - STACK_SIZE, STACK_SIZE, UC_PROT_READ | UC_PROT_WRITE)
         cursor = STACK_TOP
-        pointers = []
-        for arg in reversed(argv):
-            value = arg.encode() + b'\0'
-            cursor -= len(value)
-            self.cpu.mem_write(cursor, value)
-            pointers.append(cursor)
-        # argv, empty envp, then the legacy apple vector with the executable path.
-        words = words + [len(argv), *reversed(pointers), 0, 0, pointers[-1], 0]
+
+        def write_strings(values):
+            nonlocal cursor
+            pointers = []
+            for text in values:
+                value = os.fsencode(text) + b'\0'
+                cursor -= len(value)
+                self.cpu.mem_write(cursor, value)
+                pointers.append(cursor)
+            return pointers
+
+        environment = []
+        if self.app_home is not None:
+            environment = [f'HOME={self.app_home}', f'CFFIXED_USER_HOME={self.app_home}',
+                           f'TMPDIR={self.app_home}/tmp/', 'USER=mobile', 'LOGNAME=mobile']
+        args = write_strings(argv)
+        env = write_strings(environment)
+        # The legacy apple vector contains the executable path.
+        words = words + [len(args), *args, 0, *env, 0, args[0], 0]
         data = struct.pack(f'<{len(words)}I', *words)
         sp = (cursor - len(data)) & -16
         self.cpu.mem_write(sp, data)
@@ -458,6 +474,10 @@ class Emulator:
         self.process_path = os.fsencode(argv[0]) + b'\0'
         self.load_bootstrap_services(argv[0])
         self.load_device_info()
+        for application in self.installed_apps:
+            if self.installation is None:
+                raise ValueError('importing apps requires supported iOS firmware')
+            self.installation.install(application)
         if self.configured:
             self.configure_guest()
         self.map_image(main)
@@ -2131,7 +2151,7 @@ class Emulator:
             with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
                 plistlib.dump(values, preference)
         if self.process_name == b'SpringBoard' and self.frame is not None:
-            seed_icon_cache(self.filesystem, self.installation.system_applications(), self.log)
+            seed_icon_cache(self.filesystem, self.installation.all_applications(), self.log)
 
     def app_exited(self, pid, status):
         for label, job in self.launch_jobs.copy().items():
@@ -3376,6 +3396,8 @@ def main():
     parser.add_argument('--input-stdin', action='store_true', help='read host button and pointer events from standard input')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     parser.add_argument('--launch-control-fd', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--installed-app', type=Path, action='append', default=[], metavar='BUNDLE',
+                        help='expose a prepared .app bundle to the guest installation service')
     stop = parser.add_mutually_exclusive_group()
     stop.add_argument('--stop-at-entry', action='store_true', help='stop successfully at the main executable entry')
     stop.add_argument('--stop-on-receive', nargs=2, metavar=('MSG_ID', 'THREAD_NAME'),
@@ -3411,6 +3433,10 @@ def main():
                        stop_on_receive=stop_on_receive, frame_path=args.frame, stop_on_frame=args.stop_on_frame,
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
                        configured=args.configured, timeout=args.timeout)
+        if args.installed_app:
+            from guest_app_bundle import inspect_app
+
+            options['installed_apps'] = tuple(inspect_app(path) for path in args.installed_app)
         argv = [args.argv0 or str(args.image)]
         if args.launch_control_fd is None:
             return Emulator(**options).run(image, dyld, argv, args.limit)
@@ -3419,7 +3445,9 @@ def main():
             control.settimeout(3)
 
             def launch_job(label, program, memory):
-                if not label.startswith('UIKitApplication:com.apple.Preferences['):
+                settings = (label.startswith('UIKitApplication:com.apple.Preferences[')
+                            and program == '/Applications/Preferences.app/Preferences')
+                if not settings and (runner.installation is None or not runner.installation.may_launch(label, program)):
                     return 0
                 try:
                     capabilities = memory.snapshot('GSCapabilities')
@@ -3437,7 +3465,8 @@ def main():
                 except (OSError, ValueError):
                     return 0
 
-            return Emulator(**options, launch_job=launch_job).run(image, dyld, argv, args.limit)
+            runner = Emulator(**options, launch_job=launch_job)
+            return runner.run(image, dyld, argv, args.limit)
     except (ValueError, OSError, UcError) as exc:
         print(f'emu: {exc}', file=sys.stderr)
         return 125

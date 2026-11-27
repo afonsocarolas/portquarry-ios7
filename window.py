@@ -2,17 +2,20 @@
 # requires-python = ">=3.10"
 # dependencies = ["unicorn==2.1.4"]
 # ///
-"""Show the original SpringBoard framebuffer and forward mouse and button input."""
+"""Show the iOS framebuffer and forward mouse and button input."""
 import argparse
 import json
 import socket
 import subprocess
 import sys
 import tkinter as tk
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from tkinter import ttk
 
+from guest_app_bundle import prepare_app
+from guest_files import app_paths
 from system_app import SETTINGS, SPRINGBOARD
 
 
@@ -23,17 +26,38 @@ def main():
     parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
-    parser.add_argument('--settings', action='store_true', help='run Settings in UIKit’s standalone mode')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--settings', action='store_true', help='run Settings in UIKit’s standalone mode')
+    mode.add_argument('--run-app', type=Path, metavar='PATH', help='launch a local IPA or app bundle directly')
+    mode.add_argument('--app', type=Path, action='append', default=[], metavar='PATH',
+                      help='add a local IPA or app bundle to the SpringBoard home screen (repeatable)')
     args = parser.parse_args()
+
+    try:
+        with ExitStack() as stack:
+            bundles = [stack.enter_context(prepare_app(path)) for path in args.app]
+            direct = stack.enter_context(prepare_app(args.run_app)) if args.run_app else None
+            app_directory = Path(stack.enter_context(TemporaryDirectory(prefix='portquarry-window-')))
+            simulate(args, bundles, direct, app_directory)
+    except (OSError, ValueError) as error:
+        parser.exit(125, f'window: {error}\n')
+
+
+def simulate(args, bundles, direct, app_directory):
     firmware = args.root.resolve(strict=True)
     frame = args.frame.absolute()
     frame.parent.mkdir(parents=True, exist_ok=True)
-    temporary = TemporaryDirectory(prefix='portquarry-app-')
-    app_directory = Path(temporary.name)
-    app_frame = app_directory / 'settings.png'
-    app = None
-    app_visible = False
-    app_pid = 42
+    app_catalog = {SETTINGS: ('com.apple.Preferences', 'Settings', None)}
+    identifiers = {'com.apple.Preferences'}
+    for bundle in bundles:
+        if bundle.identifier in identifiers:
+            raise ValueError(f'duplicate app identifier {bundle.identifier}')
+        identifiers.add(bundle.identifier)
+        _, path = app_paths(bundle)
+        app_catalog[f'{path}/{bundle.executable.name}'] = (bundle.identifier, bundle.name, bundle.path)
+    apps = {}
+    visible_app = None
+    last_pid = 42
 
     root = tk.Tk()
     root.title('PortQuarry')
@@ -50,8 +74,11 @@ def main():
     control, control_guest = socket.socketpair()
     control.setblocking(False)
     common_args = ['--root', str(firmware), '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout)]
-    if args.settings:
+    standalone = args.settings or direct is not None
+    if standalone:
         command = [sys.executable, str(Path(__file__).with_name('system_app.py')), *common_args]
+        if direct is not None:
+            command.extend(['--app', str(direct.path)])
     else:
         command = [sys.executable, str(Path(__file__).with_name('emulate.py')), *common_args,
                    '--argv0', SPRINGBOARD, '--dyld', str(firmware / 'usr/lib/dyld'),
@@ -59,40 +86,46 @@ def main():
                    '--limit', '120000000', str(firmware / SPRINGBOARD.lstrip('/'))]
         if args.configured:
             command.append('--configured')
+        for bundle in bundles:
+            command.extend(['--installed-app', str(bundle.path)])
     if args.trace:
         command.append('--trace')
     seen = (frame, frame.stat().st_mtime_ns) if frame.exists() else None
     with control_guest:
         guest = subprocess.Popen(command, stdin=subprocess.PIPE,
-                                 pass_fds=() if args.settings else (control_guest.fileno(),))
+                                 pass_fds=() if standalone else (control_guest.fileno(),))
     active_photo = None
     requests = bytearray()
 
     def launch(request):
-        nonlocal app, app_pid, app_visible
-        if (request.get('program') != SETTINGS
-                or not request.get('label', '').startswith('UIKitApplication:com.apple.Preferences[')):
+        nonlocal last_pid, visible_app
+        program = request['program']
+        target = app_catalog.get(program)
+        if target is None or not request.get('label', '').startswith(f'UIKitApplication:{target[0]}['):
             return 0
         capabilities = bytes.fromhex(request['capabilities'])
         if not 0 < len(capabilities) <= 32 * 1024:
             return 0
-        reap_app()
-        if app is None:
-            if app_pid >= 32767:
+        reap_apps()
+        if program not in apps:
+            if last_pid >= 32767:
                 return 0
-            pid = app_pid + 1
-            seed = app_directory / 'capabilities.bin'
+            pid = last_pid + 1
+            seed = app_directory / f'{pid}.bin'
             seed.write_bytes(capabilities)
-            app_frame.unlink(missing_ok=True)
+            app_frame = app_directory / f'{pid}.png'
             app_command = [sys.executable, str(Path(__file__).with_name('system_app.py')), '--root', str(firmware),
                            '--capabilities', str(seed), '--frame', str(app_frame), '--guest-pid', str(pid),
                            '--input-stdin', '--timeout', str(args.timeout)]
+            if target[2] is not None:
+                app_command.extend(['--app', str(target[2])])
             if args.trace:
                 app_command.append('--trace')
-            app = subprocess.Popen(app_command, stdin=subprocess.PIPE)
-            app_pid = pid
-        app_visible = True
-        return app_pid
+            process = subprocess.Popen(app_command, stdin=subprocess.PIPE)
+            apps[program] = (pid, app_frame, process)
+            last_pid = pid
+        visible_app = program
+        return apps[program][0]
 
     def poll_launches():
         try:
@@ -123,26 +156,32 @@ def main():
         except BrokenPipeError:
             pass
 
-    def reap_app():
-        nonlocal app, app_visible
-        if app is not None and (code := app.poll()) is not None:
-            status = (code & 0xff) << 8 if code >= 0 else -code
-            send(f'app_exit {app_pid} {status}\n', guest)
-            app = None
-            app_visible = False
+    def reap_apps():
+        nonlocal visible_app
+        for program, (pid, _, process) in tuple(apps.items()):
+            if (code := process.poll()) is None:
+                continue
+            exit_status = (code & 0xff) << 8 if code >= 0 else -code
+            send(f'app_exit {pid} {exit_status}\n', guest)
+            del apps[program]
+            if visible_app == program:
+                visible_app = None
 
     def button(name):
-        nonlocal app_visible
-        if app_visible:
-            app_visible = False
+        nonlocal visible_app
+        visible_app = None
         send(f'{name} down\n', guest)
         root.after(90, lambda: send(f'{name} up\n', guest))
 
     def touch(phase, event):
         x = min(319, max(0, event.x))
         y = min(479, max(0, event.y))
-        process = app if app_visible and app_frame.exists() else guest
-        send(f'touch {phase} {x} {y}\n', process)
+        if visible_app is None:
+            send(f'touch {phase} {x} {y}\n', guest)
+        else:
+            _, app_frame, process = apps[visible_app]
+            if app_frame.exists():
+                send(f'touch {phase} {x} {y}\n', process)
 
     ttk.Button(toolbar, text='Home', command=lambda: button('home')).grid(row=0, column=0)
     ttk.Button(toolbar, text='Power', command=lambda: button('power')).grid(row=0, column=2)
@@ -153,14 +192,20 @@ def main():
     root.bind('<Escape>', lambda _event: button('power'))
 
     def refresh_frame():
-        nonlocal active_photo, app_visible, seen
-        if not args.settings:
+        nonlocal active_photo, seen
+        if not standalone:
             try:
                 poll_launches()
             except OSError:
                 pass
-        reap_app()
-        source = app_frame if app_visible and app_frame.exists() else frame
+        reap_apps()
+        source = frame
+        title = direct.name if direct is not None else 'Settings' if args.settings else 'iOS 5.0 · 9A334'
+        if visible_app is not None:
+            _, app_frame, _ = apps[visible_app]
+            if app_frame.exists():
+                source = app_frame
+                title = app_catalog[visible_app][1]
         if source.exists() and (stamp := (source, source.stat().st_mtime_ns)) != seen:
             try:
                 active_photo = tk.PhotoImage(file=str(source)).subsample(2, 2)
@@ -168,9 +213,9 @@ def main():
                 pass
             else:
                 screen.itemconfigure(screen_image, image=active_photo)
-                status.set('Settings' if args.settings or source == app_frame else 'iOS 5.0 · 9A334')
+                status.set(title)
                 seen = stamp
-        if (code := guest.poll()) is None or app_visible:
+        if (code := guest.poll()) is None or visible_app is not None:
             root.after(80, refresh_frame)
         else:
             status.set(f'Guest exited · {code}')
@@ -180,15 +225,14 @@ def main():
         root.mainloop()
     finally:
         control.close()
-        for process in (app, guest):
-            if process is not None and process.poll() is None:
+        for process in [guest, *(process for _, _, process in apps.values())]:
+            if process.poll() is None:
                 process.terminate()
                 try:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-        temporary.cleanup()
 
 
 if __name__ == '__main__':

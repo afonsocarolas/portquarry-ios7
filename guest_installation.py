@@ -1,4 +1,4 @@
-"""Read-only system application inventory for the iOS 5 installation client."""
+"""Application inventory for the original iOS 5 installation client."""
 import plistlib
 from pathlib import PurePosixPath
 
@@ -11,6 +11,24 @@ class GuestInstallation:
     def __init__(self, filesystem):
         self.filesystem = filesystem
         self.applications = None
+        self.user_applications = {}
+
+    def install(self, app):
+        if app.identifier in self.user_applications or app.identifier in self.system_applications():
+            raise ValueError(f'duplicate app identifier {app.identifier}')
+        container, bundle = self.filesystem.install_app(app)
+        record = dict(app.info, Path=bundle, Container=container, ApplicationType='User')
+        self.user_applications[app.identifier] = record
+
+    def all_applications(self):
+        return self.system_applications() | self.user_applications
+
+    def may_launch(self, label, program):
+        return any(
+            label.startswith(f'UIKitApplication:{identifier}[')
+            and program == f"{info['Path']}/{info['CFBundleExecutable']}"
+            for identifier, info in self.user_applications.items()
+        )
 
     def system_applications(self):
         if self.applications is None:
@@ -51,7 +69,7 @@ class GuestInstallation:
             return {'Status': 'Complete'}
         if command != 'Lookup':
             return {'Error': 'UnsupportedCommand'}
-        applications = self.system_applications()
+        applications = self.all_applications()
         options = request.get('ClientOptions', {})
         if not isinstance(options, dict):
             return {'Error': 'InvalidArgument'}
@@ -63,5 +81,5 @@ class GuestInstallation:
         else:
             result = {identifier: {field: record[field] for field in fields if field in record}
                       for identifier, record in applications.items()}
-        trace(f'MobileInstallation found {len(result)} firmware applications')
+        trace(f'MobileInstallation found {len(result)} installed applications')
         return {'Status': 'Complete', 'LookupResult': result}
