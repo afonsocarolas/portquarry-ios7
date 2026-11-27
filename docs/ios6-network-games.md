@@ -31,10 +31,10 @@ uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-https.
 | --- | --- |
 | Lights Off（2008，作者公开原版移植源码） | 构建 ARMv7 应用，用两次实际触摸解开第一关并进入第二关。 [作者发布页](https://furbo.org/2008/09/19/lights-off/) |
 | iNetHack 1.3（2009，上游源码重建） | 完成角色选择，进入地牢并移动。用原版 `NETHACKOPTIONS=!legacy` 跳过不可见的开场弹窗后，实测 `T:1` 推进至 `T:3`。 [历史上游源码](https://github.com/dirkz/iNetHack/tree/b4b99f22c7cd65315b3d88df8748996e21382f48) |
-| Touch & Go 1.1（2009，发布商授权存档） | 启用 `--host-gles1` 后可点按新游戏、进入第 1 关并暂停。`--host-openal` 播放原版游戏音效，`--host-audioqueue` 播放和循环原版 MP3 背景音乐。已验证实际播放时钟和原版 ARM 回调。 [授权存档](https://touchhle.org/app-archive/) |
-| Flappy Bird 1.2（董阮原版） | 苹果历史页面确认最低要求 iOS 6.0。作者确认下架后未重发原版。当前缺少可验证来源、可导入的原版 iOS 安装包，运行与可玩性均未验证。 [苹果 App Store 历史页面](https://web.archive.org/web/20140208222610/https://itunes.apple.com/us/app/flappy-bird/id642099621?mt=8) · [发行方说明](https://dotgears.com/faq.html) |
+| Touch & Go 1.1（2009，发布商授权存档） | 启用 `--host-gles` 后可点按新游戏、进入第 1 关并暂停。`--host-openal` 播放原版游戏音效，`--host-audioqueue` 播放和循环原版 MP3 背景音乐。已验证实际播放时钟和原版 ARM 回调。 [授权存档](https://touchhle.org/app-archive/) |
+| Flappy Bird 1.2（董阮，第三方存档） | 已通过原版标题、起飞、Game Over 和重新开始的本地测试。测试副本中的 46 项签名资源与保留商店加密的存档逐字节相符。在线榜单和跨次启动保留成绩尚未验收。 [苹果 App Store 历史页面](https://web.archive.org/web/20140208222610/https://itunes.apple.com/us/app/flappy-bird/id642099621?mt=8) · [测试副本](https://archive.org/download/ios-ipa-collection/FlappyBird%201.2.ipa) |
 
-Flappy Bird 的最低版本符合 10A403。拿到原版安装包后，先确认设备版 ARMv6／ARMv7 可执行文件可读取，再用 `Local App` 验证菜单、点击起飞、计分、碰撞后重开和音效。PortQuarry 无法载入仍有 App Store 加密的可执行文件。
+Flappy Bird 使用 OpenGL ES 2 着色器、纹理帧缓冲和有索引绘制。`--host-gles` 把这些调用交给 macOS CGL，并向来宾的原版 `CADisplayLink` 发送虚拟显示同步通知。PortQuarry 无法载入仍有 App Store 加密的可执行文件。
 
 ```sh
 mkdir -p build
@@ -46,8 +46,11 @@ uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-inetha
   --run-app build/iNetHack.app --guest-env='NETHACKOPTIONS=!legacy'
 
 uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-touch-and-go.png \
-  --run-app /path/to/TouchAndGo.ipa --host-gles1 --host-openal --host-audioqueue
+  --run-app /path/to/TouchAndGo.ipa --host-gles --host-openal --host-audioqueue
+uv run --script tests/check_flappy_bird.py --root /path/to/10A403/mount \
+  --app /path/to/FlappyBird.ipa --output build/ios6-flappy-test
 make firmware-gles1-test FIRMWARE_ROOT=/path/to/10A403/mount
+make firmware-gles2-test FIRMWARE_ROOT=/path/to/10A403/mount
 make firmware-openal-test FIRMWARE_ROOT=/path/to/10A403/mount
 make firmware-audioqueue-test FIRMWARE_ROOT=/path/to/10A403/mount
 ```
@@ -59,7 +62,7 @@ Flypaper 名称有歧义。Andrea Pace 的 2011 年版是让苍蝇躲障碍的�
 | 功能 | 当前边界 |
 | --- | --- |
 | 主屏启动应用 | 原版锁屏已实测滑动解锁，SpringBoard 发布解锁状态并画出原版主屏和 Dock。下一步是验证从主屏点图标启动应用。 |
-| 照片、相机和墙纸 | 原版「照片」通过了虚拟图库权限预检，后续的原版图库初始化仍在适配。「相机」拍摄和「亮度与墙纸」面板尚不可用。 [设置实测](ios6-settings.md) |
+| 照片、相机和墙纸 | 隔离实验中，原版 `assetsd` 从空目录创建了图库数据库并注册图库服务。照片界面还在适配。「相机」拍摄和「亮度与墙纸」面板尚不可用。 [设置实测](ios6-settings.md) |
 | 网络与服务 | Safari 已加载公网 HTTPS。使用新 TLS、证书或 WebKit 特性的网页需逐站验证。真实 Wi-Fi 选网、蓝牙、蜂窝及 Bonjour 尚未实现。 [来宾联网](../README.md#来宾联网) |
 | 系统设置和在线服务 | 通知列表、自动锁定、邮件账户仍缺相应服务。VPN 连接、软件更新和密码锁定仅验证到各自的页面或初始化。App Store 下载和 Game Center 登录未验收。 [设置实测](ios6-settings.md) |
 | 游戏存档和设置保留 | 来宾写入和导入应用的数据使用临时容器，退出后清理。游戏存档和设置目前无法跨次启动保留。 |
