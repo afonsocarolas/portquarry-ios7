@@ -4,8 +4,10 @@
 # ///
 """Run ARMv7 Mach-O code with a partial iOS 5 user-mode ABI."""
 import argparse
+import base64
 import errno
 import io
+import math
 import os
 import plistlib
 import select
@@ -26,7 +28,8 @@ from unicorn.arm_const import (
     UC_CPU_ARM_CORTEX_A9, UC_ARM_REG_C1_C0_2, UC_ARM_REG_CPSR, UC_ARM_REG_FPEXC,
     UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP,
     UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_R4,
-    UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R12,
+    UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9,
+    UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12,
 )
 
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
@@ -34,6 +37,9 @@ from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 
 REG_ARGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
             UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6)
+ARM_THREAD_STATE = (*REG_ARGS, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_ARM_REG_R10,
+                    UC_ARM_REG_R11, UC_ARM_REG_R12, UC_ARM_REG_SP, UC_ARM_REG_LR,
+                    UC_ARM_REG_PC, UC_ARM_REG_CPSR)
 COMMPAGE = 0x40000000
 STACK_TOP = 0x2FD00000
 STACK_SIZE = 1024 * 1024
@@ -46,6 +52,8 @@ PTHREAD_SEQ_MASK = 0xFFFFFF00
 PTHREAD_SEQ_INC = 0x100
 PTHREAD_MUTEX_GRANTED = 0x03  # PTH_RWL_KBIT | PTH_RWL_EBIT
 PTHREAD_MUTEX_PREPOST = 0x04
+PTHREAD_RW_WRITER_PENDING = 0x04
+PTHREAD_RW_OVERLAP = 0x40
 CV_CLEARED = 0x01
 CV_PREPOSTED = 0x02
 NDR = b'\0\0\0\0\1\0\0\0'
@@ -57,6 +65,10 @@ BOOTSTRAP_PORT = 0x113
 SYSTEM_CLOCK_PORT = 0x117
 CALENDAR_CLOCK_PORT = 0x11B
 IO_MASTER_PORT = 0x11F
+DEVICE_TREE = {
+    b'IODeviceTree:/': {b'model': b'iPhone3,1\0', b'compatible': b'N90AP\0iPhone3,1\0AppleARM\0'},
+    b'IODeviceTree:/chosen': {b'display-rotation': bytes(4), b'display-scale': bytes(4)},
+}
 MACH_SEND = 0x01
 MACH_RECEIVE = 0x02
 MACH_RECEIVE_LARGE = 0x04
@@ -78,6 +90,7 @@ CACHE_MAPPING = struct.Struct('<3Q2I')
 HOST_INFO = 200
 HOST_GET_IO_MASTER = 205
 HOST_GET_CLOCK_SERVICE = 206
+TASK_THREADS = 3402
 TASK_GET_SPECIAL_PORT = 3409
 TASK_GET_EXCEPTION_PORTS = 3414
 SEMAPHORE_CREATE = 3418
@@ -115,6 +128,7 @@ class GuestThread:
     context: object = None
     entry: int = 0
     semaphore: int = 0
+    semaphore_deadline: float | None = None
     mutex: int = 0
     returned: bool = False
     signal_mask: int = 0
@@ -125,6 +139,8 @@ class GuestThread:
     condition: int = 0
     condition_deadline: float | None = None
     mach_receive: 'MachReceive | None' = None
+    switch_deadline: float | None = None
+    yielded: bool = False
     name: bytes = b''
 
 
@@ -138,6 +154,13 @@ class Semaphore:
 class MutexWait:
     waiters: list = field(default_factory=list)
     prepost: int | None = None
+
+
+@dataclass
+class RWLockWait:
+    waiters: list = field(default_factory=list)
+    release_waiting_for: tuple | None = None
+    reader_generation: int | None = None
 
 
 @dataclass
@@ -164,7 +187,7 @@ class MachReceive:
 
 
 class Emulator:
-    def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None):
+    def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None, timeout=5):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -172,6 +195,8 @@ class Emulator:
         self.cpu.reg_write(UC_ARM_REG_CPSR, 0x10)  # user mode, ARM state
         self.root = root.resolve(strict=True) if root is not None else None
         self.files = {}
+        self.file_status = {0: 0, 1: 1, 2: 1}
+        self.close_on_exec = set()
         self.cache_base = None
         self.receive_rights = {}
         self.port_sets = {}
@@ -179,19 +204,24 @@ class Emulator:
         self.message_sequence = 0
         self.mach_timers = {}
         self.bootstrap_services = {}
+        self.io_registry = {}
         kernel_ports = (TASK_PORT, HOST_PORT, THREAD_PORT, BOOTSTRAP_PORT, IO_MASTER_PORT)
         self.send_rights = Counter({port: 1 for port in kernel_ports})
         self.semaphores = {}
         self.mutexes = {}
+        self.rwlocks = {}
         self.conditions = {}
         self.next_port = 0x203
         self.thread_registration = None
         self.workqueue = None
         self.thread = GuestThread(1, THREAD_PORT)
+        self.threads = {self.thread.port: self.thread}
         self.next_tid = 2
         self.ready = deque()
         self.event_waiters = []
         self.mach_waiters = []
+        self.sleeping = []
+        self.timed_semaphores = []
         self.next_mapping = 0x50000000
         self.cpu.hook_add(UC_HOOK_INTR, self.interrupt)
         self.cpu.hook_add(UC_HOOK_MEM_INVALID, self.invalid_memory)
@@ -201,6 +231,7 @@ class Emulator:
         self.trace = trace
         self.stop_at_entry = stop_at_entry
         self.stop_on_receive = stop_on_receive
+        self.timeout = timeout
         self.reached_receive = False
         self.reached_entry = False
         self.trap_pc = None
@@ -357,7 +388,7 @@ class Emulator:
         return self.exit_status
 
     def execute(self, entry, limit):
-        self.deadline = time.monotonic() + 5
+        self.deadline = time.monotonic() + self.timeout
         initial = self.cpu.context_save()
         self.thread.context = initial
         self.thread.entry = entry
@@ -367,6 +398,8 @@ class Emulator:
             self.wake_event_waiters()
             self.expire_conditions()
             self.wake_mach_waiters()
+            self.wake_sleeping_threads()
+            self.expire_semaphore_waits()
             if self.reached_receive:
                 return
             timeout = int((self.deadline - time.monotonic()) * 1_000_000)
@@ -389,12 +422,14 @@ class Emulator:
                     continue
                 semaphores = ', '.join(f'0x{port:x}' for port, sem in self.semaphores.items() if sem.waiters)
                 mutexes = ', '.join(f'0x{addr:x}' for addr, mutex in self.mutexes.items() if mutex.waiters)
+                rwlocks = ', '.join(f'0x{addr:x}' for addr, lock in self.rwlocks.items() if lock.waiters)
                 conditions = ', '.join(f'0x{addr:x}' for addr, cv in self.conditions.items() if cv.waiters)
                 ports = ', '.join(f'0x{waiter.mach_receive.port:x}' for waiter in self.mach_waiters)
                 raise ValueError(f'no runnable guest threads; semaphores [{semaphores}], '
-                                 f'mutexes [{mutexes}], conditions [{conditions}], Mach ports [{ports}]')
+                                 f'mutexes [{mutexes}], rwlocks [{rwlocks}], conditions [{conditions}], Mach ports [{ports}]')
 
             self.thread = thread
+            thread.yielded = False
             pending_wake = self.event_waiters or self.thread_deadlines()
             quantum = min(limit, THREAD_QUANTUM) if self.ready or pending_wake else limit
             self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
@@ -406,11 +441,12 @@ class Emulator:
                 continue
             if thread.returned:
                 queue.idle.append(thread)
-            elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.condition or thread.mach_receive):
+            elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.condition
+                      or thread.mach_receive or thread.switch_deadline):
                 self.ready.append(thread)
 
             queue = self.workqueue
-            if len(self.ready) == 1 and self.ready[0] is thread and not pending_wake and quantum == limit:
+            if len(self.ready) == 1 and self.ready[0] is thread and not pending_wake and quantum == limit and not thread.yielded:
                 if queue is None or not any(queue.pending):
                     return
 
@@ -458,7 +494,25 @@ class Emulator:
         deadlines.extend(waiter.mach_receive.deadline for waiter in self.mach_waiters
                          if waiter.mach_receive.deadline is not None)
         deadlines.extend(ticks / 1_000_000_000 for ticks in self.mach_timers.values() if ticks is not None)
+        deadlines.extend(thread.switch_deadline for thread in self.sleeping)
+        deadlines.extend(thread.semaphore_deadline for thread in self.timed_semaphores)
         return deadlines
+
+    def wake_sleeping_threads(self):
+        now = time.monotonic()
+        for thread in tuple(self.sleeping):
+            if thread.switch_deadline <= now:
+                thread.switch_deadline = None
+                self.sleeping.remove(thread)
+                self.ready.append(thread)
+
+    def expire_semaphore_waits(self):
+        now = time.monotonic()
+        for thread in tuple(self.timed_semaphores):
+            if thread.semaphore_deadline <= now:
+                self.semaphores[thread.semaphore].waiters.remove(thread)
+                self.resume_semaphore(thread)
+                self.write_bsd_result(thread.context, errno.ETIMEDOUT, True)
 
     def expire_conditions(self):
         now = time.monotonic()
@@ -498,6 +552,7 @@ class Emulator:
         self.send_rights[port] = 1
         thread = GuestThread(self.next_tid, port)
         self.next_tid += 1
+        self.threads[port] = thread
         return thread
 
     def reserve_thread_stack(self, size, pthread_size):
@@ -547,6 +602,7 @@ class Emulator:
         if port and self.send_rights[port]:
             self.send_rights[port] -= 1
         self.log(f'BSD bsdthread_terminate(thread={self.thread.tid})')
+        del self.threads[self.thread.port]
         self.thread.terminated = True
         self.cpu.emu_stop()
         return 0, False
@@ -636,12 +692,17 @@ class Emulator:
                     if not stat.S_ISREG(path.stat().st_mode):
                         return errno.ENOENT, True
                     self.files[fd] = path.open('rb')
+                self.file_status[fd] = flags & 4  # O_NONBLOCK
+                if flags & 0x01000000:
+                    self.close_on_exec.add(fd)
                 return fd, False
             case 6 | 399:
                 fd = args[0]
                 if fd not in self.files:
                     return errno.EBADF, True
                 self.files.pop(fd).close()
+                self.file_status.pop(fd, None)
+                self.close_on_exec.discard(fd)
                 return 0, False
             case 20:
                 self.log('BSD getpid() -> 42')
@@ -700,6 +761,8 @@ class Emulator:
             case 75:
                 self.log(f'BSD madvise(advice={args[2]})')
                 return (0, False) if args[2] in (1, 5) else (errno.EINVAL, True)
+            case 92 | 406:
+                return self.fcntl(*args[:3])
             case 116:
                 seconds, nanoseconds = divmod(time.time_ns(), 1_000_000_000)
                 timeval, timezone = args[:2]
@@ -744,12 +807,20 @@ class Emulator:
                 return address, False
             case 202:
                 return self.sysctl(*args[:6])
+            case 266:  # shm_open, guest namespace starts empty
+                name, flags = self.cstring(args[0]), args[1]
+                self.log(f'BSD shm_open({name!r}, 0x{flags:x})')
+                return (errno.ENOSYS if flags & 0x0200 else errno.ENOENT), True
             case 294:
                 return self.shared_region(args[0])
             case 301 | 302:
                 return self.psynch_mutex(syscall, *args[:6])
             case 303 | 304 | 305 | 312:
                 return self.psynch_condition(syscall, args)
+            case 306 | 307 | 308:
+                return self.psynch_rwlock(syscall, *args[:5])
+            case 309:  # psynch_rw_unlock2 is unsupported in this Darwin ABI.
+                return errno.ENOTSUP, True
             case 327:
                 self.log('BSD issetugid() -> 0')
                 return 0, False
@@ -757,6 +828,8 @@ class Emulator:
                 self.thread.signals_disabled = True
                 self.log(f'BSD __disable_threadsignal(thread={self.thread.tid})')
                 return 0, False
+            case 334 | 423:  # __semwait_signal and __semwait_signal_nocancel
+                return self.bsd_semaphore_wait(*args[:7])
             case 336:  # proc_info(PROC_INFO_CALL_PIDINFO, pid, PROC_PIDT_SHORTBSDINFO, ...)
                 if len(args) != 7:
                     return errno.EINVAL, True
@@ -811,6 +884,7 @@ class Emulator:
                 if fd is None:
                     return errno.EMFILE, True
                 self.files[fd] = EventQueue(self.port_sets, self.mach_port_event)
+                self.file_status[fd] = 2
                 self.log(f'BSD kqueue() -> {fd}')
                 return fd, False
             case 363 | 369:  # kevent / kevent64
@@ -861,6 +935,26 @@ class Emulator:
 
     def free_fd(self):
         return next((number for number in range(3, 259) if number not in self.files), None)
+
+    def fcntl(self, fd, command, arg):
+        self.log(f'BSD fcntl(fd={fd}, command={command})')
+        if fd not in self.file_status:
+            return errno.EBADF, True
+        if command == 1:  # F_GETFD
+            return int(fd in self.close_on_exec), False
+        if command == 2:  # F_SETFD
+            if arg & 1:
+                self.close_on_exec.add(fd)
+            else:
+                self.close_on_exec.discard(fd)
+            return 0, False
+        if command == 3:  # F_GETFL
+            return self.file_status[fd], False
+        if command == 4:  # F_SETFL
+            mutable_flags = 0x4 | 0x8 | 0x40  # O_NONBLOCK | O_APPEND | O_ASYNC
+            self.file_status[fd] = self.file_status[fd] & ~mutable_flags | arg & mutable_flags
+            return 0, False
+        return errno.ENOTSUP, True
 
     def psynch_mutex(self, syscall, addr, lock, unlock, _, __, flags):
         if not addr or addr % 4:
@@ -964,6 +1058,68 @@ class Emulator:
             condition.preposted.add(sequence)
         state = CV_PREPOSTED if condition.preposted else CV_CLEARED if not condition.waiters else 0
         return len(waiters) * PTHREAD_SEQ_INC | state, False
+
+    def psynch_rwlock(self, syscall, address, lock_gen, unlock_gen, sequence, _flags):
+        if not address or address % 4 or lock_gen & (0x08 | 0x10 | 0x20):
+            return errno.EINVAL, True  # private read/write operations only
+        lock = self.rwlocks.setdefault(address, RWLockWait())
+        generation = lock_gen & PTHREAD_SEQ_MASK
+        if syscall == 308:  # psynch_rw_unlock
+            result, _ = self.grant_rwlock(address, lock, lock_gen, unlock_gen, sequence)
+            return result, False
+
+        writer = syscall == 307
+        if not writer and not lock_gen & PTHREAD_RW_WRITER_PENDING and lock.reader_generation is not None:
+            if ((lock.reader_generation - sequence) & PTHREAD_SEQ_MASK) < 0x80000000:
+                lock.reader_generation = (lock.reader_generation + PTHREAD_SEQ_INC) & PTHREAD_SEQ_MASK
+                return PTHREAD_SEQ_INC | PTHREAD_RW_OVERLAP, False
+
+        lock.waiters.append((generation, writer, self.thread))
+        if lock.release_waiting_for is not None:
+            result, acquired = self.grant_rwlock(address, lock, *lock.release_waiting_for, current=self.thread)
+            if acquired:
+                return result, False
+        self.thread.mutex = address
+        mode = 'write' if writer else 'read'
+        self.log(f'BSD psynch_rwlock({mode}, 0x{address:x}) blocked thread {self.thread.tid}')
+        self.cpu.emu_stop()
+        return 0, False
+
+    def grant_rwlock(self, address, lock, lock_gen, unlock_gen, sequence, *, current=None):
+        span = (lock_gen - (unlock_gen & PTHREAD_SEQ_MASK)) & PTHREAD_SEQ_MASK
+        if not span or span >= 0x80000000:
+            return 0, False
+        pending = sorted((((waiter[0] - unlock_gen) & PTHREAD_SEQ_MASK, waiter) for waiter in lock.waiters),
+                         key=lambda item: item[0])
+        eligible = [waiter for distance, waiter in pending if 0 < distance <= span]
+        if len(eligible) < span // PTHREAD_SEQ_INC:
+            lock.release_waiting_for = (lock_gen, unlock_gen, sequence)
+            return lock_gen, False
+
+        lock.release_waiting_for = None
+        writer_pending = next((index for index, (_, writer, _) in enumerate(eligible) if writer), len(eligible))
+        granted = eligible[:max(1, writer_pending)]
+        result = len(granted) * PTHREAD_SEQ_INC
+        if writer_pending == 0:
+            result |= PTHREAD_MUTEX_GRANTED
+            lock.reader_generation = None
+        else:
+            lock.reader_generation = (sequence + result) & PTHREAD_SEQ_MASK
+        if any(writer for _, writer, _ in eligible[len(granted):]):
+            result |= PTHREAD_RW_WRITER_PENDING | 0x01
+
+        acquired = False
+        for waiter in granted:
+            lock.waiters.remove(waiter)
+            thread = waiter[2]
+            if thread is current:
+                acquired = True
+                continue
+            self.write_bsd_result(thread.context, result, False)
+            thread.mutex = 0
+            self.ready.append(thread)
+            self.log(f'BSD psynch_rw_unlock(0x{address:x}) woke thread {thread.tid}')
+        return result, acquired
 
     def resume_condition(self, thread, value, error):
         self.write_bsd_result(thread.context, value, error)
@@ -1215,6 +1371,8 @@ class Emulator:
             return self.mach_timer(trap, *args[:3])
         if trap == -31:
             return self.mach_msg(*args[:6])
+        if trap == -61:
+            return self.thread_switch(*args[:3])
         if trap in (-33, -36):
             return self.semaphore_trap(trap, args[0])
         registers = ', '.join(f'0x{value:x}' for value in args[:4])
@@ -1228,6 +1386,21 @@ class Emulator:
             last = min(high, end + 1)
             if first < last:
                 self.cpu.mem_unmap(first, last - first)
+
+    def thread_switch(self, port, option, milliseconds):
+        if option not in (0, 1, 2):
+            return 4
+        if option == 2 and milliseconds:  # SWITCH_OPTION_WAIT
+            self.thread.switch_deadline = time.monotonic() + milliseconds / 1000
+            self.sleeping.append(self.thread)
+        elif port and self.send_rights[port]:
+            target = next((thread for thread in self.ready if thread.port == port), None)
+            if target is not None:
+                self.ready.remove(target)
+                self.ready.appendleft(target)
+        self.thread.yielded = True
+        self.cpu.emu_stop()
+        return 0
 
     def semaphore_trap(self, trap, port):
         semaphore = self.semaphores.get(port)
@@ -1243,12 +1416,38 @@ class Emulator:
                 self.cpu.emu_stop()
         elif semaphore.waiters:  # semaphore_signal with a queued waiter
             thread = semaphore.waiters.popleft()
-            thread.semaphore = 0
-            self.ready.append(thread)
+            self.resume_semaphore(thread)
             self.log(f'Mach semaphore_signal(0x{port:x}) woke thread {thread.tid}')
         else:
             semaphore.count += 1
         return 0
+
+    def resume_semaphore(self, thread):
+        thread.semaphore = 0
+        if thread.semaphore_deadline is not None:
+            thread.semaphore_deadline = None
+            self.timed_semaphores.remove(thread)
+        self.ready.append(thread)
+
+    def bsd_semaphore_wait(self, port, signal, timed, relative, sec_low, sec_high, nanos):
+        if port not in self.semaphores or (signal and signal not in self.semaphores):
+            return errno.EINVAL, True
+        deadline = None
+        if timed:
+            if nanos >= 1_000_000_000 or sec_high >= 0x80000000:
+                return errno.EINVAL, True
+            now = time.monotonic()
+            timeout = (sec_low | sec_high << 32) + nanos / 1_000_000_000
+            deadline = now + (timeout if relative else max(0, timeout - time.time()))
+        if signal:
+            self.semaphore_trap(-33, signal)
+        if deadline is not None and deadline <= now and self.semaphores[port].count == 0:
+            return errno.ETIMEDOUT, True
+        self.semaphore_trap(-36, port)
+        if self.thread.semaphore and deadline is not None:
+            self.thread.semaphore_deadline = deadline
+            self.timed_semaphores.append(self.thread)
+        return 0, False
 
     def mach_timer(self, trap, name, low, high):
         if trap == -91:  # mk_timer_create
@@ -1336,9 +1535,10 @@ class Emulator:
             self.enqueue_mach_message(port, header + data[MSG_HEADER.size:])
             return 0
 
-        if remote not in (HOST_PORT, TASK_PORT, BOOTSTRAP_PORT, self.thread.port,
+        if remote not in (HOST_PORT, TASK_PORT, BOOTSTRAP_PORT,
                           SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT, IO_MASTER_PORT):
-            return MACH_SEND_INVALID_DEST
+            if remote not in self.threads and remote not in self.io_registry.values():
+                return MACH_SEND_INVALID_DEST
         expected_bits = 0x80001513 if (remote, message_id) == (BOOTSTRAP_PORT, 403) else 0x1513
         if bits != expected_bits or local not in self.receive_rights:
             return MACH_SEND_INVALID_DATA
@@ -1413,6 +1613,24 @@ class Emulator:
             self.ready.append(thread)
             self.log(f'Mach mach_msg resumed thread {thread.tid} -> 0x{result:x}')
 
+    def read_thread_state(self, thread):
+        if thread.startup is not None:
+            stack, initial = thread.startup
+            registers = (*initial, 0) + (0,) * (13 - len(initial) - 1)
+            cpsr = 0x30 if thread.entry & 1 else 0x10
+            return (*registers, (stack - 16) & -16, 0, thread.entry & ~1, cpsr)
+        saved = self.cpu if thread is self.thread else thread.context
+        return tuple(saved.reg_read(register) for register in ARM_THREAD_STATE)
+
+    @staticmethod
+    def mig_string(data, maximum):
+        if len(data) < 17 or data[:8] != NDR:
+            return None
+        count, = struct.unpack_from('<I', data, 12)
+        if not 1 <= count <= min(len(data) - 16, maximum) or data[15 + count] != 0:
+            return None
+        return data[16:15 + count]
+
     def mig_reply(self, remote, local, message_id, data):
         reply_bits = 18 << 8  # the reply receive right
         route = (remote, message_id)
@@ -1437,16 +1655,38 @@ class Emulator:
             self.send_rights[IO_MASTER_PORT] += 1
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIHBB', 1, IO_MASTER_PORT, 0, 0, 17, 0)
-        elif route == (IO_MASTER_PORT, 2872):  # io_service_get_matching_service
-            if len(data) < 17 or data[:8] != NDR:
+        elif remote == IO_MASTER_PORT and message_id in (2809, 2872):
+            matching = self.mig_string(data, 512)
+            if matching is None:
                 return None
-            _, count = struct.unpack_from('<2I', data, 8)
-            if not 1 <= count <= min(len(data) - 16, 512) or data[15 + count] != 0:
-                return None
-            matching = data[16:15 + count]
-            self.log(f'IOKit matching service {matching!r}')
+            port = 0
+            if message_id == 2809:  # io_registry_entry_from_path
+                self.log(f'IOKit registry path {matching!r}')
+                if matching in DEVICE_TREE:
+                    port = self.io_registry.get(matching)
+                    if port is None:
+                        port = self.allocate_port()
+                        self.io_registry[matching] = port
+                    self.send_rights[port] += 1
+            else:  # io_service_get_matching_service
+                self.log(f'IOKit matching service {matching!r}')
             reply_bits |= 0x80000000
-            payload = struct.pack('<IIIHBB', 1, 0, 0, 0, 17, 0)  # empty guest IORegistry
+            payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
+        elif message_id == 2805 and remote in self.io_registry.values():  # io_registry_entry_get_property
+            key = self.mig_string(data, 128)
+            if key is None:
+                return None
+            path = next(path for path, port in self.io_registry.items() if port == remote)
+            value = DEVICE_TREE[path].get(key)
+            self.log(f'IOKit property {key!r} on {path!r}')
+            if value is None:
+                payload = NDR + struct.pack('<I', 0xe00002f0)  # kIOReturnNotFound
+            else:
+                xml = b'<data ID="0">' + base64.b64encode(value) + b'</data>\0'
+                address = self.map_anonymous(len(xml), UC_PROT_READ | UC_PROT_WRITE)
+                self.cpu.mem_write(address, xml)
+                reply_bits |= 0x80000000
+                payload = struct.pack('<IIIBBBB', 1, address, len(xml), 1, 0, 0, 1) + NDR + struct.pack('<I', len(xml))
         elif route == (TASK_PORT, 3201):  # mach_port_type
             if len(data) != 12:
                 return None
@@ -1521,6 +1761,27 @@ class Emulator:
                     disposition = 17  # MACH_MSG_TYPE_MOVE_SEND
                 reply_bits |= 0x80000000
                 payload = struct.pack('<IIIHBB', 1, port, 0, 0, disposition, 0)
+                if message_id == 402:  # iOS bootstrap_check_in3 also returns an instance UUID.
+                    payload += NDR + bytes(16)
+        elif route == (TASK_PORT, TASK_THREADS):
+            if data:
+                return None
+            thread_ports = list(self.threads)
+            count = len(thread_ports)
+            address = self.map_anonymous(count * 4, UC_PROT_READ | UC_PROT_WRITE)
+            self.cpu.mem_write(address, struct.pack(f'<{count}I', *thread_ports))
+            self.send_rights.update(thread_ports)
+            reply_bits |= 0x80000000
+            payload = struct.pack('<IIIBBBB', 1, address, count, 1, 1, 17, 2) + NDR + struct.pack('<I', count)
+        elif message_id in (3601, 3603) and remote in self.threads:  # act_get_state / thread_get_state
+            if len(data) != 16:
+                return None
+            ndr, flavor, limit = struct.unpack('<8s2I', data)
+            if ndr != NDR or flavor != 1 or limit < len(ARM_THREAD_STATE):
+                payload = NDR + struct.pack('<i', 4)
+            else:
+                state = self.read_thread_state(self.threads[remote])
+                payload = NDR + struct.pack(f'<2I{len(state)}I', 0, len(state), *state)
         elif route == (TASK_PORT, TASK_GET_EXCEPTION_PORTS):
             if len(data) != 12:
                 return None
@@ -1595,9 +1856,12 @@ def main():
     stop.add_argument('--stop-on-receive', nargs=2, metavar=('MSG_ID', 'THREAD_NAME'),
                       help='stop successfully when the specified guest thread receives a Mach message')
     parser.add_argument('--limit', type=int, default=2_000_000, help='guest instruction limit per execution slice')
+    parser.add_argument('--timeout', type=float, default=5, help='maximum guest run time in seconds')
     args = parser.parse_args()
     if args.limit < 1:
         parser.error('--limit must be positive')
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        parser.error('--timeout must be finite and positive')
     try:
         image = read_image(args.image)
         if args.inspect:
@@ -1615,7 +1879,7 @@ def main():
             message_id, thread_name = args.stop_on_receive
             stop_on_receive = int(message_id, 0), thread_name.encode()
         emulator = Emulator(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
-                            stop_on_receive=stop_on_receive)
+                            stop_on_receive=stop_on_receive, timeout=args.timeout)
         return emulator.run(image, dyld, [args.argv0 or str(args.image)], args.limit)
     except (ValueError, OSError, UcError) as exc:
         print(f'emu: {exc}', file=sys.stderr)

@@ -8,7 +8,7 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | --- | --- |
 | 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、事件队列、pthread 同步、Mach 消息和端口集合，以及 ARM 工作线程复用 |
 | 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c`。继续执行后遇到 BSD 调用 41（`dup`） |
-| 原版 SpringBoard | 通过 `kqueue` 和 pthread 同步，启动 `com.apple.CoreAnimation.render-server`，其原版线程收到 Mach 消息 `40001`。IOMobileFramebuffer 相关线程进入 CoreFoundation 运行循环，UIKit 状态栏服务完成 check-in。继续运行可映射原版 ICU 数据文件，随后遇到未实现的 `psynch_rw_wrlock` |
+| 原版 SpringBoard | 原版 CoreAnimation 渲染线程收到 Mach 消息 `40001`。UIKit 状态栏、输入和 watchdog 服务完成 check-in，SpringBoard 读取固件中的 `N90AP.plist`。继续运行遇到未实现的 Unix 域套接字调用 |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
@@ -65,5 +65,6 @@ REA 静态证据 `ev_056ea5746fdc214b207cb200a1ee947a213d5bdd8a9701ee98dfdb2c691
 - `Telluride` 同时是 iOS 5.0 (9A334) 的固件代号。复现实验用的是 Apple CDN 上的 iPhone3,1 零售恢复包。 [9A334 元数据与根镜像 key](https://theapplewiki.com/wiki/Keys:Telluride_9A334_(iPhone3,1)) · [零售包校验值](https://theapplewiki.com/wiki/Firmware/iPhone/5.x)
 - Apple 历史源码说明了 ARM 启动栈、BSD 调用编号和 Mach 服务消息格式。原版二进制的运行结果来自本地验证。 [dyld 启动汇编](https://github.com/apple-oss-distributions/dyld/blob/dyld-195.5/src/dyldStartup.s) · [BSD 调用表](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/bsd/kern/syscalls.master) · [Mach host 接口](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/osfmk/mach/mach_host.defs) · [Mach task 接口](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/osfmk/mach/task.defs)
 - 事件队列、pthread 同步和 launchd 服务查询参考 Apple 的同期源码。 [XNU 事件队列](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/bsd/kern/kern_event.c) · [pthread 同步](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/bsd/kern/pthread_support.c) · [launchd 消息接口](https://github.com/apple-oss-distributions/launchd/blob/launchd-392.18/launchd/src/protocol_jobmgr.defs)
+- `IODeviceTree` 的机型属性取自同一 9A334 恢复包内的 `DeviceTree.n90ap.img3`。 [9A334 DeviceTree 条目](https://theapplewiki.com/wiki/Keys:Telluride_9A334_(iPhone3,1)#DeviceTree)
 - touchHLE 的公开目标是运行早期 iOS 应用。另一个项目 a32rt 同样提供 ARM32 Mach-O 执行和原版 `dyld` 启动路径，具备后续参考价值。 [touchHLE](https://github.com/touchHLE/touchHLE) · [a32rt](https://github.com/zw3rk/a32rt)
 - 根镜像格式参考了公开实现的 FileVault v2 头和分块布局。 [libdmg-hfsplus](https://github.com/planetbeing/libdmg-hfsplus/blob/master/dmg/filevault.c)

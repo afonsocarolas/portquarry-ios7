@@ -122,7 +122,7 @@ static u32 create_semaphore(u32 initial) {
 
 static volatile u32 stage;
 static u32 main_port, unlock, deliver, done, receiver;
-static u32 mutex, condition;
+static u32 mutex, condition, rwlock;
 static int handshake_queue;
 static const struct event32 handshake = {95, USER_FILTER, ADD_CLEAR, 0, 0, 0x66};
 static const struct event32 handshake_trigger = {95, USER_FILTER, 0, TRIGGER, 0, 0x66};
@@ -144,6 +144,7 @@ static void child(u32 argument) {
     message[5] = 4243;
     message[6] = 0;
     expect(CALL(-31, ADDR(message), 1, sizeof message, 0, 0, 0, 0) == 0, 61);
+    expect(CALL(307, ADDR(&rwlock), 0x285, 0, 0x200, 0) == 0x103, 85);
 }
 
 void thread_start(u32 self, u32 port, void (*routine)(u32), u32 argument, u32 stack, u32 flags) {
@@ -170,6 +171,17 @@ static void semaphore_roundtrip(void) {
     expect(CALL(366, ADDR(thread_entry), 0, 4096, 0, 0, 0, 0) == 0, 26);
     expect(CALL(360, ADDR(child), 0x7788, 0x12000, 0, 0) > 0, 27);
     expect(stage == 1 && CALL(372, 0) == 1, 28);
+    u32 thread_list[32] = {0x1513, 24, CALL(-28, 0), CALL(-26, 0), 0, 3402};
+    expect(CALL(-31, ADDR(thread_list), 3, 24, sizeof thread_list, thread_list[3], 0, 0) == 0
+           && thread_list[5] == 3502 && thread_list[6] == 1 && thread_list[8] == 2 && thread_list[12] == 2, 92);
+    const u32 *ports = (const u32 *)thread_list[7];
+    expect(ports[0] == main_port && ports[1] && ports[1] != ports[0], 93);
+    static u32 state[40] = {0x1513, 40, 0, 0, 0, 3603, 0, 1, 1, 17};
+    state[2] = ports[1];
+    state[3] = CALL(-26, 0);
+    expect(CALL(-31, ADDR(state), 3, 40, sizeof state, state[3], 0, 0) == 0
+           && state[5] == 3703 && state[8] == 0 && state[9] == 17 && (state[26] & 0x3f) == 0x10, 95);
+    expect(CALL(-13, CALL(-28, 0), thread_list[7], 8) == 0, 94);
     expect(CALL(-33, unlock) == 0, 29);
     expect(CALL(363, handshake_queue, 0, 0, ADDR(&result32), 1, ADDR(half_second)) == 1, 42);
     expect(result32.ident == 95 && result32.udata == 0x66 && stage == 2, 43);
@@ -202,10 +214,16 @@ static void semaphore_roundtrip(void) {
     expect(CALL(-23, CALL(-28, 0), receiver, other_set) == 0, 83);
     expect(CALL(-23, CALL(-28, 0), receiver, other_set) == 12, 84);
     expect(CALL(-17, CALL(-28, 0), receiver) == 0, 70);
-    expect(CALL(-36, done) == 0 && CALL(6, handshake_queue) == 0, 44);
+    expect(CALL(308, ADDR(&rwlock), 0x285, 0x100, 0x200, 0) == 0x103, 86);
+    expect(CALL(334, done, 0, 0, 0, 0, 0, 0) == 0 && CALL(6, handshake_queue) == 0, 44);
+    expect(CALL(423, done, 0, 1, 1, 0, 0, 2000000) == -1, 91);
+    expect(CALL(308, ADDR(&rwlock), 0x300, 0x200, 0x300, 0) == 0x300, 87);
+    expect(CALL(306, ADDR(&rwlock), 0x300, 0x200, 0x300, 0) == 0x100, 88);
 }
 
 void start(void) {
+    expect(CALL(-61, 0, 1, 1) == 0, 89);
+    expect(CALL(-61, 0, 2, 1) == 0, 90);
     event_roundtrip();
     vm_and_timer_roundtrip();
     mach_timer_roundtrip();

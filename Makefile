@@ -1,6 +1,7 @@
 PYTHON = uv run --script emulate.py
 GUEST = build/abi-probe
 ENTRY_FLAG ?= --stop-at-entry
+GUEST_TIMEOUT ?= 20
 
 .PHONY: demo launchd springboard springboard-render-smoke
 demo: $(GUEST)
@@ -12,7 +13,7 @@ springboard-render-smoke: ENTRY_FLAG = --stop-on-receive 40001 com.apple.CoreAni
 
 launchd springboard springboard-render-smoke:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
-	$(PYTHON) --trace --limit 120000000 $(ENTRY_FLAG) --root "$(FIRMWARE_ROOT)" \
+	$(PYTHON) --trace --limit 120000000 --timeout $(GUEST_TIMEOUT) $(ENTRY_FLAG) --root "$(FIRMWARE_ROOT)" \
 		--argv0 "$(GUEST_PATH)" --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" "$(FIRMWARE_ROOT)$(GUEST_PATH)"
 
 build:
