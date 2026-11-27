@@ -19,6 +19,7 @@ EVFILT_MACHPORT = -8
 EVFILT_FS = -9
 EVFILT_USER = -10
 EVFILT_VM = -12
+EVFILT_MEMORYSTATUS = -14
 EV_ADD = 0x0001
 EV_DELETE = 0x0002
 EV_ENABLE = 0x0004
@@ -33,6 +34,11 @@ NOTE_EXIT = 0x80000000
 NOTE_REAP = 0x10000000
 NOTE_EXITSTATUS = 0x04000000
 NOTE_VM_PRESSURE = 0x80000000
+NOTE_MEMORYSTATUS_PRESSURE_NORMAL = 0x01
+NOTE_MEMORYSTATUS_PRESSURE_WARN = 0x02
+NOTE_MEMORYSTATUS_PRESSURE_CRITICAL = 0x04
+MEMORYSTATUS_PRESSURE_MASK = (NOTE_MEMORYSTATUS_PRESSURE_NORMAL | NOTE_MEMORYSTATUS_PRESSURE_WARN
+                              | NOTE_MEMORYSTATUS_PRESSURE_CRITICAL)
 MACH_RCV_MSG = 0x02
 MACH_RCV_OPTIONS = MACH_RCV_MSG | 0x04 | 0xff000000  # Include MACH_RCV_LARGE and the trailer.
 MAX_EVENTS = 1024
@@ -163,22 +169,27 @@ class EventQueue:
                 yield fd, note, count
 
     def vm_pressure(self):
-        for note in self.vm_notes.values():
-            note.pending |= note.interest & NOTE_VM_PRESSURE
+        for (_, filt), note in self.vm_notes.items():
+            # The guest invokes this when its address space is exhausted.
+            pressure = NOTE_VM_PRESSURE if filt == EVFILT_VM else NOTE_MEMORYSTATUS_PRESSURE_CRITICAL
+            note.pending |= note.interest & pressure
 
-    def change_vm(self, ident, flags, fflags, udata):
-        current = self.vm_notes.get(ident)
+    def change_vm(self, ident, filt, flags, fflags, udata):
+        key = ident, filt
+        current = self.vm_notes.get(key)
         if flags & EV_DELETE:
             if current is None:
                 return errno.ENOENT
-            del self.vm_notes[ident]
+            del self.vm_notes[key]
             return 0
         if flags & EV_ADD:
-            if fflags != NOTE_VM_PRESSURE:
+            if filt == EVFILT_VM and fflags != NOTE_VM_PRESSURE:
                 return errno.EINVAL
+            if filt == EVFILT_MEMORYSTATUS and not fflags & MEMORYSTATUS_PRESSURE_MASK:
+                return errno.ENOTSUP
             current = VMNote((flags | EV_CLEAR) & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH),
                              fflags, udata)
-            self.vm_notes[ident] = current
+            self.vm_notes[key] = current
         elif current is None:
             return errno.ENOENT
         if flags & EV_ENABLE:
@@ -192,8 +203,8 @@ class EventQueue:
             return self.change_mach_port(ident, flags, fflags, udata, extensions)
         if any(extensions):
             raise ValueError(f'unsupported kevent extensions for filter {filt}')
-        if filt == EVFILT_VM:
-            return self.change_vm(ident, flags, fflags, udata)
+        if filt in (EVFILT_VM, EVFILT_MEMORYSTATUS):
+            return self.change_vm(ident, filt, flags, fflags, udata)
         if filt in (EVFILT_READ, EVFILT_WRITE):
             target = self.descriptor(ident)
             if isinstance(target, NetworkSocket):
@@ -373,16 +384,16 @@ class EventQueue:
             fields = (ident, event.filter, event.flags & ~EV_RECEIPT, event.fflags, event.data, event.udata)
             self.write(cpu, address, index, fields)
         count = len(ready)
-        for ident, note in tuple(self.vm_notes.items()):
+        for (ident, filt), note in tuple(self.vm_notes.items()):
             if count == capacity:
                 break
             if not (note.enabled and note.pending):
                 continue
-            self.write(cpu, address, count, (ident, EVFILT_VM, note.flags, note.pending, 0, note.udata))
+            self.write(cpu, address, count, (ident, filt, note.flags, note.pending, 0, note.udata))
             count += 1
             note.pending = 0
             if note.flags & EV_ONESHOT:
-                del self.vm_notes[ident]
+                del self.vm_notes[ident, filt]
             elif note.flags & EV_DISPATCH:
                 note.enabled = False
         for ident, note in tuple(self.mach_notes.items()):
