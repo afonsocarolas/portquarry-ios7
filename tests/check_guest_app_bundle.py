@@ -23,19 +23,29 @@ INFO = {
 }
 
 
-def executable(*extra, cpu=CPU_ARM, subtype=ARM_V7, main=False):
-    dylinker = pack('<3I16s', 0xE, 28, 12, b'/usr/lib/dyld') if main else b''
-    code = pack('<H', 0x4770) if main else pack('<I', 0xE12FFF1E)  # bx lr
-    entry_size = 24 if main else 16 + ARM_STATE.size
-    command_size = 8 + SEGMENT.size + entry_size + len(dylinker) + sum(map(len, extra))
+def executable(*extra, cpu=CPU_ARM, subtype=ARM_V7):
+    code = pack('<I', 0xE12FFF1E)  # bx lr
+    command_size = 8 + SEGMENT.size + 16 + ARM_STATE.size + sum(map(len, extra))
     entry = HEADER.size + command_size
     filesize = entry + len(code)
-    startup = (pack('<2I2Q', LC_MAIN, entry_size, entry | 1, 0) if main else
-               pack('<4I', 5, entry_size, 1, 17) + ARM_STATE.pack(*([0] * 15), 0x1000 + entry, 0))
-    return (HEADER.pack(0xFEEDFACE, cpu, subtype, MH_EXECUTE, 2 + int(main) + len(extra), command_size, 0)
+    return (HEADER.pack(0xFEEDFACE, cpu, subtype, MH_EXECUTE, 2 + len(extra), command_size, 0)
             + pack('<2I', 1, 8 + SEGMENT.size)
             + SEGMENT.pack(b'__TEXT', 0x1000, 4096, 0, filesize, 5, 5, 0, 0)
-            + startup + dylinker + b''.join(extra) + code)
+            + pack('<4I', 5, 16 + ARM_STATE.size, 1, 17)
+            + ARM_STATE.pack(*([0] * 15), 0x1000 + entry, 0)
+            + b''.join(extra) + code)
+
+
+def dynamic_executable(*, bad_entry=False):
+    linker = pack('<3I', 0xe, 28, 12) + b'/usr/lib/dyld\0\0\0'
+    code = pack('<H', 0x4770)  # Thumb bx lr
+    command_size = 8 + SEGMENT.size + len(linker) + 24
+    entry = HEADER.size + command_size
+    filesize = entry + len(code)
+    return (HEADER.pack(0xFEEDFACE, CPU_ARM, ARM_V7, MH_EXECUTE, 3, command_size, 0)
+            + pack('<2I', 1, 8 + SEGMENT.size)
+            + SEGMENT.pack(b'__TEXT', 0x1000, 4096, 0, filesize, 5, 5, 0, 0)
+            + linker + pack('<2I2Q', LC_MAIN, 24, (filesize if bad_entry else entry) | 1, 0) + code)
 
 
 def assert_rejected(action, expected):
@@ -85,11 +95,13 @@ def main():
         assert_rejected(lambda: open_ipa(archive_path), 'invalid CFBundleExecutable')
         write_ipa(archive_path, program=executable(pack('<4I', 0x25, 16, 0x00060000, 0)))
         assert_rejected(lambda: open_ipa(archive_path), 'Mach-O requires iOS 6.0')
-        program = executable(main=True)
-        write_ipa(archive_path, program=program)
-        assert_rejected(lambda: open_ipa(archive_path), 'Mach-O LC_MAIN requires iOS 6.0')
-        with prepare_app(archive_path, ios_version='6.0') as app:
-            assert read_image(app.executable).entry == (0x1000 + len(program) - 2) | 1
+        binary = dynamic_executable()
+        write_ipa(archive_path, program=binary)
+        assert_rejected(lambda: open_ipa(archive_path), 'LC_MAIN requires iOS 6.0')
+        with prepare_app(archive_path, ios_version='6.0') as modern:
+            assert read_image(modern.executable).entry == (0x1000 + len(binary) - 2) | 1
+        write_ipa(archive_path, program=dynamic_executable(bad_entry=True))
+        assert_rejected(lambda: open_ipa(archive_path), 'LC_MAIN entry is outside')
         write_ipa(archive_path, program=executable(pack('<5I', 0x21, 20, 0, 1, 1)))
         assert_rejected(lambda: open_ipa(archive_path), 'encrypted code')
         write_ipa(archive_path, program=executable(cpu=7, subtype=3))
