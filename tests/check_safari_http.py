@@ -45,7 +45,7 @@ def paints_fixture(frame):
     return matching >= 6
 
 
-def check(root, executable, *, environment=None, capture=None):
+def check(root, executable, *, environment=None, capture=None, diagnostics=None):
     requests = Queue()
 
     class Fixture(BaseHTTPRequestHandler):
@@ -70,7 +70,8 @@ def check(root, executable, *, environment=None, capture=None):
         server = Thread(target=fixture.serve_forever)
         server.start()
         try:
-            work = Path(directory)
+            work = diagnostics if diagnostics is not None else Path(directory)
+            work.mkdir(parents=True, exist_ok=True)
             frame = work / 'frame.png'
             url = f'http://127.0.0.1:{fixture.server_port}/test-page'
             cmd = ([executable, '--system-app'] if executable else
@@ -109,7 +110,7 @@ def check(root, executable, *, environment=None, capture=None):
         finally:
             fixture.shutdown()
             server.join()
-    print('PASS: original iOS 6 MobileSafari fetched HTTP, ran the WebKit script and rendered the page')
+    print('PASS: original iOS 6 MobileSafari fetched HTTP, ran the WebKit script and rendered the page', flush=True)
 
 
 if __name__ == '__main__':

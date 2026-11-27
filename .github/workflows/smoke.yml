@@ -11,8 +11,8 @@ permissions:
 
 jobs:
   armv7-smoke:
-    runs-on: ${{ vars.PORTQUARRY_RUNNER || 'macos-26' }}
-    timeout-minutes: 20
+    runs-on: macos-26
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,6 +20,20 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Run the ARMv7 probes
         run: make test
+      - name: Build and install on a fresh Apple Silicon runner
+        run: |
+          make macos-package
+          make macos-package-smoke
+
+  original-firmware:
+    if: ${{ vars.PORTQUARRY_FIRMWARE_ROOT != '' || vars.PORTQUARRY_IOS6_ROOT != '' }}
+    runs-on: ${{ vars.PORTQUARRY_RUNNER || 'macos-26' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Test original iOS 5 firmware
         if: ${{ vars.PORTQUARRY_FIRMWARE_ROOT != '' }}
         env:
@@ -35,7 +49,8 @@ jobs:
         env:
           FIRMWARE_ROOT: ${{ vars.PORTQUARRY_IOS6_ROOT }}
         run: make firmware-openal-test firmware-audioqueue-test
-      - name: Build and install the Apple Silicon disk image
+      - name: Run original iOS 6 in the installed package
+        if: ${{ vars.PORTQUARRY_IOS6_ROOT != '' }}
         env:
           FIRMWARE_ROOT: ${{ vars.PORTQUARRY_IOS6_ROOT }}
         run: |

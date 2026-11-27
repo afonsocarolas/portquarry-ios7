@@ -1,6 +1,6 @@
 # macOS 本地测试包
 
-在配有 Apple Silicon 芯片、运行 macOS 13 或更新版本的 Mac 上，从磁盘映像安装到「应用程序」。测试包采用临时签名，当前还没有经过 Developer ID 签名、Apple 公证或另一台 Mac 的首次运行验证。
+在配有 Apple Silicon 芯片、运行 macOS 13 或更新版本的 Mac 上，从磁盘映像安装到「应用程序」。`make macos-package` 生成供本机测试的临时签名包。Developer ID 签名包的构建方法见下文。
 
 ```sh
 make macos-package
@@ -8,7 +8,9 @@ make macos-package-smoke
 make macos-package-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
-构建需要 Xcode 命令行工具、`uv` 和网络访问。输出为 `build/dist/PortQuarry-0.2.0-macOS-arm64.dmg` 和配套 SHA-256 文件。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 10A403 根文件系统时，测试还会运行原版 iOS 6 设置、Safari 和主屏，验证它们的 640 × 960 画面。也可以给 `FIRMWARE_ROOT` 传尚未挂载的根 DMG。
+构建需要 Xcode 命令行工具、`uv` 和网络访问。输出为 `build/dist/PortQuarry-0.2.0-macOS-arm64.dmg` 和配套 SHA-256 文件。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 10A403 根文件系统时，测试还会运行原版 iOS 6 设置、Safari 和主屏，验证它们的 640 × 960 画面。画面和日志会保存在 `build/macos-package-smoke/` 下的独立运行目录。也可以给 `FIRMWARE_ROOT` 传尚未挂载的根 DMG。
+
+GitHub Actions 在全新的托管 Apple Silicon 虚拟机运行构建和安装检查。配置原版固件目录后，独立的原版固件任务会运行指定版本的完整测试。
 
 ## 打开来宾
 
