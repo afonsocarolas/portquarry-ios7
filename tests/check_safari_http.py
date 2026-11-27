@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic
 
-from check_settings_frame import ROW_SIZE, read_retina_frame
+from check_settings_frame import ROW_SIZE, read_retina_frame, status_bar_visible
 
 
 PAGE = b"""<!doctype html><html><head><title>PortQuarry Safari test</title>
@@ -34,6 +34,8 @@ def paints_fixture(frame):
     if not frame.is_file():
         return False
     pixels = read_retina_frame(frame)
+    if not status_bar_visible(pixels):
+        return False
     expected = (0xe7, 0xa7, 0x5c)
     matching = 0
     for x in (80, 320, 560):
@@ -110,7 +112,7 @@ def check(root, executable, *, environment=None, capture=None, diagnostics=None)
         finally:
             fixture.shutdown()
             server.join()
-    print('PASS: original iOS 6 MobileSafari fetched HTTP, ran the WebKit script and rendered the page', flush=True)
+    print('PASS: original iOS 6 Safari fetched HTTP, ran the WebKit script and drew the page and status bar', flush=True)
 
 
 if __name__ == '__main__':

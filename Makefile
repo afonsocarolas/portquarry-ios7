@@ -20,7 +20,7 @@ macos-package:
 	uv run --managed-python --python 3.12.14 --script tools/package-macos.py --version "$(PACKAGE_VERSION)"
 
 macos-package-smoke:
-	uv run --python 3.12.14 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
+	uv run --python 3.12.14 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(IOS5_ROOT),--ios5-root "$(IOS5_ROOT)") $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
 
 .PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen simulator
 demo: $(GUEST)
@@ -172,6 +172,7 @@ test: demo build/workqueue-probe build/runtime-probe network-test
 	uv run --with unicorn==2.1.4 python tests/check_guest_photo_privacy.py
 	uv run python tests/check_mobile_display.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_battery.py
+	uv run --with unicorn==2.1.4 python tests/check_guest_status_bar.py
 	uv run python tests/check_guest_notify.py
 
 build/workqueue-probe: build/workqueue-probe.o

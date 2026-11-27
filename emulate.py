@@ -67,6 +67,7 @@ from guest_openal import GuestOpenAL
 from guest_photo_privacy import (ASSETSD_PATH, ASSETSD_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
                                  GuestPhotoPrivacy, assetsd_write_result, entitled_to_guest_photos)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
+from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
 from guest_uikit_window import install_uikit_window_capture
 from guest_dns import DNS_PATH, open_resolver
 from guest_trust import (ERR_SEC_NOT_AVAILABLE, ERR_SEC_UNIMPLEMENTED, MAX_TRUST_BYTES, SECURITY_SERVICE,
@@ -378,6 +379,7 @@ class Emulator:
         self.install_port = None
         self.web_bookmarks = None
         self.photo_privacy = None
+        self.status_bar = None
         self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None, initial_event=initial_event)
                            if input_fd is not None or initial_event is not None else None)
         self.display = None
@@ -705,6 +707,8 @@ class Emulator:
         self.ready.append(self.thread)
         while True:
             self.deliver_host_events()
+            if self.status_bar is not None:
+                self.refresh_status_bar()
             if self.display is not None and self.display.vsync:
                 self.display.refresh(time.monotonic_ns(), self.post_display_tick)
             self.deliver_trust_replies()
@@ -864,6 +868,8 @@ class Emulator:
         deadlines.extend(thread.semaphore_deadline for thread in self.timed_semaphores)
         if self.display is not None:
             deadlines.extend(self.display.refresh_deadlines())
+        if self.status_bar is not None and self.status_bar.deadline is not None:
+            deadlines.append(self.status_bar.deadline)
         return deadlines
 
     def wake_sleeping_threads(self):
@@ -3883,8 +3889,40 @@ class Emulator:
             self.notify_no_senders(remote)
         received_bits = complex_body | (received_type << 8) | reply_type
         header = MSG_HEADER.pack(received_bits, len(data), reply_name, destination, 0, message_id)
+        if (message_id == STATUS_BAR_GET_DATA and bits == 0x1513 and not body and self.status_bar is not None
+                and destination == self.bootstrap_services.get(STATUS_BAR_SERVICE)
+                and self.status_bar.port != destination and len(port.messages) + 1 < port.queue_limit):
+            # Seed the native server before its first client reads the initially empty record.
+            self.publish_status_bar(destination, port)
         self.enqueue_mach_message(port, header + body)
         return 0
+
+    def refresh_status_bar(self):
+        status = self.status_bar
+        now = time.monotonic()
+        if status.deadline is None or now < status.deadline:
+            return
+        name = self.bootstrap_services.get(STATUS_BAR_SERVICE)
+        port = self.receive_rights.get(name)
+        if name != status.port or port is None:
+            status.port = status.deadline = None
+        elif len(port.messages) < port.queue_limit:
+            self.publish_status_bar(name, port)
+        else:
+            status.deadline = now + 0.25
+
+    def publish_status_bar(self, name, port):
+        now = time.time()
+        record = self.status_bar.record(now)
+        address = self.map_anonymous(len(record), UC_PROT_READ | UC_PROT_WRITE)
+        self.cpu.mem_write(address, record)
+        # UIStatusBarServer owns and releases the out-of-line record after receiving it.
+        body = struct.pack('<III4B', 1, address, len(record), 1, 1, 0, 1) + NDR + struct.pack('<Ii', len(record), 0)
+        header = MSG_HEADER.pack(0x80001100, MSG_HEADER.size + len(body), 0, name, 0, STATUS_BAR_POST_DATA)
+        self.enqueue_mach_message(port, header + body)
+        self.status_bar.port = name
+        self.status_bar.deadline = time.monotonic() + 60 - now % 60
+        self.log('published standalone UIKit status bar data')
 
     def copy_mach_descriptors(self, body, destination):
         if len(body) < 4:

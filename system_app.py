@@ -16,6 +16,7 @@ from guest_files import GuestFiles, app_paths
 from guest_input import SYSTEM_EVENT_SERVICE, open_url_event
 from guest_installation import GuestInstallation
 from guest_power import Battery, add_battery_arguments
+from guest_status_bar import STATUS_BAR_SERVICE, GuestStatusBar
 from guest_trust import read_trust_anchor
 from macho import read_image
 
@@ -76,7 +77,8 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
                    host_audioqueue=host_audioqueue, battery=battery)
     if capabilities is not None:
         app.shared_memory.seed(CAPABILITIES, capabilities)
-    for service in (b'com.apple.CARenderServer', b'com.apple.UIKit.statusbarserver', SYSTEM_EVENT_SERVICE):
+    app.status_bar = GuestStatusBar(profile, battery)
+    for service in (b'com.apple.CARenderServer', STATUS_BAR_SERVICE, SYSTEM_EVENT_SERVICE):
         app.bootstrap_services[service] = 0
     # UIKit provides this mode for running without a SpringBoard event server.
     argv = [program, '-RegisterForSystemEvents', 'YES', *guest_args]

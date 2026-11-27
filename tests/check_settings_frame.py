@@ -44,6 +44,22 @@ def check(path):
             raise ValueError(f'Settings did not paint the screen at ({x}, {y})')
 
 
+def status_bar_visible(pixels):
+    # The stock 320-point status bar has a centered clock and a battery at its right edge.
+    # Compare against the background on each scanline so both the light and dark styles pass.
+    for x_start, x_end in ((275, 365), (590, 638)):
+        contrast = 0
+        for y in range(6, 32):
+            row = y * ROW_SIZE + 1
+            background = pixels[row + 225 * 3:row + 226 * 3]
+            for x in range(x_start, x_end):
+                rgb = pixels[row + x * 3:row + (x + 1) * 3]
+                contrast += any(abs(value - reference) >= 45 for value, reference in zip(rgb, background))
+        if contrast < 60:
+            return False
+    return True
+
+
 if __name__ == '__main__':
     try:
         check(Path(sys.argv[1]))

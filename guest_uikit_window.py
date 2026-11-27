@@ -11,6 +11,8 @@ from macho import PAGE
 
 
 WINDOW_EXECUTABLES = {
+    b'/Applications/Preferences.app/Preferences\0': (
+        'Settings', '099154cdbc65d7b7f590400fe451ae5652bb5fd036329351e87d9d0370156e06'),
     b'/Applications/MobileSafari.app/MobileSafari\0': (
         'Safari', 'a9ed8a460a8c388c1a1dbb6cc14b7fe985b25adb3d633a18ad552feca162af16'),
     b'/System/Library/CoreServices/SpringBoard.app/SpringBoard\0': (
@@ -70,7 +72,8 @@ def install_uikit_window_capture(runtime, executable):
         return
     label, digest = profile
     springboard = label == 'SpringBoard'
-    frame_interval = 0.8 if springboard else 1.8
+    # Settings must show completed control transitions even when both taps arrive in one second.
+    frame_interval = {'SpringBoard': 0.8, 'Safari': 1.8, 'Settings': 0.0}[label]
     if springboard and (not runtime.configured or runtime.stop_on_frame):
         return
     if hashlib.sha256(executable.read_bytes()).hexdigest() != digest:
