@@ -37,7 +37,6 @@ class GuestSurfaces:
     def __init__(self, allocate, write):
         self.allocate = allocate
         self.write = write
-        self.connections = set()
         self.surfaces = {}
         self.next_id = 1
 

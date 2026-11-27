@@ -4,7 +4,35 @@ import errno
 import io
 import mmap
 import os
+import stat
 from tempfile import TemporaryFile
+
+
+class FileView:
+    def __init__(self, file, offset, size):
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.ENODEV, 'shared mapping requires a regular file')
+        self.identity = info.st_dev, info.st_ino
+        self.end = offset + size
+        if self.end > info.st_size:
+            raise OSError(errno.EINVAL, 'shared mapping extends past the guest file')
+        host_offset = offset // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
+        self.buffer = mmap.mmap(file.fileno(), self.end - host_offset, access=mmap.ACCESS_WRITE, offset=host_offset)
+        self.pointer = ctypes.addressof(ctypes.c_char.from_buffer(self.buffer, offset - host_offset))
+        self.ranges = []
+
+    def remove(self, first, end):
+        remaining = []
+        for low, high in self.ranges:
+            if low < end and first < high:
+                if low < first:
+                    remaining.append((low, first))
+                if end < high:
+                    remaining.append((end, high))
+            else:
+                remaining.append((low, high))
+        self.ranges = remaining
 
 
 class SharedObject:

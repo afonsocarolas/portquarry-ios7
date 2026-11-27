@@ -1,0 +1,70 @@
+"""Translate host pointer and button input into iOS 5 GraphicsServices records."""
+import math
+import os
+import select
+import struct
+import time
+from collections import deque
+
+
+SYSTEM_EVENT_SERVICE = b'PurpleSystemEventPort'
+GRAPHICS_EVENT_MESSAGE = 123
+EVENT_RECORD = struct.Struct('<2I4fIQ4I')
+BUTTON_EVENTS = {b'home': 1000, b'power': 1010}
+TOUCH_PHASES = {b'down': 0, b'move': 1, b'up': 5, b'cancel': 8}
+
+
+class GuestInput:
+    def __init__(self, descriptor):
+        self.descriptor = descriptor
+        self.buffer = b''
+        self.pending = deque()
+        self.touch_active = False
+        self.touch_identity = 0
+
+    def poll(self):
+        if self.pending or self.descriptor is None or not select.select([self.descriptor], [], [], 0)[0]:
+            return
+        data = os.read(self.descriptor, 4096)
+        if not data:
+            self.descriptor = None
+            return
+        lines = (self.buffer + data).split(b'\n')
+        self.buffer = lines.pop()
+        if len(self.buffer) > 128:
+            self.buffer = b''
+        for line in lines:
+            if len(line) <= 128 and (event := self.encode(line.split())) is not None:
+                self.pending.append(event)
+
+    def encode(self, fields):
+        if len(fields) == 2 and fields[0] in BUTTON_EVENTS and fields[1] in (b'down', b'up'):
+            return self.record(BUTTON_EVENTS[fields[0]] + (fields[1] == b'up'))
+        if len(fields) != 4 or fields[0] != b'touch' or fields[1] not in TOUCH_PHASES:
+            return None
+        try:
+            x, y = map(float, fields[2:])
+        except ValueError:
+            return None
+        if not math.isfinite(x) or not math.isfinite(y) or not (0 <= x < 320 and 0 <= y < 480):
+            return None
+        phase = fields[1]
+        if phase == b'down':
+            if self.touch_active:
+                return None
+            self.touch_active = True
+            self.touch_identity = self.touch_identity % 255 + 1
+        elif not self.touch_active:
+            return None
+        if phase in (b'up', b'cancel'):
+            self.touch_active = False
+        hand = bytearray(36)
+        struct.pack_into('<I', hand, 0, TOUCH_PHASES[phase])
+        hand[33] = 1  # one path in the GSHandInfo structure
+        pressure = 1.0 if self.touch_active else 0.0
+        path = struct.pack('<4B4fI', 1, self.touch_identity, 0, 0, pressure, 4.0, x, y, 0)
+        return self.record(3001, x, y, bytes(hand) + path)
+
+    @staticmethod
+    def record(kind, x=0.0, y=0.0, payload=b''):
+        return EVENT_RECORD.pack(kind, 0, x, y, x, y, 0, time.monotonic_ns(), 0, 0, 42, len(payload)) + payload

@@ -8,29 +8,33 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | --- | --- |
 | 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、事件队列、pthread 同步、Mach 消息和端口集合，以及 ARM 工作线程复用 |
 | 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c` |
-| 原版 SpringBoard | CoreAnimation 提交 640 × 960 的苹果开机画面。SpringBoard 从固件识别 34 个系统应用，随后发出 `com.apple.springboard.bootedcleanly` 通知 |
+| 原版 SpringBoard | CoreAnimation 提交 640 × 960 的苹果开机画面。SpringBoard 从固件识别 34 个系统应用，随后发出 `com.apple.springboard.bootedcleanly` 通知。已配置的虚拟设备渲染出带时间、日期和「slide to unlock」的原版锁屏 |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
 
-SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。完整的主屏、应用启动和输入尚待验证。上图是离屏绘图探针的实际输出，开机截图存放在本地的 `build/springboard.png`。
+SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。原版 SpringBoard 的主线程已成功接收宿主发送的 Home 按键消息。滑动解锁、主屏和系统应用启动尚待验证。上图是离屏绘图探针的实际输出。本地 `build/springboard.png` 是开机截图，`build/ios5-lock-screen.png` 是锁屏截图。
 
 来宾通过进程内 Unix 域套接字查询固件标识。对 iOS 数据卷的写入保存在临时目录中，进程退出后清理。固件保持只读。
 
 ## 在这台 Mac 上复跑
 
-需要 Xcode 命令行工具和 `uv`。
+需要 Xcode 命令行工具和 `uv`。打开模拟器窗口还需要带 Tk 的 Python。
 
 ```sh
 make test
 make firmware-smoke FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard-first-frame FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard-boot FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
+make springboard-lock-screen FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
+make simulator FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount FRAME=build/simulator.png SIMULATOR_FLAGS=--configured
 make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT=90 \
   ENTRY_FLAG='--frame build/springboard-live.png'
 ```
 
-`firmware-smoke` 验证两个原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面和 SpringBoard 的开机通知。`springboard-first-frame` 等到原版渲染线程提交第一帧非黑画面，再保存截图并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
+`firmware-smoke` 验证两个原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面、SpringBoard 的开机通知和已配置设备的锁屏帧。`springboard-first-frame` 和 `springboard-lock-screen` 保存对应启动流程的第一帧非黑画面并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
+
+`make simulator` 在 Mac 窗口显示来宾画面。加上 `SIMULATOR_FLAGS=--configured` 可使用已完成首次设置的虚拟设备配置。这个配置只写入临时来宾数据卷，设备状态由本地服务提供。
 
 Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
 

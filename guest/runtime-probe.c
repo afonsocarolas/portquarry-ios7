@@ -277,7 +277,7 @@ static void semaphore_roundtrip(void) {
     expect(result32.ident == port_set && result32.filter == -8 && (u32)result32.data == receiver
            && result32.udata == 0x123, 65);
     expect(CALL(363, handshake_queue, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 66);
-    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port_set, 0, 0) == 0
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, receiver, 0, 0) == 0
            && request[0] >> 31 && request[5] == 4243 && !request[6], 67);
     expect(CALL(-17, CALL(-28, 0), port_set) == 0, 68);
     expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port_set, 0, 0) == 0x10004002, 69);
@@ -292,6 +292,8 @@ static void semaphore_roundtrip(void) {
 }
 
 void start(void) {
+    u32 timeval[2] = {0, 0};
+    expect(CALL(116, ADDR(timeval), 0) > 1000000000 && !timeval[0] && !timeval[1], 96);
     expect(CALL(-61, 0, 1, 1) == 0, 89);
     expect(CALL(-61, 0, 2, 1) == 0, 90);
     event_roundtrip();

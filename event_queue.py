@@ -8,6 +8,7 @@ from dataclasses import dataclass
 KEVENT32 = struct.Struct('<IhHIiI')
 KEVENT64 = struct.Struct('<QhHIqQQQ')
 TIMESPEC32 = struct.Struct('<ii')
+EVFILT_READ = -1
 EVFILT_TIMER = -7
 EVFILT_MACHPORT = -8
 EVFILT_FS = -9
@@ -57,21 +58,64 @@ class MachPortNote:
     delivered: int | None = None
 
 
+@dataclass
+class QueueNote:
+    target: 'EventQueue'
+    flags: int
+    udata: int
+    enabled: bool = True
+    delivered: bool = False
+
+
 class EventQueue:
-    def __init__(self, port_sets, mach_event):
+    def __init__(self, port_sets, mach_event, descriptor):
         self.backend = select.kqueue()
         self.layout = None
         self.vm_notes = {}
         self.mach_notes = {}
         self.fs_notes = set()
+        self.read_notes = {}
         self.port_sets = port_sets
         self.mach_event = mach_event
+        self.descriptor = descriptor
 
     def close(self):
         self.backend.close()
 
     def fileno(self):
         return self.backend.fileno()
+
+    def pending_count(self):
+        if self.backend.closed:
+            return 0
+        vm = sum(bool(note.pending) for note in self.vm_notes.values() if note.enabled)
+        mach = sum(self.mach_event(name) is not None for name, note in self.mach_notes.items() if note.enabled)
+        nested = sum(bool(count) for _, _, count in self.ready_child_queues())
+        return vm + mach + nested + bool(select.select([self.backend], [], [], 0)[0])
+
+    def backend_descriptors(self):
+        return {queue.fileno() for queue in self.nested_queues(enabled_only=True) if not queue.backend.closed}
+
+    def nested_queues(self, *, enabled_only=False):
+        queue_set = set()
+        remaining = [self]
+        while remaining:
+            queue = remaining.pop()
+            if queue not in queue_set:
+                queue_set.add(queue)
+                remaining.extend(note.target for note in queue.read_notes.values()
+                                 if not enabled_only or note.enabled)
+        return queue_set
+
+    def ready_child_queues(self):
+        for fd, note in self.read_notes.items():
+            if not note.enabled:
+                continue
+            count = note.target.pending_count()
+            if not count:
+                note.delivered = False
+            elif not note.flags & EV_CLEAR or not note.delivered:
+                yield fd, note, count
 
     def vm_pressure(self):
         for note in self.vm_notes.values():
@@ -105,6 +149,8 @@ class EventQueue:
             return self.change_vm(ident, flags, fflags, udata)
         if filt == EVFILT_MACHPORT:
             return self.change_mach_port(ident, flags, fflags, udata)
+        if filt == EVFILT_READ:
+            return self.change_queue_read(ident, flags, fflags, udata)
         if filt == EVFILT_FS:
             # The guest's system and data mounts stay attached for its lifetime.
             if flags & EV_DELETE:
@@ -141,6 +187,31 @@ class EventQueue:
             current.enabled = True
         if flags & EV_DISABLE:
             current.enabled = False
+        return 0
+
+    def change_queue_read(self, fd, flags, fflags, udata):
+        note = self.read_notes.get(fd)
+        if flags & EV_DELETE:
+            if note is None:
+                return errno.ENOENT
+            del self.read_notes[fd]
+            return 0
+        if flags & EV_ADD:
+            target = self.descriptor(fd)
+            if target is None:
+                return errno.EBADF
+            if not isinstance(target, EventQueue):
+                return errno.ENOTSUP
+            if fflags or self in target.nested_queues():
+                return errno.EINVAL
+            note = QueueNote(target, flags & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH), udata)
+            self.read_notes[fd] = note
+        elif note is None:
+            return errno.ENOENT
+        if flags & EV_ENABLE:
+            note.enabled = True
+        if flags & EV_DISABLE:
+            note.enabled = False
         return 0
 
     def submit(self, cpu, layout, changes, change_count, events, event_count, timeout, trace):
@@ -212,6 +283,17 @@ class EventQueue:
                 del self.mach_notes[ident]
             elif note.flags & EV_DISPATCH:
                 note.enabled = False
+        if count < capacity:
+            for fd, note, pending in tuple(self.ready_child_queues()):
+                self.write(cpu, address, count, (fd, EVFILT_READ, note.flags, 0, pending, note.udata))
+                count += 1
+                note.delivered = True
+                if note.flags & EV_ONESHOT:
+                    del self.read_notes[fd]
+                elif note.flags & EV_DISPATCH:
+                    note.enabled = False
+                if count == capacity:
+                    break
         return count
 
     def write(self, cpu, address, index, fields):

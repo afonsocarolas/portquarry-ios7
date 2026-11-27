@@ -36,12 +36,15 @@ from display_frame import DisplayFrame
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
 from guest_files import GuestDirectory, GuestFiles
 from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
-from guest_memory import SharedDescriptor, SharedMemory
+from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_EVENT_SERVICE, GuestInput
+from guest_key_store import KEY_STORE_PATH, GuestKeyStore
+from guest_memory import FileView, SharedDescriptor, SharedMemory
 from guest_notify import GuestNotify, NOTIFY_SERVICE
+from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
 from guest_socket import LocalSocket
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
-from mobile_display import DISPLAY_CLASS, MobileDisplay
+from mobile_display import DISPLAY_CLASS, IO_NOT_SUPPORTED, MobileDisplay
 
 REG_ARGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
             UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6)
@@ -86,6 +89,7 @@ MACH_SEND = 0x01
 MACH_RECEIVE = 0x02
 MACH_RECEIVE_LARGE = 0x04
 MACH_SEND_TIMEOUT = 0x10
+MACH_SEND_NOTIFY = 0x80
 MACH_RECEIVE_TIMEOUT = 0x100
 MACH_SEND_INVALID_DATA = 0x10000002
 MACH_SEND_INVALID_DEST = 0x10000003
@@ -98,7 +102,6 @@ MACH_RCV_TIMED_OUT = 0x10004003
 MACH_RCV_TOO_LARGE = 0x10004004
 MACH_RCV_INVALID_DATA = 0x10004008
 MACH_RCV_PORT_DIED = 0x10004009
-MACH_RCV_IN_SET = 0x1000400A
 MACH_RCV_INVALID_TRAILER = 0x1000400F
 MACH_TRAILER_SIZES = {0: 2, 1: 3, 2: 5, 3: 13, 4: 15, 7: 17, 8: 17}
 CACHE_PATH = 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
@@ -107,11 +110,13 @@ HOST_INFO = 200
 HOST_GET_IO_MASTER = 205
 HOST_GET_CLOCK_SERVICE = 206
 TASK_THREADS = 3402
+MACH_PORTS_LOOKUP = 3404
 TASK_GET_SPECIAL_PORT = 3409
 TASK_GET_EXCEPTION_PORTS = 3414
 MACH_PORT_REQUEST_NOTIFICATION = 3213
 MACH_NOTIFY_PORT_DELETED = 65
 MACH_NOTIFY_SEND_POSSIBLE = 66
+MACH_NOTIFY_PORT_DESTROYED = 69
 MACH_NOTIFY_NO_SENDERS = 70
 MACH_NOTIFY_DEAD_NAME = 72
 SEMAPHORE_CREATE = 3418
@@ -174,6 +179,7 @@ class GuestThread:
     startup: tuple | None = None
     terminated: bool = False
     event_wait: EventWait | None = None
+    selection: 'DescriptorWait | None' = None
     flock: int = 0
     condition: int = 0
     condition_deadline: float | None = None
@@ -235,9 +241,17 @@ class MachReceive:
     deadline: float | None
 
 
+@dataclass
+class DescriptorWait:
+    sets: tuple
+    length: int
+    deadline: float | None
+
+
 class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
-                 frame_path=None, stop_on_frame=False, stop_on_notify=None, timeout=5):
+                 frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
+                 configured=False, timeout=5):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -245,6 +259,7 @@ class Emulator:
         self.cpu.reg_write(UC_ARM_REG_CPSR, 0x10)  # user mode, ARM state
         self.filesystem = GuestFiles(root)
         self.shared_memory = SharedMemory()
+        self.file_views = []
         self.root = self.filesystem.root
         self.files = {0: ConsoleDevice(), 1: ConsoleDevice(sys.stdout.buffer), 2: ConsoleDevice(sys.stderr.buffer)}
         self.file_status = {0: 0, 1: 1, 2: 1}
@@ -261,10 +276,16 @@ class Emulator:
         self.purgeable_memory = {}
         self.bootstrap_services = {}
         self.io_registry = {}
+        self.io_devices = {}
+        self.io_services = {}
+        self.io_connections = {}
+        self.power = GuestPower()
         self.notifications = GuestNotify(self.handle_notification if stop_on_notify else None)
         self.device_info = None
+        self.configured = configured
         self.installation = None
         self.install_port = None
+        self.host_input = GuestInput(input_fd) if input_fd is not None else None
         self.display = None
         self.surfaces = None
         self.default_surface = None
@@ -273,6 +294,7 @@ class Emulator:
         self.dead_names = Counter()
         self.send_once = {}
         self.port_notifications = {}
+        self.transferred_receivers = {}
         self.semaphores = {}
         self.signal_actions = {}
         self.mutexes = {}
@@ -286,6 +308,7 @@ class Emulator:
         self.next_tid = 2
         self.ready = deque()
         self.event_waiters = []
+        self.selection_waiters = []
         self.mach_waiters = []
         self.sleeping = []
         self.timed_semaphores = []
@@ -422,6 +445,8 @@ class Emulator:
         self.process_path = os.fsencode(argv[0]) + b'\0'
         self.load_bootstrap_services(argv[0])
         self.load_device_info()
+        if self.configured:
+            self.configure_guest()
         self.map_image(main)
         start_image = main
         stack_prefix = []
@@ -449,6 +474,10 @@ class Emulator:
         finally:
             for file in set(self.files.values()):
                 file.close()
+            for view in self.file_views:
+                for start, end in view.ranges:
+                    self.cpu.mem_unmap(start, end - start)
+                view.buffer.close()
             self.shared_memory.close()
             self.filesystem.close()
         if self.reached_checkpoint():
@@ -477,8 +506,10 @@ class Emulator:
         self.thread.entry = entry
         self.ready.append(self.thread)
         while True:
+            self.deliver_host_events()
             self.expire_mach_timers()
             self.wake_event_waiters()
+            self.wake_descriptor_waiters()
             self.expire_conditions()
             self.wake_mach_waiters()
             self.wake_sleeping_threads()
@@ -513,7 +544,7 @@ class Emulator:
 
             self.thread = thread
             thread.yielded = False
-            pending_wake = self.event_waiters or self.thread_deadlines()
+            pending_wake = self.event_waiters or self.selection_waiters or self.host_input or self.thread_deadlines()
             quantum = min(limit, THREAD_QUANTUM) if self.ready or pending_wake else limit
             self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
             if self.exit_status is not None or self.reached_checkpoint():
@@ -524,7 +555,7 @@ class Emulator:
                 continue
             if thread.returned:
                 queue.idle.append(thread)
-            elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.flock or thread.condition
+            elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.selection or thread.flock or thread.condition
                       or thread.mach_receive or thread.switch_deadline):
                 self.ready.append(thread)
 
@@ -554,11 +585,21 @@ class Emulator:
     def wait_for_guest_wake(self):
         deadlines = [self.deadline]
         backends = set()
+        if self.host_input is not None and not self.host_input.pending and self.host_input.descriptor is not None:
+            backends.add(self.host_input.descriptor)
         for thread in self.event_waiters:
             wait = thread.event_wait
             if wait.deadline is not None:
                 deadlines.append(wait.deadline)
-            backends.add(wait.queue.fileno())
+            backends.update(wait.queue.backend_descriptors())
+        for thread in self.selection_waiters:
+            wait = thread.selection
+            if wait.deadline is not None:
+                deadlines.append(wait.deadline)
+            for fd in wait.sets[0][1]:
+                file = self.files.get(fd)
+                if isinstance(file, EventQueue):
+                    backends.update(file.backend_descriptors())
         deadlines.extend(self.thread_deadlines())
         if not backends and len(deadlines) == 1:
             return False
@@ -570,6 +611,22 @@ class Emulator:
         else:
             time.sleep(timeout)
         return True
+
+    def deliver_host_events(self):
+        if self.host_input is None:
+            return
+        self.host_input.poll()
+        name = self.bootstrap_services.get(SYSTEM_EVENT_SERVICE)
+        port = self.receive_rights.get(name)
+        if port is None:
+            return
+        pending = self.host_input.pending
+        while pending and len(port.messages) < port.queue_limit:
+            body = pending.popleft()
+            header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(body), 0, name, 0, GRAPHICS_EVENT_MESSAGE)
+            self.enqueue_mach_message(port, header + body)
+            kind, = struct.unpack_from('<I', body)
+            self.log(f'input GraphicsServices event {kind} -> 0x{name:x}')
 
     def thread_deadlines(self):
         deadlines = [thread.condition_deadline for condition in self.conditions.values()
@@ -794,6 +851,12 @@ class Emulator:
                 elif flags & 0xe0b:
                     if directory:
                         return errno.EINVAL, True
+                    if flags & 0x400:
+                        path = self.guest_path(name)
+                        try:
+                            self.check_file_resize(path.stat(), 0)
+                        except FileNotFoundError:
+                            pass
                     self.files[fd] = self.filesystem.open_writable(name, flags, args[2])
                 elif not directory and name in ('/dev/random', '/dev/urandom'):
                     self.files[fd] = RandomDevice()
@@ -922,12 +985,20 @@ class Emulator:
                 return target, False
             case 92 | 406:
                 return self.fcntl(*args[:3])
+            case 93 | 407:  # select / select_nocancel
+                return self.select_descriptors(*args[:5])
             case 95 | 408:  # fsync
                 fd = args[0]
                 file = self.files.get(fd)
-                if file is None or isinstance(file, (EventQueue, GuestDirectory, LocalSocket, RandomDevice, SharedDescriptor)):
+                if file is None or isinstance(file, (EventQueue, LocalSocket, RandomDevice, SharedDescriptor)):
                     return errno.EBADF, True
-                if self.file_status[fd] & 3:
+                if isinstance(file, GuestDirectory):
+                    directory = os.open(file.path, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
+                elif self.file_status[fd] & 3:
                     os.fsync(file.fileno())
                 return 0, False
             case 97:  # socket
@@ -964,11 +1035,12 @@ class Emulator:
                 seconds, nanoseconds = divmod(time.time_ns(), 1_000_000_000)
                 timeval, timezone = args[:2]
                 if timeval:
-                    self.cpu.mem_write(timeval, struct.pack('<2I', seconds, nanoseconds // 1000))
+                    # The 9A334 ARM wrapper stores the two return registers into timeval.
+                    self.cpu.reg_write(UC_ARM_REG_R1, nanoseconds // 1000)
                 if timezone:
                     self.cpu.mem_write(timezone, bytes(8))
                 self.log('BSD gettimeofday()')
-                return 0, False
+                return (seconds if timeval else 0), False
             case 128:  # rename
                 source, target = (self.cstring(arg) for arg in args[:2])
                 self.log(f'BSD rename({source!r}, {target!r})')
@@ -1048,11 +1120,14 @@ class Emulator:
                         return errno.EBADF, True
                     if isinstance(file, SharedDescriptor):
                         return self.map_shared_memory(file, flags, offset, size, protection)
-                    if flags == 1 and protection & UC_PROT_WRITE:
-                        return errno.EACCES, True
                     if isinstance(file, (ConsoleDevice, EventQueue, GuestDirectory, LocalSocket, RandomDevice)):
                         return errno.ENODEV, True
-                    address = self.map_file(file, offset, size, protection, fixed=start if fixed else None)
+                    if flags == 1 and protection & UC_PROT_WRITE:
+                        if self.file_status[handle] & 3 != 2:
+                            return errno.EACCES, True
+                        address = self.map_file_view(file, offset, size, protection)
+                    else:
+                        address = self.map_file(file, offset, size, protection, fixed=start if fixed else None)
                     self.log(f'BSD mmap(fd={handle}, offset=0x{offset:x}, size=0x{size:x}) -> 0x{address:x}')
                     return address, False
                 address = self.map_anonymous(size, protection)
@@ -1084,6 +1159,7 @@ class Emulator:
                 if isinstance(file, SharedDescriptor):
                     file.backing.truncate(length, (length + PAGE - 1) & -PAGE)
                 elif not isinstance(file, (EventQueue, GuestDirectory, RandomDevice, LocalSocket)):
+                    self.check_file_resize(os.fstat(file.fileno()), length)
                     os.ftruncate(file.fileno(), length)
                 else:
                     return errno.ENOTSUP, True
@@ -1174,9 +1250,15 @@ class Emulator:
                 return 0, False
             case 339:
                 file = self.files.get(args[0])
-                if not file or isinstance(file, (EventQueue, LocalSocket, RandomDevice)):
+                if not file or isinstance(file, (LocalSocket, RandomDevice)):
                     return errno.EBADF, True
-                if isinstance(file, ConsoleDevice):
+                if isinstance(file, EventQueue):
+                    data = bytearray(108)
+                    struct.pack_into('<H', data, 4, stat.S_IFIFO)
+                    struct.pack_into('<q', data, 60, file.pending_count())
+                    struct.pack_into('<I', data, 76, (file.layout or KEVENT32).size)
+                    self.cpu.mem_write(args[1], bytes(data))
+                elif isinstance(file, ConsoleDevice):
                     self.write_stat64(args[1], os.stat(os.devnull))
                 elif isinstance(file, SharedDescriptor):
                     info = os.fstat(file.backing.file.fileno())
@@ -1224,7 +1306,7 @@ class Emulator:
                 fd = self.free_fd()
                 if fd is None:
                     return errno.EMFILE, True
-                self.files[fd] = EventQueue(self.port_sets, self.mach_port_event)
+                self.files[fd] = EventQueue(self.port_sets, self.mach_port_event, self.files.get)
                 self.file_status[fd] = 2
                 self.log(f'BSD kqueue() -> {fd}')
                 return fd, False
@@ -1298,6 +1380,77 @@ class Emulator:
         self.file_status[fd] = self.file_status[original]
         self.log(f'BSD dup(fd={original}) -> {fd}')
         return fd, False
+
+    def select_descriptors(self, width, readers, writers, exceptional, timeout):
+        if width > FD_LIMIT:
+            return errno.EINVAL, True
+        deadline = None
+        if timeout:
+            seconds, microseconds = struct.unpack('<2i', self.cpu.mem_read(timeout, 8))
+            if seconds < 0 or not 0 <= microseconds < 1_000_000:
+                return errno.EINVAL, True
+            deadline = time.monotonic() + seconds + microseconds / 1_000_000
+        length = ((width + 31) // 32) * 4
+        sets = []
+        for pointer in (readers, writers, exceptional):
+            mask = int.from_bytes(self.cpu.mem_read(pointer, length), 'little') if pointer and length else 0
+            descriptors = tuple(fd for fd in range(width) if mask & (1 << fd))
+            sets.append((pointer, descriptors))
+        wait = DescriptorWait(tuple(sets), length, deadline)
+        value = self.poll_descriptors(wait, time.monotonic())
+        if value is not None:
+            return value, False
+        self.thread.selection = wait
+        self.selection_waiters.append(self.thread)
+        self.log(f'BSD select(width={width}) blocked thread {self.thread.tid}')
+        self.cpu.emu_stop()
+        return 0, False
+
+    def poll_descriptors(self, wait, now):
+        masks = []
+        for direction, (_, descriptors) in enumerate(wait.sets):
+            mask = 0
+            for fd in descriptors:
+                file = self.files.get(fd)
+                if file is None:
+                    raise OSError(errno.EBADF, 'invalid descriptor in guest select')
+                if direction == 2:
+                    continue
+                if isinstance(file, EventQueue):
+                    ready = direction == 0 and file.pending_count()
+                elif isinstance(file, LocalSocket):
+                    ready = file.service is not None and (
+                        direction == 1 or file.read_shutdown or bool(file.service.responses)
+                    )
+                else:
+                    ready = True
+                if ready:
+                    mask |= 1 << fd
+            masks.append(mask)
+        count = sum(mask.bit_count() for mask in masks)
+        if count or (wait.deadline is not None and now >= wait.deadline):
+            for (pointer, _), mask in zip(wait.sets, masks):
+                if pointer and wait.length:
+                    self.cpu.mem_write(pointer, mask.to_bytes(wait.length, 'little'))
+            return count
+        return None
+
+    def wake_descriptor_waiters(self):
+        now = time.monotonic()
+        for thread in tuple(self.selection_waiters):
+            try:
+                value = self.poll_descriptors(thread.selection, now)
+                if value is None:
+                    continue
+                error = False
+            except OSError as exc:
+                value, error = exc.errno, True
+            except UcError:
+                value, error = errno.EFAULT, True
+            self.write_bsd_result(thread.context, value, error)
+            thread.selection = None
+            self.selection_waiters.remove(thread)
+            self.ready.append(thread)
 
     def write_statfs64(self, address, path, is_data):
         info = os.statvfs(path)
@@ -1781,6 +1934,23 @@ class Emulator:
             raise
         return address
 
+    def map_file_view(self, file, offset, length, protection):
+        size = (length + PAGE - 1) & -PAGE
+        view = FileView(file, offset, size)
+        try:
+            address = self.map_anonymous(size, protection, shared_pointer=view.pointer)
+        except (OSError, UcError):
+            view.buffer.close()
+            raise
+        view.ranges.append((address, address + size))
+        self.file_views.append(view)
+        return address
+
+    def check_file_resize(self, info, length):
+        identity = info.st_dev, info.st_ino
+        if any(view.identity == identity and length < view.end for view in self.file_views):
+            raise OSError(errno.EBUSY, 'cannot truncate a file across an active shared mapping')
+
     def sysctl(self, name, count, output, size_pointer, new, new_size):
         if not 1 <= count <= 16 or not size_pointer:
             return errno.EINVAL, True
@@ -1854,6 +2024,7 @@ class Emulator:
                     'ProductType': 'iPhone3,1', 'HardwareModel': 'N90AP', 'DeviceClass': 'iPhone',
                     'ProductVersion': version['ProductVersion'], 'BuildVersion': version['ProductBuildVersion'],
                 }
+                self.notifications.states.update(self.power.thermal_states(self.guest_path(THERMAL_PROFILE)))
                 self.installation = GuestInstallation(self.filesystem)
                 self.install_port = self.allocate_port()
                 self.bootstrap_services[INSTALL_SERVICE] = self.install_port
@@ -1862,8 +2033,18 @@ class Emulator:
                     self.cpu.mem_write,
                 )
                 self.display = MobileDisplay(self.default_layer_id, self.present_display)
+                self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
         except (OSError, plistlib.InvalidFileException):
             pass
+
+    def configure_guest(self):
+        if self.device_info is None:
+            raise ValueError('--configured requires mounted iPhone3,1 firmware 5.0 (9A334)')
+        self.device_info.update(ActivationState='Activated', BrickState=False)
+        self.io_devices[KEY_STORE_PATH] = GuestKeyStore()
+        path = '/var/mobile/Library/Preferences/com.apple.purplebuddy.plist'
+        with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
+            plistlib.dump({'SetupDone': True}, preference)
 
     def default_layer_id(self):
         if self.default_surface is None:
@@ -1921,19 +2102,35 @@ class Emulator:
         return 0
 
     def destroy_port(self, name, *, keep_send_refs=False):
+        if name in self.transferred_receivers:
+            return 17
         if name in self.port_sets:
             for member in tuple(self.port_sets[name]):
                 self.change_port_membership(member, name, insert=False)
             del self.port_sets[name]
         elif name in self.receive_rights:
             self.move_port_member(name, 0)
+            backup = self.port_notifications.pop((name, MACH_NOTIFY_PORT_DESTROYED), None)
+            if backup is not None and backup[0] not in self.transferred_receivers:
+                recipient = backup[0]
+                self.transferred_receivers[name] = recipient
+                body = struct.pack('<IIIHBB', 1, name, 0, 0, 16, 0)
+                header = MSG_HEADER.pack(0x80001200, MSG_HEADER.size + len(body), 0, recipient, 0,
+                                         MACH_NOTIFY_PORT_DESTROYED)
+                self.enqueue_mach_message(self.receive_rights[recipient], header + body, kernel=True)
+                return 0
             del self.receive_rights[name]
             self.mach_timers.pop(name, None)
             self.send_once = {alias: port for alias, port in self.send_once.items() if port != name}
             self.notifications.remove_port(name)
+            self.power.remove_port(name)
             for service, port in self.bootstrap_services.items():
                 if port == name:
                     self.bootstrap_services[service] = 0
+            for child, recipient in tuple(self.transferred_receivers.items()):
+                if recipient == name:
+                    del self.transferred_receivers[child]
+                    self.destroy_port(child, keep_send_refs=True)
         elif self.dead_names.pop(name, 0):
             return 0
         elif name not in self.send_rights:
@@ -2108,6 +2305,11 @@ class Emulator:
                 self.cpu.mem_unmap(first, last - first)
                 for page in range(first, last, PAGE):
                     self.vm_max_protection.pop(page, None)
+        for view in tuple(self.file_views):
+            view.remove(low, high)
+            if not view.ranges:
+                self.file_views.remove(view)
+                view.buffer.close()
 
     def vm_regions(self, address, length):
         end = address + length
@@ -2304,7 +2506,7 @@ class Emulator:
             self.log(f'Mach mk_timer(0x{name:x}) fired')
 
     def mach_msg(self, address, options, send_size, receive_size, receive_name, timeout):
-        supported = (MACH_SEND | MACH_SEND_TIMEOUT | MACH_RECEIVE | MACH_RECEIVE_LARGE
+        supported = (MACH_SEND | MACH_SEND_TIMEOUT | MACH_SEND_NOTIFY | MACH_RECEIVE | MACH_RECEIVE_LARGE
                      | MACH_RECEIVE_TIMEOUT | 0x0F000000)
         if options & ~supported or not options & (MACH_SEND | MACH_RECEIVE):
             self.log(f'Mach mach_msg unsupported options=0x{options:x}')
@@ -2316,7 +2518,7 @@ class Emulator:
                 data = bytes(self.cpu.mem_read(address, send_size))
             except UcError:
                 return MACH_SEND_INVALID_DATA
-            error = self.send_mach_message(data)
+            error = self.send_mach_message(data, options)
             if error:
                 return error
         if not options & MACH_RECEIVE:
@@ -2338,7 +2540,7 @@ class Emulator:
         self.cpu.emu_stop()
         return 0
 
-    def send_mach_message(self, data):
+    def send_mach_message(self, data, options):
         bits, _, remote, local, _, message_id = MSG_HEADER.unpack_from(data)
         self.log(f'Mach mach_msg(id={message_id}, remote=0x{remote:x}, local=0x{local:x}, '
                  f'bits=0x{bits:x}, size={len(data)})')
@@ -2347,19 +2549,17 @@ class Emulator:
                 return MACH_SEND_INVALID_DATA
             return self.installation_request(data[MSG_HEADER.size:])
         if remote in self.receive_rights or remote in self.send_once:
-            return self.send_local_mach(data, bits, remote, local, message_id)
+            return self.send_local_mach(data, bits, remote, local, message_id, options)
 
         if remote not in (HOST_PORT, TASK_PORT, TASK_NAME_PORT, BOOTSTRAP_PORT,
                           SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT, IO_MASTER_PORT, NOTIFY_PORT):
-            is_connection = self.display is not None and (
-                remote in self.display.connections or remote in self.surfaces.connections
-            )
-            if remote not in self.threads and remote not in self.io_registry.values() and not is_connection:
+            if (remote not in self.threads and remote not in self.io_registry.values()
+                    and remote not in self.io_connections):
                 return MACH_SEND_INVALID_DEST
         complex_request = ((remote, message_id) in ((BOOTSTRAP_PORT, 403), (TASK_PORT, SEMAPHORE_DESTROY),
                                                    (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION))
-                           or (message_id == 2862 and remote in (self.io_registry.get(DISPLAY_CLASS),
-                                                                self.io_registry.get(SURFACE_CLASS)))
+                           or (message_id == 2862 and remote in self.io_services)
+                           or (message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT))
                            or (remote == NOTIFY_PORT and bits & 0x80000000))
         expected_bits = 0x80001513 if complex_request else 0x1513
         if bits != expected_bits or local not in self.receive_rights:
@@ -2404,7 +2604,7 @@ class Emulator:
         self.enqueue_mach_message(port, header + data, kernel=True)
         return 0
 
-    def send_local_mach(self, data, bits, remote, local, message_id):
+    def send_local_mach(self, data, bits, remote, local, message_id, options):
         complex_body = bits & 0x80000000
         if bits & ~0x8000ffff:
             return MACH_SEND_INVALID_DATA
@@ -2423,13 +2623,17 @@ class Emulator:
         if port is None:
             return MACH_SEND_INVALID_DEST
         if destination_type != 18 and len(port.messages) >= port.queue_limit:
+            key = destination, MACH_NOTIFY_SEND_POSSIBLE
+            request = self.port_notifications.get(key)
+            if options & MACH_SEND_NOTIFY and request is not None:
+                self.port_notifications[key] = request[0], 1
             return MACH_SEND_TIMED_OUT
         make_reply = reply_type == 21 and local in self.receive_rights
         if not make_reply and (local or reply_type):
             return MACH_SEND_INVALID_REPLY
         body = data[MSG_HEADER.size:]
         if complex_body:
-            body, error = self.copy_mach_descriptors(body)
+            body, error = self.copy_mach_descriptors(body, destination)
             if error:
                 return error
         if make_reply:  # MACH_MSG_TYPE_MAKE_SEND_ONCE
@@ -2448,7 +2652,7 @@ class Emulator:
         self.enqueue_mach_message(port, header + body)
         return 0
 
-    def copy_mach_descriptors(self, body):
+    def copy_mach_descriptors(self, body, destination):
         if len(body) < 4:
             return None, MACH_SEND_INVALID_DATA
         count, = struct.unpack_from('<I', body)
@@ -2456,9 +2660,35 @@ class Emulator:
         if count > 64 or 4 + count * descriptor.size > len(body):
             return None, MACH_SEND_INVALID_DATA
         sources = []
+        port_rights = []
+        moved_receivers = set()
+        moved_sends = Counter()
+        moved_aliases = set()
         total = 0
         for offset in range(4, 4 + count * descriptor.size, descriptor.size):
             pointer, size, deallocate, copy, _, kind = descriptor.unpack_from(body, offset)
+            if kind == 0:  # mach_msg_port_descriptor_t
+                name, _, _, disposition, _ = struct.unpack_from('<IIHBB', body, offset)
+                if not 16 <= disposition <= 21:
+                    return None, MACH_SEND_INVALID_DATA
+                if name:
+                    if disposition == 16:
+                        if name == destination or name not in self.receive_rights or name in moved_receivers:
+                            return None, MACH_SEND_INVALID_DATA
+                        moved_receivers.add(name)
+                    elif disposition in (17, 19):
+                        if self.send_rights[name] <= moved_sends[name]:
+                            return None, MACH_SEND_INVALID_DATA
+                        if disposition == 17:
+                            moved_sends[name] += 1
+                    elif disposition == 18:
+                        if name not in self.send_once or name in moved_aliases:
+                            return None, MACH_SEND_INVALID_DATA
+                        moved_aliases.add(name)
+                    elif name not in self.receive_rights:
+                        return None, MACH_SEND_INVALID_DATA
+                port_rights.append((offset, name, disposition))
+                continue
             if kind not in (1, 3) or deallocate not in (0, 1) or copy not in (0, 1):
                 return None, MACH_SEND_INVALID_DATA
             total += size
@@ -2488,8 +2718,22 @@ class Emulator:
         for _, pointer, data, deallocate, _, _ in sources:
             if deallocate and data:
                 self.deallocate_memory(pointer, len(data))
-        if count:
-            self.log(f'Mach copied {count} out-of-line regions ({total} bytes)')
+        for offset, name, disposition in port_rights:
+            received_type = 17 if disposition in (19, 20) else 18 if disposition == 21 else disposition
+            if name:
+                if disposition == 16:
+                    self.move_port_member(name, 0)
+                elif disposition in (19, 20):
+                    self.send_rights[name] += 1
+                    if disposition == 20:
+                        self.receive_rights[name].make_send_count += 1
+                elif disposition == 21:
+                    receiver = name
+                    name = self.allocate_port()
+                    self.send_once[name] = receiver
+            struct.pack_into('<IIHBB', received, offset, name, 0, 0, received_type, 0)
+        if sources:
+            self.log(f'Mach copied {len(sources)} out-of-line regions ({total} bytes)')
         return bytes(received), 0
 
     def enqueue_mach_message(self, port, message, *, kernel=False):
@@ -2510,7 +2754,8 @@ class Emulator:
             self.enqueue_mach_message(port, message, kernel=True)
 
     def request_port_notification(self, name, identifier, sync, recipient, disposition):
-        if identifier not in (MACH_NOTIFY_SEND_POSSIBLE, MACH_NOTIFY_NO_SENDERS, MACH_NOTIFY_DEAD_NAME):
+        if identifier not in (MACH_NOTIFY_SEND_POSSIBLE, MACH_NOTIFY_PORT_DESTROYED,
+                              MACH_NOTIFY_NO_SENDERS, MACH_NOTIFY_DEAD_NAME):
             return 4, 0
         if disposition == 18 and recipient:  # MACH_MSG_TYPE_MOVE_SEND_ONCE
             alias = recipient
@@ -2522,8 +2767,12 @@ class Emulator:
         if recipient is None or (recipient and recipient not in self.receive_rights):
             return 17, 0
         port = self.receive_rights.get(name)
-        if identifier == MACH_NOTIFY_NO_SENDERS and port is None:
+        if identifier in (MACH_NOTIFY_PORT_DESTROYED, MACH_NOTIFY_NO_SENDERS) and (
+            port is None or name in self.transferred_receivers
+        ):
             return 17, 0
+        if identifier == MACH_NOTIFY_PORT_DESTROYED and (sync or recipient == name):
+            return 4, 0
         if port is None and not self.send_rights[name] and not self.dead_names[name]:
             return 15, 0
         if alias is not None:
@@ -2549,6 +2798,9 @@ class Emulator:
         return 0, old_right
 
     def notify_no_senders(self, name):
+        if not self.send_rights[name]:
+            self.io_connections.pop(name, None)
+            self.power.registrations.pop(name, None)
         key = name, MACH_NOTIFY_NO_SENDERS
         request = self.port_notifications.get(key)
         if request is not None and not self.send_rights[name]:
@@ -2563,7 +2815,7 @@ class Emulator:
             members = (self.receive_rights[member] for member in self.port_sets[name])
             return min((port for port in members if port.messages),
                        key=lambda port: port.messages[0][0], default=None)
-        return self.receive_rights.get(name)
+        return self.receive_rights.get(name) if name not in self.transferred_receivers else None
 
     def mach_port_event(self, name):
         port = self.mach_mailbox(name)
@@ -2573,9 +2825,8 @@ class Emulator:
         return sequence, struct.unpack_from('<I', message, 12)[0]
 
     def receive_mach_message(self, wait, now, thread):
-        if wait.port in self.port_memberships:
-            return MACH_RCV_IN_SET
-        if wait.port not in self.receive_rights and wait.port not in self.port_sets:
+        if ((wait.port not in self.receive_rights and wait.port not in self.port_sets)
+                or wait.port in self.transferred_receivers):
             return MACH_RCV_INVALID_NAME
         port = self.mach_mailbox(wait.port)
         if port is None or not port.messages:
@@ -2588,22 +2839,40 @@ class Emulator:
         try:
             if wait.capacity < len(message) + len(trailer):
                 if not wait.options & MACH_RECEIVE_LARGE:
-                    port.messages.popleft()
-                    port.sequence += 1
+                    self.dequeue_mach_message(port, message)
+                    self.finish_port_transfer(message, kernel, discard=True)
                 if wait.capacity >= 8:
                     self.cpu.mem_write(wait.address + 4, struct.pack('<I', len(message)))
                 return MACH_RCV_TOO_LARGE
             self.cpu.mem_write(wait.address, message + bytes(-len(message) % 4) + trailer)
         except UcError:
             return MACH_RCV_INVALID_DATA
-        port.messages.popleft()
-        port.sequence += 1
+        self.dequeue_mach_message(port, message)
+        self.finish_port_transfer(message, kernel)
         message_id, = struct.unpack_from('<i', message, 20)
         self.log(f'Mach received id={message_id} on guest thread {thread.tid} ({thread.name!r})')
         if (message_id, thread.name) == self.stop_on_receive:
             self.reached_receive = True
             print(f'reached Mach receive {message_id} on {thread.name.decode(errors="replace")}')
         return 0
+
+    def dequeue_mach_message(self, port, message):
+        port.messages.popleft()
+        port.sequence += 1
+        name, = struct.unpack_from('<I', message, 12)
+        key = name, MACH_NOTIFY_SEND_POSSIBLE
+        request = self.port_notifications.get(key)
+        if request is not None and request[1] and len(port.messages) < port.queue_limit:
+            del self.port_notifications[key]
+            self.post_port_notification(request[0], MACH_NOTIFY_SEND_POSSIBLE, name)
+
+    def finish_port_transfer(self, message, kernel, *, discard=False):
+        if kernel and len(message) == 40 and struct.unpack_from('<i', message, 20)[0] == MACH_NOTIFY_PORT_DESTROYED:
+            name, = struct.unpack_from('<I', message, 28)
+            if name in self.transferred_receivers:
+                del self.transferred_receivers[name]
+                if discard:
+                    self.destroy_port(name, keep_send_refs=True)
 
     def wake_mach_waiters(self):
         now = time.monotonic()
@@ -2671,28 +2940,26 @@ class Emulator:
             matching = self.mig_string(data, 512)
             if matching is None:
                 return None
-            port = 0
+            kind = None
             if message_id == 2809:  # io_registry_entry_from_path
                 self.log(f'IOKit registry path {matching!r}')
-                if matching in DEVICE_TREE:
-                    port = self.io_registry.get(matching)
-                    if port is None:
-                        port = self.allocate_port()
-                        self.io_registry[matching] = port
-                    self.send_rights[port] += 1
+                if matching in DEVICE_TREE or matching in self.io_devices:
+                    kind = matching
             else:  # io_service_get_matching_service
                 self.log(f'IOKit matching service {matching!r}')
-                kind = None
                 if self.display is not None and self.display.matches(matching):
                     kind = DISPLAY_CLASS
                 elif self.surfaces is not None and self.surfaces.matches(matching):
                     kind = SURFACE_CLASS
-                if kind is not None:
-                    port = self.io_registry.get(kind)
-                    if port is None:
-                        port = self.allocate_port()
-                        self.io_registry[kind] = port
-                    self.send_rights[port] += 1
+            port = 0
+            if kind is not None:
+                port = self.io_registry.get(kind)
+                if port is None:
+                    port = self.allocate_port()
+                    self.io_registry[kind] = port
+                    if kind in self.io_devices:
+                        self.io_services[port] = self.io_devices[kind]
+                self.send_rights[port] += 1
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
         elif message_id == 2805 and remote in self.io_registry.values():  # io_registry_entry_get_property
@@ -2714,21 +2981,33 @@ class Emulator:
                 self.cpu.mem_write(address, xml)
                 reply_bits |= 0x80000000
                 payload = struct.pack('<IIIBBBB', 1, address, len(xml), 1, 0, 0, 1) + NDR + struct.pack('<I', len(xml))
-        elif message_id == 2862 and remote in (self.io_registry.get(DISPLAY_CLASS),
-                                              self.io_registry.get(SURFACE_CLASS)):  # io_service_open_extended
+        elif message_id == 2862 and remote in self.io_services:  # io_service_open_extended
             if not MobileDisplay.valid_open(data, TASK_PORT):
                 return None
+            client = self.io_services[remote]
             connection = self.allocate_port()
-            client = self.display if remote == self.io_registry.get(DISPLAY_CLASS) else self.surfaces
-            client.connections.add(connection)
+            self.io_connections[connection] = client
             self.send_rights[connection] += 1
             self.log(f'IOKit {type(client).__name__} opened -> 0x{connection:x}')
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIHBB', 1, connection, 0, 0, 17, 0) + NDR + bytes(4)
-        elif message_id == 2865 and self.display is not None and remote in self.display.connections:
-            payload = self.display.call(data, self.log)
-        elif message_id == 2865 and self.surfaces is not None and remote in self.surfaces.connections:
-            payload = self.surfaces.call(data, self.log)
+        elif message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT):
+            registration = self.power.register(data, self.receive_rights, self.mig_string, self.allocate_port)
+            if registration is None:
+                return None
+            self.send_rights[registration] += 1
+            self.log(f'IOKit registered system power notifications -> 0x{registration:x}')
+            reply_bits |= 0x80000000
+            payload = struct.pack('<IIIHBB', 1, registration, 0, 0, 17, 0)
+        elif message_id == 2865 and remote in self.io_connections:
+            client = self.io_connections[remote]
+            payload = (NDR + struct.pack('<I', IO_NOT_SUPPORTED) if client is self.power
+                       else client.call(data, self.log))
+        elif message_id == 2816 and remote in self.io_connections:  # io_service_close
+            if data:
+                return None
+            del self.io_connections[remote]
+            payload = NDR + bytes(4)
         elif remote == NOTIFY_PORT:
             try:
                 payload = self.notifications.request(message_id, data, self.cpu.mem_read, self.receive_rights,
@@ -2741,7 +3020,8 @@ class Emulator:
             if len(data) != 12:
                 return None
             ndr, name = struct.unpack('<8sI', data)
-            rights = (int(bool(self.send_rights[name])) << 16) | (int(name in self.receive_rights) << 17)
+            receive = name in self.receive_rights and name not in self.transferred_receivers
+            rights = (int(bool(self.send_rights[name])) << 16) | (int(receive) << 17)
             rights |= int(name in self.send_once) << 18
             rights |= int(name in self.port_sets) << 19
             rights |= int(bool(self.dead_names[name])) << 20
@@ -2847,14 +3127,15 @@ class Emulator:
                 payload = struct.pack('<IIIHBB', 1, port, 0, 0, disposition, 0)
                 if message_id == 402:  # iOS bootstrap_check_in3 also returns an instance UUID.
                     payload += NDR + bytes(16)
-        elif route == (TASK_PORT, TASK_THREADS):
+        elif remote == TASK_PORT and message_id in (TASK_THREADS, MACH_PORTS_LOOKUP):
             if data:
                 return None
-            thread_ports = list(self.threads)
-            count = len(thread_ports)
+            # A direct boot has no inherited launchd XPC or legacy registered ports.
+            names = tuple(self.threads) if message_id == TASK_THREADS else (0, 0, 0)
+            count = len(names)
             address = self.map_anonymous(count * 4, UC_PROT_READ | UC_PROT_WRITE)
-            self.cpu.mem_write(address, struct.pack(f'<{count}I', *thread_ports))
-            self.send_rights.update(thread_ports)
+            self.cpu.mem_write(address, struct.pack(f'<{count}I', *names))
+            self.send_rights.update(name for name in names if name)
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIBBBB', 1, address, count, 1, 1, 17, 2) + NDR + struct.pack('<I', count)
         elif route == (TASK_PORT, 3808):  # vm_copy
@@ -2886,15 +3167,19 @@ class Emulator:
             reply_bits |= 0x80000000
             descriptor = struct.pack('<IIHBB', 0, 0, 0, 17, 0)
             payload = struct.pack('<I', 32) + descriptor * 32 + NDR + bytes(4)
-        elif route == (TASK_PORT, 3229):  # mach_port_set_context
-            if len(data) != 16:
+        elif remote == TASK_PORT and message_id in (3228, 3229):  # mach_port_get/set_context
+            setting = message_id == 3229
+            if len(data) != (16 if setting else 12):
                 return None
-            ndr, port, context = struct.unpack('<8s2I', data)
-            if ndr != NDR or port not in self.receive_rights:
+            name, = struct.unpack_from('<I', data, 8)
+            port = self.receive_rights.get(name)
+            if data[:8] != NDR or port is None or name in self.transferred_receivers:
                 payload = NDR + struct.pack('<i', 4)
+            elif setting:
+                port.context, = struct.unpack_from('<I', data, 12)
+                payload = NDR + bytes(4)
             else:
-                self.receive_rights[port].context = context
-                payload = NDR + struct.pack('<i', 0)
+                payload = NDR + struct.pack('<2I', 0, port.context)
         elif route == (TASK_PORT, SEMAPHORE_CREATE):
             if len(data) != 16:
                 return None
@@ -2962,6 +3247,8 @@ def main():
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--frame', type=Path, help='write the latest full-size submitted display frame as a PNG')
+    parser.add_argument('--input-stdin', action='store_true', help='read host button and pointer events from standard input')
+    parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     stop = parser.add_mutually_exclusive_group()
     stop.add_argument('--stop-at-entry', action='store_true', help='stop successfully at the main executable entry')
     stop.add_argument('--stop-on-receive', nargs=2, metavar=('MSG_ID', 'THREAD_NAME'),
@@ -2995,7 +3282,9 @@ def main():
             stop_on_receive = int(message_id, 0), thread_name.encode()
         emulator = Emulator(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
                             stop_on_receive=stop_on_receive, frame_path=args.frame,
-                            stop_on_frame=args.stop_on_frame, stop_on_notify=args.stop_on_notify, timeout=args.timeout)
+                            stop_on_frame=args.stop_on_frame, stop_on_notify=args.stop_on_notify,
+                            input_fd=sys.stdin.fileno() if args.input_stdin else None,
+                            configured=args.configured, timeout=args.timeout)
         return emulator.run(image, dyld, [args.argv0 or str(args.image)], args.limit)
     except (ValueError, OSError, UcError) as exc:
         print(f'emu: {exc}', file=sys.stderr)

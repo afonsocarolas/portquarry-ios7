@@ -50,11 +50,11 @@ class MobileDisplay:
     height = 960
 
     def __init__(self, default_surface=None, present=None):
-        self.connections = set()
         self.default_surface = default_surface
         self.present = present
         self.swap_id = 0
         self.completed_swap = 0
+        self.layers = (0, 0, 0)
 
     @staticmethod
     def matches(xml):
@@ -89,9 +89,12 @@ class MobileDisplay:
         if request.selector == 5 and self.present is not None and not request.scalars and len(request.data) == 0xd8:
             swap_id, *layers = struct.unpack_from('<4I', request.data)
             updated, = struct.unpack_from('<I', request.data, 0xb8)
-            layer_ids = tuple(identifier for index, identifier in enumerate(layers)
-                              if updated & (1 << index) and identifier)
+            pending = tuple(identifier if updated & (1 << index) else self.layers[index]
+                            for index, identifier in enumerate(layers))
+            layer_ids = tuple(identifier for identifier in pending if identifier)
+            trace(f'IOMobileFramebuffer swap {swap_id}, layers={pending}, updated=0x{updated:08x}')
             if self.swap_id and swap_id == self.swap_id and self.present(layer_ids):
+                self.layers = pending
                 self.completed_swap = swap_id
                 return request.reply()
         if request.selector == 6 and len(request.scalars) == 3 and not request.data:
