@@ -1224,7 +1224,9 @@ class Emulator:
                 return len(data), False
             case 197:
                 start, size, protection, flags = args[:4]
-                if not size or protection & ~UC_PROT_ALL or flags not in (1, 2, 0x12, 0x1002):
+                # MAP_JIT is used for anonymous buffers in the emulated CPU's address space.
+                anonymous = flags in (0x1002, 0x1012, 0x1802)
+                if not size or protection & ~UC_PROT_ALL or not (anonymous or flags in (1, 2, 0x12)):
                     raise ValueError(f'{self.location(self.trap_pc)}: unsupported mmap flags or address 0x{flags:x}, 0x{start:x}')
                 fixed = bool(flags & 0x10)  # MAP_FIXED
                 if fixed:
@@ -1235,7 +1237,7 @@ class Emulator:
                         return errno.ENOMEM, True
                 elif start:
                     return errno.EINVAL, True
-                if flags != 0x1002:
+                if not anonymous:
                     if len(args) != 7:
                         return errno.EINVAL, True
                     handle, low, high = args[4:]
@@ -1257,7 +1259,12 @@ class Emulator:
                         address = self.map_file(file, offset, size, protection, fixed=start if fixed else None)
                     self.log(f'BSD mmap(fd={handle}, offset=0x{offset:x}, size=0x{size:x}) -> 0x{address:x}')
                     return address, False
-                address = self.map_anonymous(size, protection)
+                if fixed:
+                    self.deallocate_memory(start, size)
+                    self.cpu.mem_map(start, end - start, protection)
+                    address = start
+                else:
+                    address = self.map_anonymous(size, protection)
                 self.log(f'BSD mmap(size=0x{size:x}) -> 0x{address:x}')
                 return address, False
             case 199:  # lseek
