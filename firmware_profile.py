@@ -1,5 +1,6 @@
 """Known iPhone 4 GSM firmware versions and their Darwin identities."""
 import plistlib
+import struct
 from dataclasses import dataclass
 
 
@@ -28,3 +29,17 @@ def read_firmware_profile(path):
         if all(isinstance(value, str) for value in key) and key in FIRMWARE_PROFILES:
             return FIRMWARE_PROFILES[key]
     raise ValueError('expected mounted iPhone3,1 firmware 5.0 (9A334) or 6.0 (10A403)')
+
+
+def ios6_board_capabilities(path, display):
+    with path.open('rb') as source:
+        board = plistlib.load(source)
+    if not isinstance(board, dict) or not isinstance(board.get('capabilities'), dict):
+        raise ValueError('invalid iPhone 4 board capabilities')
+    capabilities = dict(board['capabilities'])
+    capabilities['screen-dimensions'] = {
+        'main-screen-width': display.width, 'main-screen-height': display.height,
+        'main-screen-scale': display.scale, 'main-screen-orientation': 0.0,
+    }
+    data = plistlib.dumps(capabilities, fmt=plistlib.FMT_BINARY)
+    return struct.pack('<I', len(data)) + data

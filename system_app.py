@@ -10,12 +10,13 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from emulate import Emulator
-from firmware_profile import CAPABILITIES, SYSTEM_VERSION, read_firmware_profile
+from firmware_profile import BOARD_PROFILE, CAPABILITIES, IOS6, SYSTEM_VERSION, ios6_board_capabilities, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
 from guest_input import SYSTEM_EVENT_SERVICE
 from guest_trust import read_trust_anchor
 from macho import read_image
+from mobile_display import MobileDisplay
 
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
@@ -32,6 +33,9 @@ def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input
         nonlocal capabilities
         if name == PUBLISHED_CAPABILITIES:
             capabilities = springboard.shared_memory.snapshot(CAPABILITIES)
+
+    if capabilities is None and read_firmware_profile(root / SYSTEM_VERSION.lstrip('/')) == IOS6:
+        capabilities = ios6_board_capabilities(root / BOARD_PROFILE.lstrip('/'), MobileDisplay)
 
     if capabilities is None:
         springboard = Emulator(root=root, trace=trace, configured=True, timeout=timeout,

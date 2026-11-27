@@ -12,6 +12,7 @@ IOS6_CACHE_SHA256 = '8f673493487f9964e0327cea51756c04e2780a7ee3616c09448d46dc04a
 RENDER_SERVICE = b'com.apple.CARenderServer'
 WORKSPACE_SERVICE = b'PurpleWorkspacePort'
 DISPLAY_SERVICE = b'com.apple.backboard.display.services'
+HID_SERVICE = b'com.apple.backboard.hid.services'
 
 
 def prepare_ios6_renderer(runtime, cache_path, entry):
@@ -26,6 +27,8 @@ def prepare_ios6_renderer(runtime, cache_path, entry):
     runtime.bootstrap_services.setdefault(SYSTEM_APP_EVENT_SERVICE, 0)
     runtime.backboard_display_port = runtime.allocate_port()
     runtime.bootstrap_services[DISPLAY_SERVICE] = runtime.backboard_display_port
+    runtime.backboard_hid_port = runtime.allocate_port()
+    runtime.bootstrap_services[HID_SERVICE] = runtime.backboard_hid_port
     if WORKSPACE_SERVICE not in runtime.bootstrap_services:
         runtime.bootstrap_services[WORKSPACE_SERVICE] = runtime.allocate_receive_right()
 

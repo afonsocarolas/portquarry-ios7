@@ -38,7 +38,9 @@ from unicorn.arm_const import (
 
 from display_frame import DisplayFrame
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
-from firmware_profile import BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, read_firmware_profile
+from firmware_profile import (
+    BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, ios6_board_capabilities, read_firmware_profile,
+)
 from guest_files import GuestDirectory, GuestFiles
 from guest_installation import (
     INSTALL_MESSAGE, INSTALL_SERVICE, INSTALL_XPC_CONNECT, INSTALL_XPC_MESSAGE, GuestInstallation,
@@ -129,6 +131,7 @@ CACHE_MAPPING = struct.Struct('<3Q2I')
 BACKBOARD_CHECK_IN = b'com.apple.backboard.checkin'
 SYSTEM_APP_IS_WAITING = 6003000
 SYSTEM_APP_CAN_START = 6003001
+BACKBOARD_SET_ACCELEROMETER = 6000026
 BACKBOARD_DISPLAY_START = 6001000
 BACKBOARD_MAIN_SCREEN = 6001003
 HOST_INFO = 200
@@ -328,6 +331,7 @@ class Emulator:
         self.security_port = None
         self.backboard_check_in_port = None
         self.backboard_display_port = None
+        self.backboard_hid_port = None
         self.trust_service = None
         self.installation = None
         self.install_port = None
@@ -2619,18 +2623,7 @@ class Emulator:
         self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
         if self.firmware == IOS6 and self.process_name == b'SpringBoard':
             if CAPABILITIES not in self.shared_memory.objects:
-                with self.guest_path(BOARD_PROFILE).open('rb') as source:
-                    board = plistlib.load(source)
-                if not isinstance(board, dict) or not isinstance(board.get('capabilities'), dict):
-                    raise ValueError('invalid iPhone 4 board capabilities')
-                capabilities = dict(board['capabilities'])
-                capabilities['screen-dimensions'] = {
-                    'main-screen-width': self.display.width, 'main-screen-height': self.display.height,
-                    'main-screen-scale': self.display.scale, 'main-screen-orientation': 0.0,
-                }
-                data = plistlib.dumps(capabilities, fmt=plistlib.FMT_BINARY)
-                # SpringBoard adds runtime values to the capabilities published for the virtual device.
-                self.shared_memory.seed(CAPABILITIES, struct.pack('<I', len(data)) + data)
+                self.shared_memory.seed(CAPABILITIES, ios6_board_capabilities(self.guest_path(BOARD_PROFILE), self.display))
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
 
@@ -3322,6 +3315,10 @@ class Emulator:
             if bits != 0x80000013 or local or message_id != SYSTEM_APP_IS_WAITING:
                 return MACH_SEND_INVALID_DATA
             return self.backboard_check_in(data[MSG_HEADER.size:])
+        if remote == self.backboard_hid_port and self.send_rights[remote]:
+            if bits != 0x80000013 or local or message_id != BACKBOARD_SET_ACCELEROMETER:
+                return MACH_SEND_INVALID_DATA
+            return self.backboard_accelerometer(data[MSG_HEADER.size:])
         if remote in self.receive_rights or remote in self.send_once:
             return self.send_local_mach(data, bits, remote, local, message_id, options)
 
@@ -3344,6 +3341,17 @@ class Emulator:
         if reply is None:
             return MACH_SEND_INVALID_DATA
         self.enqueue_mach_message(self.receive_rights[local], reply, kernel=True)
+        return 0
+
+    def backboard_accelerometer(self, body):
+        layout = '<IIIHBB8sI4f'
+        if len(body) != struct.calcsize(layout):
+            return MACH_SEND_INVALID_DATA
+        count, receiver, _, _, disposition, kind, ndr, enabled, *_ = struct.unpack(layout, body)
+        if (count != 1 or disposition != 20 or kind or ndr != NDR or enabled not in (0, 1)
+                or (receiver and receiver not in self.receive_rights)):
+            return MACH_SEND_INVALID_DATA
+        # The virtual iPhone has no motion source. Registration completes without events.
         return 0
 
     def backboard_check_in(self, body):
