@@ -2619,7 +2619,12 @@ class Emulator:
                     board = plistlib.load(source)
                 if not isinstance(board, dict) or not isinstance(board.get('capabilities'), dict):
                     raise ValueError('invalid iPhone 4 board capabilities')
-                data = plistlib.dumps(board['capabilities'], fmt=plistlib.FMT_BINARY)
+                capabilities = dict(board['capabilities'])
+                capabilities['screen-dimensions'] = {
+                    'main-screen-width': self.display.width, 'main-screen-height': self.display.height,
+                    'main-screen-scale': self.display.scale, 'main-screen-orientation': 0.0,
+                }
+                data = plistlib.dumps(capabilities, fmt=plistlib.FMT_BINARY)
                 # SpringBoard adds runtime values to the capabilities published for the virtual device.
                 self.shared_memory.seed(CAPABILITIES, struct.pack('<I', len(data)) + data)
             self.backboard_check_in_port = self.allocate_port()
