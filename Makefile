@@ -42,7 +42,7 @@ $(GUEST): build/abi-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
 
 .PHONY: firmware-smoke render
-firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame
+firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test
 
 .PHONY: settings-first-frame settings-simulator
 settings-first-frame: | build
@@ -54,16 +54,16 @@ settings-simulator: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
 	uv run --script window.py --settings --root "$(FIRMWARE_ROOT)" --frame "$(SETTINGS_FRAME)" $(SIMULATOR_FLAGS)
 
-.PHONY: app-first-frame app-simulator
-app-first-frame app-simulator: | build
+.PHONY: app-first-frame app-simulator check-app-input
+check-app-input:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
 	@test -n "$(APP)" || { echo "Set APP to a local iOS application or IPA" >&2; exit 2; }
 
-app-first-frame:
+app-first-frame: check-app-input | build
 	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
 		--frame "$(APP_FRAME)" --app "$(APP)" --stop-on-frame $(NETWORK_FLAG)
 
-app-simulator:
+app-simulator: check-app-input | build
 	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(APP_FRAME)" --run-app "$(APP)" $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
 
 render: build/graphics-probe

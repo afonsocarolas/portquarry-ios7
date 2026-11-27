@@ -11,10 +11,12 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | 原版 SpringBoard | 从固件识别 34 个系统应用。CoreAnimation 渲染 640 × 960 的开机画面、滑动锁屏和解锁后的主屏。实测可用鼠标拖动原版锁屏滑块，再点主屏上的「设置」 |
 | 原版「设置」 | 接收 SpringBoard 发出的应用启动请求，读取来宾设备能力数据，以 UIKit 的独立运行模式启动固件内的 `Preferences`。实测点开「通用 → 关于本机」，显示 `5.0 (9A334)` |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
+| Apple SimpleURLConnections 1.2（2012） | 从 Apple 原始源码重建 ARMv7 应用。在原版 UIKit 中点按 Get，由 iOS 5 的 NSURLConnection 和 CFNetwork 发起 HTTP 请求，下载并显示测试图像 |
+| Touch & Go LITE 1.2（2009） | 从作者授权存档导入原版 ARMv6 IPA，执行到 UIKit 加载资源、创建显示表面。固件的 IOAcceleratorES 无可用设备，游戏区域显示白屏 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
 
-SpringBoard、launchd 和「设置」分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。当前窗口接入了「设置」的启动和退出，主屏上的其他应用尚未接入。主屏图标从已挂载固件的应用资源读入临时图标缓存，由原版 SpringBoard 显示。上图是离屏绘图探针的实际输出。本地截图在 `build/ios5-lock-screen.png`、`build/ios5-home-screen.png` 和 `build/ios5-about-from-home.png`。
+SpringBoard、launchd 和各应用分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。窗口接入了「设置」及导入应用的启动和退出。主屏图标从固件和导入的应用资源读入临时图标缓存，由原版 SpringBoard 显示。上图是离屏绘图探针的实际输出。本地系统截图在 `build/ios5-lock-screen.png`、`build/ios5-home-screen.png` 和 `build/ios5-about-from-home.png`。
 
 来宾通过进程内 Unix 域套接字查询固件标识。对 iOS 数据卷的写入保存在临时目录中，进程退出后清理。固件保持只读。
 
@@ -35,15 +37,39 @@ make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT
   ENTRY_FLAG='--frame build/springboard-live.png'
 ```
 
-`firmware-smoke` 验证原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面、SpringBoard 的开机通知、锁屏和独立运行的设置首页。`springboard-first-frame`、`springboard-lock-screen` 和 `settings-first-frame` 保存对应流程的第一帧非黑画面并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
+`firmware-smoke` 验证原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面、SpringBoard 的开机通知、锁屏、独立运行的设置首页和原版 libSystem 的 DNS 解析。`springboard-first-frame`、`springboard-lock-screen` 和 `settings-first-frame` 保存对应流程的第一帧非黑画面并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
 
 `make simulator` 在 Mac 窗口显示来宾画面，默认使用已完成首次设置的空白虚拟设备配置。该配置保持虚拟屏幕可见，并关闭自动启动电话和邮件的后台行为。设置只写入临时来宾数据卷。锁屏出现后点窗口下方的 Home，再把滑块拖到底。主屏显示后点按「设置」，等待新来宾进程提交画面。`make settings-simulator` 可在窗口中直接打开原版「设置」。
 
 Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
 
+## 导入早期 iOS 应用
+
+传入首个部署目标不高于 iOS 5.0 的未加密 ARMv6／ARMv7 设备应用，支持本地 `.ipa` 或 `.app`。每次启动使用临时应用容器。`make simulator APP=…` 将应用加入 SpringBoard 的库存，`make app-simulator APP=…` 直接打开该应用。在 `window.py` 重复指定 `--app PATH` 可以加入多个应用。
+
+```sh
+make app-first-frame FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.ipa
+make app-simulator FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.app
+make simulator FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.app NETWORK=1
+```
+
+可从 Apple 官方归档重建 SimpleURLConnections，使用原版 Objective-C 源码和图片资源。构建脚本用当前 Xcode 生成 ARMv7 可执行文件，并将编译后的界面资源转换成 UIKit 5 可读的格式。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
+
+```sh
+mkdir -p build
+tools/build-urlconnect.sh build/URLConnect.app
+python3 -m http.server --bind 127.0.0.1 --directory build/URLConnect.app 9000
+# 在另一个终端打开应用，点按 Get。
+uv run --script window.py --root /path/to/9A334 --frame build/urlconnect.png \
+  --run-app build/URLConnect.app --network \
+  --guest-arg=-GetURLText --guest-arg=http://localhost:9000/TestImage1.png
+```
+
+Touch & Go LITE 原版 IPA 可从 touchHLE 的应用归档下载。 [作者授权存档](https://touchhle.org/app-archive/)
+
 ## 来宾联网
 
-为 `emulate.py` 加上 `--network`，来宾即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。HTTPS 协议和证书由原版 iOS 5 框架处理，能否连接取决于目标站点的 TLS 版本及证书兼容性。当前未实现 Bonjour 服务发现、蜂窝网络和 Wi-Fi 管理。
+为 `emulate.py`、`system_app.py` 或 `window.py` 加上 `--network`，来宾应用即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。使用 Make 启动应用时可传 `NETWORK=1`。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。当前未实现 Bonjour 服务发现、蜂窝网络和 Wi-Fi 管理。
 
 ```sh
 make network-test
