@@ -3865,6 +3865,27 @@ class Emulator:
             ndr, source, length, target = struct.unpack('<8s3I', data)
             status = self.vm_copy(source, length, target) if ndr == NDR else 4
             payload = NDR + struct.pack('<I', status)
+        elif route == (TASK_PORT, 3805):  # vm_read
+            if len(data) != 16:
+                return None
+            ndr, source, length = struct.unpack('<8s2I', data)
+            status, address = 0, 0
+            if ndr != NDR or length > MAX_IO:
+                status = 4
+            elif length:
+                try:
+                    address = self.map_anonymous(length, UC_PROT_READ | UC_PROT_WRITE)
+                except (OSError, UcError):
+                    status = 3
+                else:
+                    status = self.vm_copy(source, length, address)
+                    if status:
+                        self.deallocate_memory(address, length)
+            if status:
+                payload = NDR + struct.pack('<I', status)
+            else:
+                reply_bits |= 0x80000000
+                payload = struct.pack('<III4B', 1, address, length, 1, 1, 0, 1) + NDR + struct.pack('<I', length)
         elif remote == TASK_PORT and message_id in (3812, 3826, 4811):  # vm_map / vm_map_64 / mach_vm_map
             layout = {3812: '<IIIHBB8s9I', 3826: '<IIIHBB8s4IQ4I', 4811: '<IIIHBB8s3QIQ4I'}[message_id]
             if len(data) != struct.calcsize(layout):
