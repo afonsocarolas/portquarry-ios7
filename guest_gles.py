@@ -1,7 +1,6 @@
 """Translate a subset of the iOS 6 GLES 1 fixed-function API to macOS CGL."""
 
 import ctypes as ct
-import hashlib
 import struct
 from dataclasses import dataclass, field
 
@@ -12,7 +11,6 @@ from unicorn.arm_const import (
 )
 
 from guest_surfaces import BGRA
-from guest_render import IOS6_CACHE_SHA256
 from macho import PAGE
 
 
@@ -87,15 +85,6 @@ ARRAY_FORMATS = {
     0x8076: (range(3, 5), {0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1406: 4}),  # color
     0x8078: (range(1, 5), {0x1402: 2, 0x1406: 4}),  # texture coordinates
 }
-
-
-def verify_gles_cache(cache_path):
-    digest = hashlib.sha256()
-    with cache_path.open('rb') as source:
-        while chunk := source.read(1024 * 1024):
-            digest.update(chunk)
-    if digest.hexdigest() != IOS6_CACHE_SHA256:
-        raise ValueError('host GLES 1 requires the original iPhone3,1 10A403 ARMv7 cache')
 
 
 @dataclass

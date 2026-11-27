@@ -26,7 +26,7 @@ PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_frame=False, input_fd=None,
             capabilities=None, guest_args=(), guest_environment=(), pid=42, timeout=120,
-            network=False, trust_anchors=(), host_gles1=False, open_url=None):
+            network=False, trust_anchors=(), host_gles1=False, open_url=None, host_openal=False):
     root = root.resolve(strict=True)
     if bundle is not None and system_app is not None:
         raise ValueError('choose either an imported application or a firmware application')
@@ -70,7 +70,7 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
                    stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
                    installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
                    trust_anchors=trust_anchors, guest_environment=guest_environment,
-                   host_gles1=host_gles1, initial_event=initial_event)
+                   host_gles1=host_gles1, initial_event=initial_event, host_openal=host_openal)
     if capabilities is not None:
         app.shared_memory.seed(CAPABILITIES, capabilities)
     for service in (b'com.apple.CARenderServer', b'com.apple.UIKit.statusbarserver', SYSTEM_EVENT_SERVICE):
@@ -100,6 +100,7 @@ def main():
                         help='set an environment variable only in the iOS process')
     parser.add_argument('--network', action='store_true', help='let the iOS app use host TCP and UDP')
     parser.add_argument('--host-gles1', action='store_true', help='translate supported iOS 6 GLES 1 calls through macOS CGL')
+    parser.add_argument('--host-openal', action='store_true', help='play supported iOS 6 OpenAL effects through macOS')
     parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
                         help='add a PEM or DER trust anchor to the guest app (repeatable)')
@@ -132,7 +133,8 @@ def main():
                            input_fd=sys.stdin.fileno() if args.input_stdin else None, capabilities=capabilities,
                            guest_args=args.guest_arg, guest_environment=(item.split('=', 1) for item in args.guest_env),
                            pid=args.guest_pid, timeout=args.timeout, network=args.network,
-                           trust_anchors=trust_anchors, host_gles1=args.host_gles1, open_url=args.open_url)
+                           trust_anchors=trust_anchors, host_gles1=args.host_gles1, open_url=args.open_url,
+                           host_openal=args.host_openal)
     except (OSError, ValueError) as exc:
         print(f'app: {exc}', file=sys.stderr)
         return 125

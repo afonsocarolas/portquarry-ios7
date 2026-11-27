@@ -15,14 +15,17 @@ DISPLAY_SERVICE = b'com.apple.backboard.display.services'
 HID_SERVICE = b'com.apple.backboard.hid.services'
 
 
-def prepare_ios6_renderer(runtime, cache_path, entry):
+def verify_ios6_cache(cache_path, feature):
     digest = hashlib.sha256()
     with cache_path.open('rb') as source:
         while chunk := source.read(1024 * 1024):
             digest.update(chunk)
     if digest.hexdigest() != IOS6_CACHE_SHA256:
-        raise ValueError('the iOS 6 renderer requires the original iPhone3,1 10A403 ARMv7 cache')
+        raise ValueError(f'{feature} requires the original iPhone3,1 10A403 ARMv7 cache')
 
+
+def prepare_ios6_renderer(runtime, cache_path, entry):
+    verify_ios6_cache(cache_path, 'the iOS 6 renderer')
     runtime.bootstrap_services.setdefault(RENDER_SERVICE, 0)
     runtime.bootstrap_services.setdefault(SYSTEM_APP_EVENT_SERVICE, 0)
     if runtime.process_name == b'SpringBoard':
