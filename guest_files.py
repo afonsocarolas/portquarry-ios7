@@ -193,6 +193,25 @@ class GuestFiles:
             self.owners[created.st_dev, created.st_ino] = self.owner(info)
         change.chmod(mode & 0o777)
 
+    def utimes(self, name, times):
+        source = self.path(name)
+        info = source.stat()
+        base, change = self.writable_path(name)
+        if source == base:
+            if stat.S_ISDIR(info.st_mode):
+                change.mkdir()
+                shutil.copymode(source, change)
+            elif stat.S_ISREG(info.st_mode):
+                shutil.copy(source, change)
+            else:
+                raise OSError(errno.ENOTSUP, 'utimes requires a guest file or directory')
+            copied = change.stat()
+            self.owners[copied.st_dev, copied.st_ino] = self.owner(info)
+        if times is None:
+            os.utime(change)
+        else:
+            os.utime(change, ns=times)
+
     def open_writable(self, name, flags, mode):
         base, change = self.writable_path(name)
         relative = base.relative_to(self.root)

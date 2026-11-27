@@ -1387,6 +1387,17 @@ class Emulator:
                 self.log(f'BSD rmdir({name!r})')
                 self.filesystem.rmdir(name)
                 return 0, False
+            case 138:  # utimes
+                name, timeval = self.cstring(args[0]), args[1]
+                times = None
+                if timeval:
+                    atime, ausec, mtime, musec = struct.unpack('<4i', self.cpu.mem_read(timeval, 16))
+                    if not 0 <= ausec < 1_000_000 or not 0 <= musec < 1_000_000:
+                        return errno.EINVAL, True
+                    times = atime * 1_000_000_000 + ausec * 1000, mtime * 1_000_000_000 + musec * 1000
+                self.filesystem.utimes(name, times)
+                self.log(f'BSD utimes({name!r})')
+                return 0, False
             case 142:  # gethostuuid
                 address, timeout = args[:2]
                 self.cpu.mem_read(timeout, 8)  # XNU copies in the ARM32 timespec before returning the UUID.

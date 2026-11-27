@@ -19,8 +19,23 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
     original.write_bytes(b'firmware')
     original_directory = data / 'empty'
     original_directory.mkdir()
+    (firmware / 'immutable').touch()
     fs = GuestFiles(firmware)
     try:
+        firmware_mtime = original.stat().st_mtime_ns
+        cache_times = (1_345_001_234_000_001_000, 1_346_149_791_000_002_000)
+        fs.utimes('/var/mobile/example', cache_times)
+        guest_file = fs.path('/var/mobile/example')
+        assert guest_file.stat().st_atime_ns == cache_times[0]
+        assert guest_file.stat().st_mtime_ns == cache_times[1]
+        assert guest_file.read_bytes() == b'firmware'
+        assert original.stat().st_mtime_ns == firmware_mtime
+        try:
+            fs.utimes('/immutable', cache_times)
+        except OSError as error:
+            assert error.errno == errno.EROFS
+        else:
+            raise AssertionError('utimes accepted a change to the firmware volume')
         with fs.open_writable('/var/mobile/example', os.O_RDWR, 0o600) as file:
             assert file.read() == b'firmware'
             file.seek(0)
