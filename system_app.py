@@ -15,6 +15,7 @@ from guest_app_bundle import prepare_app
 from guest_files import GuestFiles, app_paths
 from guest_input import SYSTEM_EVENT_SERVICE, open_url_event
 from guest_installation import GuestInstallation
+from guest_power import Battery, add_battery_arguments
 from guest_trust import read_trust_anchor
 from macho import read_image
 
@@ -26,7 +27,8 @@ PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_frame=False, input_fd=None,
             capabilities=None, guest_args=(), guest_environment=(), pid=42, timeout=120,
-            network=False, trust_anchors=(), host_gles1=False, open_url=None, host_openal=False, host_audioqueue=False):
+            network=False, trust_anchors=(), host_gles1=False, open_url=None, host_openal=False, host_audioqueue=False,
+            battery=Battery()):
     root = root.resolve(strict=True)
     if bundle is not None and system_app is not None:
         raise ValueError('choose either an imported application or a firmware application')
@@ -61,7 +63,7 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
     seed_board_capabilities = capabilities is None and profile == IOS6
     if capabilities is None and not seed_board_capabilities:
         springboard = Emulator(root=root, trace=trace, configured=True, timeout=timeout,
-                               stop_on_notify=PUBLISHED_CAPABILITIES, on_notification=capture)
+                               stop_on_notify=PUBLISHED_CAPABILITIES, on_notification=capture, battery=battery)
         springboard.run(read_image(root / SPRINGBOARD.lstrip('/')), dyld, [SPRINGBOARD], 120_000_000)
     if not seed_board_capabilities and (not capabilities or len(capabilities) > 32 * 1024):
         raise ValueError('missing or invalid SpringBoard device capabilities')
@@ -70,7 +72,8 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
                    stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
                    installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
                    trust_anchors=trust_anchors, guest_environment=guest_environment,
-                   host_gles1=host_gles1, initial_event=initial_event, host_openal=host_openal, host_audioqueue=host_audioqueue)
+                   host_gles1=host_gles1, initial_event=initial_event, host_openal=host_openal,
+                   host_audioqueue=host_audioqueue, battery=battery)
     if capabilities is not None:
         app.shared_memory.seed(CAPABILITIES, capabilities)
     for service in (b'com.apple.CARenderServer', b'com.apple.UIKit.statusbarserver', SYSTEM_EVENT_SERVICE):
@@ -112,6 +115,7 @@ def main():
     parser.add_argument('--capabilities', type=Path, help='device capabilities from a running SpringBoard')
     parser.add_argument('--guest-pid', type=int, default=42)
     parser.add_argument('--timeout', type=float, default=120)
+    add_battery_arguments(parser)
     args = parser.parse_args()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout must be finite and positive')
@@ -136,7 +140,8 @@ def main():
                            guest_args=args.guest_arg, guest_environment=(item.split('=', 1) for item in args.guest_env),
                            pid=args.guest_pid, timeout=args.timeout, network=args.network,
                            trust_anchors=trust_anchors, host_gles1=args.host_gles1, open_url=args.open_url,
-                           host_openal=args.host_openal, host_audioqueue=args.host_audioqueue)
+                           host_openal=args.host_openal, host_audioqueue=args.host_audioqueue,
+                           battery=Battery(args.battery_level, args.battery_state))
     except (OSError, ValueError) as exc:
         print(f'app: {exc}', file=sys.stderr)
         return 125

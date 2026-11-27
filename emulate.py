@@ -59,7 +59,10 @@ from guest_memory import (
 )
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_plist15 import dumps as dumps_plist15, loads as loads_plist15
-from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
+from guest_power import (
+    ADD_INTEREST, ADD_MATCHING_NOTIFICATION, BATTERY_CLASS, GET_PROPERTIES, POWER_ROOT, THERMAL_PROFILE,
+    Battery, GuestPower, add_battery_arguments,
+)
 from guest_openal import GuestOpenAL
 from guest_photo_privacy import TCC_SERVICE, XPC_REPLY, GuestPhotoPrivacy, entitled_to_guest_photos
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
@@ -310,7 +313,7 @@ class Emulator:
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
-                 host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False):
+                 host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False, battery=Battery()):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -353,7 +356,7 @@ class Emulator:
         self.io_services = {}
         self.io_iterators = {}
         self.io_connections = {}
-        self.power = GuestPower()
+        self.power = GuestPower(battery)
         self.notifications = GuestNotify(self.handle_notification if stop_on_notify else None)
         self.device_info = None
         self.firmware = None
@@ -2858,7 +2861,8 @@ class Emulator:
         )
         self.display = MobileDisplay(self.default_layer_id, self.present_display,
                                      vsync=self.firmware == IOS6 and self.host_gles1)
-        self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
+        self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces,
+                                POWER_ROOT: self.power, BATTERY_CLASS: self.power})
         if self.firmware == IOS6 and self.process_name == b'SpringBoard':
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
@@ -3655,7 +3659,9 @@ class Emulator:
                                                    (TASK_PORT, 4813))
                            or (message_id == 2862 and remote in self.io_services)
                            or (message_id == DISPLAY_NOTIFY_PORT and self.is_display_connection(remote))
-                           or (message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT))
+                           or (remote == IO_MASTER_PORT and message_id == ADD_MATCHING_NOTIFICATION)
+                           or (message_id == ADD_INTEREST and remote in (
+                               self.io_registry.get(POWER_ROOT), self.io_registry.get(BATTERY_CLASS)))
                            or (remote == NOTIFY_PORT and bits & 0x80000000))
         expected_bits = 0x80001513 if complex_request else 0x1513
         if bits != expected_bits or local not in self.receive_rights:
@@ -4127,12 +4133,52 @@ class Emulator:
 
     @staticmethod
     def mig_string(data, maximum):
-        if len(data) < 17 or data[:8] != NDR:
+        if data[:8] != NDR:
             return None
-        count, = struct.unpack_from('<I', data, 12)
-        if not 1 <= count <= min(len(data) - 16, maximum) or data[15 + count] != 0:
+        field = Emulator.mig_counted_string(data[8:], maximum)
+        return field[0] if field is not None else None
+
+    @staticmethod
+    def mig_counted_string(data, maximum):
+        if len(data) < 9:
             return None
-        return data[16:15 + count]
+        count, = struct.unpack_from('<I', data, 4)
+        if not 1 <= count <= min(len(data) - 8, maximum) or data[7 + count] != 0:
+            return None
+        return data[8:7 + count], 8 + ((count + 3) & -4)
+
+    @staticmethod
+    def io_matching_dictionary(xml):
+        try:
+            return plistlib.loads(xml, fmt=plistlib.FMT_XML)
+        except (ValueError, plistlib.InvalidFileException, ExpatError):
+            return None
+
+    def io_battery_matching_notification(self, data):
+        if self.power.notification_recipient(data, self.receive_rights) is None or data[16:24] != NDR:
+            return None
+        notification = self.mig_counted_string(data[24:], 128)
+        if notification is None or notification[0] != b'IOServiceFirstMatch':
+            return None
+        matching_offset = 24 + notification[1]
+        matching = self.mig_counted_string(data[matching_offset:], 512)
+        if matching is None or not self.power.matches_battery(self.io_matching_dictionary(matching[0])):
+            return None
+        refs = data[matching_offset + matching[1]:]
+        if len(refs) != 16 or struct.unpack_from('<I', refs)[0] != 3:
+            return None
+        # The stock client drains the initial iterator before waiting for notifications.
+        port = self.io_registry_port(BATTERY_CLASS)
+        iterator = self.allocate_port()
+        self.io_iterators[iterator] = (port, True)
+        self.send_rights[iterator] += 1
+        self.log(f'IOKit matched {BATTERY_CLASS.decode()} -> 0x{port:x}')
+        return struct.pack('<IIIHBB', 1, iterator, 0, 0, 17, 0)
+
+    def io_registry_property_payload(self, xml):
+        address = self.map_anonymous(len(xml), UC_PROT_READ | UC_PROT_WRITE)
+        self.cpu.mem_write(address, xml)
+        return struct.pack('<IIIBBBB', 1, address, len(xml), 1, 0, 0, 1) + NDR + struct.pack('<I', len(xml))
 
     def mig_reply(self, remote, local, message_id, data):
         reply_bits = 18 << 8  # the reply receive right
@@ -4176,13 +4222,8 @@ class Emulator:
             matching = self.mig_string(data, 512)
             if matching is None:
                 return None
-            valid = True
-            if message_id == 2804:  # io_service_get_matching_services
-                try:
-                    valid = isinstance(plistlib.loads(matching, fmt=plistlib.FMT_XML), dict)
-                except (ValueError, plistlib.InvalidFileException, ExpatError):
-                    valid = False
-            if valid:
+            properties = self.io_matching_dictionary(matching) if message_id != 2809 else None
+            if message_id != 2804 or isinstance(properties, dict):
                 kind = None
                 if message_id == 2809:  # io_registry_entry_from_path
                     self.log(f'IOKit registry path {matching!r}')
@@ -4194,6 +4235,8 @@ class Emulator:
                         kind = DISPLAY_CLASS
                     elif self.surfaces is not None and self.surfaces.matches(matching):
                         kind = SURFACE_CLASS
+                    elif BATTERY_CLASS in self.io_devices and self.power.matches_battery(properties):
+                        kind = BATTERY_CLASS
                 port = self.io_registry_port(kind)
                 if message_id == 2804:
                     iterator = self.allocate_port()
@@ -4205,6 +4248,11 @@ class Emulator:
                 payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
             else:
                 payload = NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+        elif route == (IO_MASTER_PORT, ADD_MATCHING_NOTIFICATION) and BATTERY_CLASS in self.io_devices:
+            payload = self.io_battery_matching_notification(data)
+            if payload is None:
+                return None
+            reply_bits |= 0x80000000
         elif message_id in (2802, 2803) and remote in self.io_iterators:
             if data:
                 return None
@@ -4231,13 +4279,20 @@ class Emulator:
                 xml = b'<data ID="0">' + base64.b64encode(value) + b'</data>\0'
             elif path == DISPLAY_CLASS and key == b'swap_notify_trace':
                 xml = b'<integer size="32" ID="0">0x0</integer>\0'
+            elif path == BATTERY_CLASS:
+                xml = self.power.battery_xml(key)
             if xml is None:
                 payload = NDR + struct.pack('<I', 0xe00002f0)  # kIOReturnNotFound
             else:
-                address = self.map_anonymous(len(xml), UC_PROT_READ | UC_PROT_WRITE)
-                self.cpu.mem_write(address, xml)
                 reply_bits |= 0x80000000
-                payload = struct.pack('<IIIBBBB', 1, address, len(xml), 1, 0, 0, 1) + NDR + struct.pack('<I', len(xml))
+                payload = self.io_registry_property_payload(xml)
+        elif message_id == GET_PROPERTIES and remote == self.io_registry.get(BATTERY_CLASS):
+            if data:
+                return None
+            battery = self.power.battery
+            self.log(f'IOKit battery properties: {battery.level}% {battery.state}')
+            reply_bits |= 0x80000000
+            payload = self.io_registry_property_payload(self.power.battery_xml())
         elif message_id == 2862 and remote in self.io_services:  # io_service_open_extended
             client_type = MobileDisplay.open_type(data, TASK_PORT)
             if client_type is None:
@@ -4256,12 +4311,15 @@ class Emulator:
                 self.log(f'IOKit {type(client).__name__} opened -> 0x{connection:x}')
                 reply_bits |= 0x80000000
                 payload = struct.pack('<IIIHBB', 1, connection, 0, 0, 17, 0) + NDR + bytes(4)
-        elif message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT):
-            registration = self.power.register(data, self.receive_rights, self.mig_string, self.allocate_port)
+        elif message_id == ADD_INTEREST and remote in (self.io_registry.get(POWER_ROOT),
+                                                        self.io_registry.get(BATTERY_CLASS)):
+            interest = (b'IOGeneralInterest' if remote == self.io_registry.get(BATTERY_CLASS)
+                        else b'IOAppPowerStateInterest')
+            registration = self.power.register(data, self.receive_rights, self.mig_string, self.allocate_port, interest)
             if registration is None:
                 return None
             self.send_rights[registration] += 1
-            self.log(f'IOKit registered system power notifications -> 0x{registration:x}')
+            self.log(f'IOKit registered {interest.decode()} notifications -> 0x{registration:x}')
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIHBB', 1, registration, 0, 0, 17, 0)
         elif message_id == DISPLAY_NOTIFY_PORT and self.is_display_connection(remote):
@@ -4665,6 +4723,7 @@ def main():
     parser.add_argument('--frame', type=Path, help='write the latest full-size submitted display frame as a PNG')
     parser.add_argument('--input-stdin', action='store_true', help='read host button and pointer events from standard input')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
+    add_battery_arguments(parser)
     parser.add_argument('--launch-control-fd', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--installed-app', type=Path, action='append', default=[], metavar='BUNDLE',
                         help='expose a prepared .app bundle to the guest installation service')
@@ -4707,7 +4766,7 @@ def main():
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
                        configured=args.configured, timeout=args.timeout, network=args.network,
                        trust_anchors=trust_anchors, host_gles1=args.host_gles1, host_openal=args.host_openal,
-                       host_audioqueue=args.host_audioqueue)
+                       host_audioqueue=args.host_audioqueue, battery=Battery(args.battery_level, args.battery_state))
         if args.installed_app:
             from guest_app_bundle import inspect_app
 

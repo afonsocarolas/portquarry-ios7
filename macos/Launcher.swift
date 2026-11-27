@@ -14,6 +14,18 @@ private enum LaunchMode: String, CaseIterable {
     case local = "Local App"
 }
 
+private enum BatteryPower: String, CaseIterable {
+    case unplugged, charging, plugged
+
+    var title: String {
+        switch self {
+        case .unplugged: "Unplugged"
+        case .charging: "Charging"
+        case .plugged: "Plugged In (Not Charging)"
+        }
+    }
+}
+
 @MainActor
 private final class LauncherModel: ObservableObject {
     @Published var firmware = ""
@@ -25,6 +37,8 @@ private final class LauncherModel: ObservableObject {
     @Published var gles = false
     @Published var openAL = false
     @Published var audioQueue = false
+    @Published var batteryLevel = 100.0
+    @Published var batteryPower = BatteryPower.unplugged
     @Published private(set) var status = "Choose iPhone 4 GSM firmware."
     @Published private(set) var log: URL?
     @Published private(set) var busy = false
@@ -87,7 +101,8 @@ private final class LauncherModel: ObservableObject {
         let session = FileManager.default.temporaryDirectory
             .appendingPathComponent("portquarry-session-\(UUID())", isDirectory: true)
         let frame = session.appendingPathComponent("frame.png")
-        var arguments = ["--window", "--root", firmwarePath, "--frame", frame.path]
+        var arguments = ["--window", "--root", firmwarePath, "--frame", frame.path,
+                         "--battery-level", String(Int(batteryLevel)), "--battery-state", batteryPower.rawValue]
         switch mode {
         case .settings:
             arguments.append("--settings")
@@ -236,6 +251,16 @@ private struct LauncherView: View {
                     Toggle("Experimental iOS 6 OpenAL sound effects", isOn: $model.openAL)
                     Toggle("Experimental iOS 6 AudioQueue music", isOn: $model.audioQueue)
                 }
+            }
+            HStack {
+                Text("Battery level")
+                Slider(value: $model.batteryLevel, in: 0...100, step: 1)
+                    .accessibilityLabel("Battery level")
+                    .accessibilityValue("\(Int(model.batteryLevel)) percent")
+                Text("\(Int(model.batteryLevel))%").monospacedDigit().frame(minWidth: 46, alignment: .trailing)
+            }
+            Picker("Battery state", selection: $model.batteryPower) {
+                ForEach(BatteryPower.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             Toggle("Allow this session to use the Mac network", isOn: $model.network)
             Divider()

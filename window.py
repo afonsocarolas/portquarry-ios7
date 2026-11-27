@@ -17,6 +17,7 @@ from tkinter import ttk
 from firmware_profile import IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
+from guest_power import add_battery_arguments
 from host_firmware import open_firmware
 from host_process import portquarry_command
 from system_app import SETTINGS, SPRINGBOARD, guest_env_assignment
@@ -29,6 +30,7 @@ def main():
     parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
+    add_battery_arguments(parser)
     parser.add_argument('--network', action='store_true', help='let guest apps use host TCP and UDP')
     parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')
     parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
@@ -102,6 +104,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     control, control_guest = socket.socketpair()
     control.setblocking(False)
     common_args = ['--root', str(firmware), '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout)]
+    battery_args = ['--battery-level', str(args.battery_level), '--battery-state', args.battery_state]
+    common_args.extend(battery_args)
     standalone = args.settings or args.system_app or direct is not None
     network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []
     app_options = []
@@ -162,6 +166,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
             app_command = portquarry_command(
                 'system-app', '--root', str(firmware), '--capabilities', str(seed), '--frame', str(app_frame),
                 '--guest-pid', str(pid), '--input-stdin', '--timeout', str(args.timeout),
+                *battery_args,
             )
             if target[2] is not None:
                 app_command.extend(['--app', str(target[2]), *app_options])
