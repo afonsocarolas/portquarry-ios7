@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 
 SYSTEM_VERSION = '/System/Library/CoreServices/SystemVersion.plist'
+BOARD_PROFILE = '/System/Library/CoreServices/SpringBoard.app/N90AP.plist'
+CAPABILITIES = 'GSCapabilities'
 
 
 @dataclass(frozen=True)

@@ -10,7 +10,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from emulate import Emulator
-from firmware_profile import SYSTEM_VERSION, read_firmware_profile
+from firmware_profile import CAPABILITIES, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
 from guest_input import SYSTEM_EVENT_SERVICE
@@ -20,7 +20,6 @@ from macho import read_image
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
 SETTINGS = '/Applications/Preferences.app/Preferences'
-CAPABILITIES = 'GSCapabilities'
 PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 

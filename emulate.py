@@ -38,7 +38,7 @@ from unicorn.arm_const import (
 
 from display_frame import DisplayFrame
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
-from firmware_profile import IOS5, IOS6, SYSTEM_VERSION, read_firmware_profile
+from firmware_profile import BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_files import GuestDirectory, GuestFiles
 from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
 from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM_EVENT_SERVICE, GuestInput
@@ -1328,6 +1328,12 @@ class Emulator:
                 path, _, _, options = args[:4]
                 self.guest_path(self.cstring(path), follow_final=not options & 1).lstat()
                 return 0, False  # The virtual volume has no extended attributes.
+            case 242:  # fsctl
+                path, command, _, options = args[:4]
+                name = self.cstring(path)
+                self.log(f'BSD fsctl({name!r}, command=0x{command:x}, options=0x{options:x})')
+                self.guest_path(name).stat()
+                return errno.ENOTSUP, True  # The virtual data volume has no HFS control operations.
             case 286:  # gettid returns ESRCH when the thread has no identity override.
                 return errno.ESRCH, True
             case 294:
@@ -2515,6 +2521,14 @@ class Emulator:
         self.display = MobileDisplay(self.default_layer_id, self.present_display)
         self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
         if self.firmware == IOS6 and self.process_name == b'SpringBoard':
+            if CAPABILITIES not in self.shared_memory.objects:
+                with self.guest_path(BOARD_PROFILE).open('rb') as source:
+                    board = plistlib.load(source)
+                if not isinstance(board, dict) or not isinstance(board.get('capabilities'), dict):
+                    raise ValueError('invalid iPhone 4 board capabilities')
+                data = plistlib.dumps(board['capabilities'], fmt=plistlib.FMT_BINARY)
+                # SpringBoard adds runtime values to the capabilities published for the virtual device.
+                self.shared_memory.seed(CAPABILITIES, struct.pack('<I', len(data) + 4) + data)
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
             self.bootstrap_services[b'com.apple.CARenderServer'] = 0
@@ -3961,7 +3975,7 @@ def main():
                 if not settings and (runner.installation is None or not runner.installation.may_launch(label, program)):
                     return 0
                 try:
-                    capabilities = memory.snapshot('GSCapabilities')
+                    capabilities = memory.snapshot(CAPABILITIES)
                     message = json.dumps({'label': label, 'program': program, 'capabilities': capabilities.hex()})
                     if len(message) >= 8192:
                         return 0
