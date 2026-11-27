@@ -884,7 +884,12 @@ class Emulator:
         syscall = raw if raw < 2**31 else raw - 2**32
         args = [cpu.reg_read(reg) for reg in REG_ARGS]
         if raw == 0x80000000:
-            if args[3] == 1:  # sys_dcache_flush
+            if args[3] == 0:  # sys_icache_invalidate, used by the original JavaScriptCore JIT.
+                address, length = args[:2]
+                if length and address + length <= 2**32:
+                    cpu.ctl_remove_cache(address, address + length)
+                self.log(f'ARM icache_invalidate(0x{address:08x}, size=0x{length:x})')
+            elif args[3] == 1:  # sys_dcache_flush
                 # All guest threads and virtual display surfaces see the same coherent memory.
                 self.log(f'ARM dcache_flush(0x{args[0]:08x}, size=0x{args[1]:x})')
             elif args[3] == 2:
@@ -1254,6 +1259,17 @@ class Emulator:
                     return len(data)
 
                 return self.socket_io(fd, file, 0, read_vectors)
+            case 124:  # fchmod
+                fd, mode = args[:2]
+                file = self.files.get(fd)
+                if file is None:
+                    return errno.EBADF, True
+                if not isinstance(file, io.FileIO) or not file.writable():
+                    return errno.EROFS, True
+                # Writable regular descriptors refer to the guest's copy-on-write volume.
+                os.fchmod(file.fileno(), mode & 0o777)
+                self.log(f'BSD fchmod(fd={fd}, mode=0o{mode & 0o777:o})')
+                return 0, False
             case 128:  # rename
                 source, target = (self.cstring(arg) for arg in args[:2])
                 self.log(f'BSD rename({source!r}, {target!r})')
@@ -1409,6 +1425,12 @@ class Emulator:
                 return 0, False
             case 220:  # getattrlist
                 return self.file_attributes(*args[:5])
+            case 237:  # fsetxattr
+                fd, name = args[:2]
+                if fd not in self.files:
+                    return errno.EBADF, True
+                self.log(f'BSD fsetxattr(fd={fd}, name={self.cstring(name)!r}) -> ENOTSUP')
+                return errno.ENOTSUP, True  # The copy-on-write data volume has no extended attributes.
             case 240:  # listxattr
                 path, _, _, options = args[:4]
                 self.guest_path(self.cstring(path), follow_final=not options & 1).lstat()

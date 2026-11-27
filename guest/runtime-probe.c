@@ -366,6 +366,7 @@ void start(void) {
     expect(CALL(-61, 0, 2, 1) == 0, 90);
     expect(CALL(60, 010027) == 022, 146);
     expect(CALL(60, 022) == 027, 147);
+    expect(CALL(0x80000000u, ADDR(start), 4, 0, 0) == 0, 148);
     guarded_file_roundtrip();
     event_roundtrip();
     vm_and_timer_roundtrip();
