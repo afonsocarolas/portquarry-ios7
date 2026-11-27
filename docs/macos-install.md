@@ -20,3 +20,17 @@ make macos-package-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 在 10A403 上运行原版 Touch & Go 1.1 时，在 `Local App` 下可勾选试验性的 OpenGL ES 1、OpenAL 音效和 AudioQueue 背景音乐。 [iOS 6 游戏实测](ios6-network-games.md)
 
 固件、固件 key 和 iOS 应用均由测试者自行提供。程序临时挂载的根镜像只读，关掉模拟器窗口后自动卸载。会话日志位于 `~/Library/Logs/PortQuarry`，可在启动器中点按 `Show Log` 打开。
+
+## 构建 Developer ID 签名包
+
+本机钥匙串已有 Developer ID Application 签名身份时，可以单独构建一份带安全时间戳的 DMG。
+
+```sh
+uv run --managed-python --python 3.12.14 --script tools/package-macos.py \
+  --version 0.2.0 --sign-identity 'Developer ID Application: 你的签名身份'
+make macos-package-smoke \
+  MACOS_PACKAGE=build/dist-signed/PortQuarry-0.2.0-macOS-arm64.dmg \
+  FIRMWARE_ROOT=/path/to/10A403/mount
+```
+
+签名包写入 `build/dist-signed/`。主程序和模拟器使用 Hardened Runtime，只有运行 Unicorn 的进程启用 JIT 权限。向其他 Mac 分发前还需提交 Apple 公证并验证 Gatekeeper 能接受该包。 [Apple 公证说明](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/)

@@ -2,7 +2,7 @@
 # requires-python = "==3.12.14"
 # dependencies = ["pyinstaller==6.22.3", "unicorn==2.1.4", "pycryptodome==3.23.0"]
 # ///
-"""Build a local-test Apple Silicon disk image with a standalone PortQuarry app."""
+"""Build an Apple Silicon disk image with the standalone PortQuarry app."""
 import argparse
 import hashlib
 import platform
@@ -37,6 +37,9 @@ THIRD_PARTY = {
         '2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198',
     ),
 }
+MACHO_MAGIC = {bytes.fromhex(word) for word in (
+    'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe', 'cafebabe', 'cafebabf', 'bebafeca', 'bfbafeca',
+)}
 
 
 def run(*command):
@@ -62,7 +65,29 @@ def include_notices(destination):
         (destination / filename).write_bytes(data)
 
 
-def build(workspace, version):
+def sign_application(app, workspace, identity):
+    contents = app / 'Contents'
+    emulator = contents / 'MacOS' / 'PortQuarry'
+    if not identity:
+        run('/usr/bin/codesign', '--force', '--sign', '-', emulator)
+        run('/usr/bin/codesign', '--force', '--sign', '-', app)
+        return
+
+    signing = ('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp')
+    for item in sorted((contents / 'Frameworks').rglob('*')):
+        if item.is_symlink() or not item.is_file():
+            continue
+        with item.open('rb') as source:
+            if source.read(4) not in MACHO_MAGIC:
+                continue
+        run(*signing, item)
+    entitlements = workspace / 'emulator-entitlements.plist'
+    entitlements.write_bytes(plistlib.dumps({'com.apple.security.cs.allow-jit': True}))
+    run(*signing, '--options', 'runtime', '--entitlements', entitlements, emulator)
+    run(*signing, '--options', 'runtime', app)
+
+
+def build(workspace, version, identity):
     dist = workspace / 'dist'
     run(sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
         '--name', 'PortQuarry', '--osx-bundle-identifier', 'org.portquarry.PortQuarry',
@@ -83,13 +108,16 @@ def build(workspace, version):
                     CFBundleExecutable=launcher.name, LSMinimumSystemVersion='13.0')
     info.write_bytes(plistlib.dumps(metadata))
     include_notices(contents / 'Resources' / 'Third-Party Notices')
-    run('/usr/bin/codesign', '--force', '--sign', '-', contents / 'MacOS' / 'PortQuarry')
-    run('/usr/bin/codesign', '--force', '--sign', '-', app)
+    sign_application(app, workspace, identity)
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
     run(launcher, '--package-check')
     (staging / 'Applications').symlink_to('/Applications')
     image = workspace / f'PortQuarry-{version}-macOS-arm64.dmg'
     run('/usr/bin/hdiutil', 'create', '-format', 'UDZO', '-volname', 'PortQuarry', '-srcfolder', staging, image)
+    if identity:
+        run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp',
+            '--identifier', 'org.portquarry.PortQuarry.dmg', image)
+        run('/usr/bin/codesign', '--verify', '--strict', image)
     run('/usr/bin/hdiutil', 'verify', image)
     return image
 
@@ -97,18 +125,22 @@ def build(workspace, version):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True, help='bundle version as major.minor.patch')
-    parser.add_argument('--output', type=Path, default=ROOT / 'build' / 'dist')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--sign-identity', metavar='IDENTITY', help='Developer ID Application signing identity')
     args = parser.parse_args()
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         parser.error('build on an Apple Silicon Mac with an ARM64 Python')
     if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version) is None:
         parser.error('--version must be a numeric major.minor.patch version')
+    if args.sign_identity == '-':
+        parser.error('omit --sign-identity to build a local ad hoc test package')
+    output_directory = args.output or ROOT / 'build' / ('dist-signed' if args.sign_identity else 'dist')
 
     # Build outside synced folders, which can add Finder metadata to unsigned bundles.
     with TemporaryDirectory(prefix='portquarry-package-', dir='/tmp') as temporary:
-        image = build(Path(temporary).resolve(), args.version)
-        args.output.mkdir(parents=True, exist_ok=True)
-        output = args.output.resolve() / image.name
+        image = build(Path(temporary).resolve(), args.version, args.sign_identity)
+        output_directory.mkdir(parents=True, exist_ok=True)
+        output = output_directory.resolve() / image.name
         shutil.copyfile(image, output)
         with output.open('rb') as source:
             digest = hashlib.file_digest(source, 'sha256').hexdigest()
