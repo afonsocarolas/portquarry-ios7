@@ -1,0 +1,13 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/System/Library/Frameworks/OpenGLES.framework/OpenGLES'
+exports:
+  - targets: [ armv7-ios ]
+    objc-classes: [ EAGLContext ]
+    symbols: [ _glGetString, _glGenFramebuffersOES, _glBindFramebufferOES,
+               _glGenRenderbuffersOES, _glBindRenderbufferOES, _glRenderbufferStorageOES,
+               _glFramebufferRenderbufferOES, _glCheckFramebufferStatusOES, _glViewport,
+               _glClearColor, _glClear, _glEnableClientState, _glVertexPointer, _glColorPointer,
+               _glDrawArrays, _glReadPixels ]
+...

@@ -43,6 +43,7 @@ from firmware_profile import (
     BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, ios6_board_capabilities, read_firmware_profile,
 )
 from guest_files import GuestDirectory, GuestFiles
+from guest_gles import GuestGLES1, verify_gles_cache
 from guest_installation import (
     INSTALL_MESSAGE, INSTALL_SERVICE, INSTALL_XPC_CONNECT, INSTALL_XPC_MESSAGE, GuestInstallation,
     installation_xpc_data, installation_xpc_message,
@@ -292,7 +293,8 @@ class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
-                 app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=()):
+                 app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
+                 host_gles1=False):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -340,6 +342,7 @@ class Emulator:
         self.firmware = None
         self.configured = configured
         self.network = network
+        self.host_gles1 = host_gles1
         self.wifi = None
         self.trust_anchors = trust_anchors
         self.security_port = None
@@ -563,17 +566,28 @@ class Emulator:
             raise ValueError(f'{start_image.path}: no ARM LC_UNIXTHREAD entry')
         self.stack(stack_prefix, argv)
         self.log(f'entry {self.location(entry & ~1)}, sp=0x{self.cpu.reg_read(UC_ARM_REG_SP):08x}')
+        gles = None
         try:
             if self.network and self.device_info is not None:
                 self.load_trust_service()
-            if (self.firmware == IOS6 and dyld and main.entry and not self.stop_at_entry
-                    and (self.frame is not None or self.stop_on_notify == b'com.apple.springboard.bootedcleanly')):
+            start_renderer = (self.firmware == IOS6 and dyld and main.entry and not self.stop_at_entry
+                              and (self.frame is not None
+                                   or self.stop_on_notify == b'com.apple.springboard.bootedcleanly'))
+            if start_renderer:
                 prepare_ios6_renderer(self, self.guest_path(CACHE_PATH), main.entry)
+            if self.host_gles1:
+                if self.firmware != IOS6 or not dyld:
+                    raise ValueError('--host-gles1 requires a dynamic iPhone3,1 iOS 6.0 guest')
+                if not start_renderer:
+                    verify_gles_cache(self.guest_path(CACHE_PATH))
+                gles = GuestGLES1(self)
             self.execute(entry, limit)
         except UcError as exc:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
             raise ValueError(f'{self.location(pc)}: {exc}') from exc
         finally:
+            if gles is not None:
+                gles.close()
             if self.trust_service is not None:
                 self.trust_service.close()
             for file in set(self.files.values()):
@@ -2827,7 +2841,7 @@ class Emulator:
             self.log(f'IOSurface default framebuffer backing -> 0x{self.default_surface.address:x}')
         return self.default_surface.identifier
 
-    def present_display(self, layer_ids):
+    def present_display(self, layer_ids, *, from_gles=False):
         if any(identifier not in self.surfaces.surfaces for identifier in layer_ids):
             return False
         if self.frame is not None and len(layer_ids) == 1:
@@ -2837,7 +2851,7 @@ class Emulator:
                 painted = self.frame.capture(surface, self.cpu.mem_read)
                 if painted:
                     self.log(f'display submitted IOSurface {surface.identifier} to {self.frame.path}')
-                    if self.stop_on_frame:
+                    if self.stop_on_frame and (from_gles or not self.host_gles1):
                         self.reached_frame = True
                         self.cpu.emu_stop()
         return True
@@ -4376,6 +4390,7 @@ def main():
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--network', action='store_true', help='enable guest TCP/UDP networking through the host')
+    parser.add_argument('--host-gles1', action='store_true', help='translate supported iOS 6 GLES 1 calls through macOS CGL')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[],
                         help='add a PEM/DER CA for this guest process only')
     parser.add_argument('--frame', type=Path, help='write the latest full-size submitted display frame as a PNG')
@@ -4421,7 +4436,8 @@ def main():
         options = dict(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
                        stop_on_receive=stop_on_receive, frame_path=args.frame, stop_on_frame=args.stop_on_frame,
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
-                       configured=args.configured, timeout=args.timeout, network=args.network, trust_anchors=trust_anchors)
+                       configured=args.configured, timeout=args.timeout, network=args.network,
+                       trust_anchors=trust_anchors, host_gles1=args.host_gles1)
         if args.installed_app:
             from guest_app_bundle import inspect_app
 

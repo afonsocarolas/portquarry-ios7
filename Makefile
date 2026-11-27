@@ -104,6 +104,18 @@ render: build/graphics-probe
 build/graphics-probe: build/graphics.o build/graphics-traps.o guest/link/CoreGraphics.tbd guest/link/libSystem.B.tbd
 	xcrun ld -arch armv7 -ios_version_min 5.0 -bind_at_load -e _start $^ -o $@
 
+.PHONY: firmware-gles1-test
+firmware-gles1-test: build/gles1-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	$(PYTHON) --host-gles1 --timeout 20 --limit 120000000 --root "$(FIRMWARE_ROOT)" \
+		--argv0 /usr/bin/gles1-probe --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" $<
+
+build/gles1-probe: build/gles1-probe.o build/graphics-traps.o guest/link/OpenGLES.tbd guest/link/libobjc.A.tbd guest/link/libSystem.B.tbd
+	xcrun ld -arch armv7 -ios_version_min 6.0 -bind_at_load -e _start $^ -o $@
+
+build/gles1-probe.o: guest/gles1-probe.m | build
+	xcrun clang -target armv7-apple-ios6.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
+
 build/graphics.o: guest/graphics.c | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
 
