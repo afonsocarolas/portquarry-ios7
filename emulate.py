@@ -61,6 +61,7 @@ from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_plist15 import dumps as dumps_plist15, loads as loads_plist15
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
 from guest_openal import GuestOpenAL
+from guest_photo_privacy import TCC_SERVICE, XPC_REPLY, GuestPhotoPrivacy, entitled_to_guest_photos
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_uikit_window import install_uikit_window_capture
 from guest_dns import DNS_PATH, open_resolver
@@ -371,6 +372,7 @@ class Emulator:
         self.installation = None
         self.install_port = None
         self.web_bookmarks = None
+        self.photo_privacy = None
         self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None, initial_event=initial_event)
                            if input_fd is not None or initial_event is not None else None)
         self.display = None
@@ -552,6 +554,9 @@ class Emulator:
         self.process_path = os.fsencode(argv[0]) + b'\0'
         self.load_bootstrap_services(argv[0])
         self.load_device_info()
+        if self.firmware == IOS6 and entitled_to_guest_photos(self.process_path, main.data):
+            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port())
+            self.bootstrap_services[TCC_SERVICE] = self.photo_privacy.port
         for application in self.installed_apps:
             if self.installation is None:
                 raise ValueError('importing apps requires supported iOS firmware')
@@ -2994,6 +2999,8 @@ class Emulator:
                 self.installation.channels.pop(name, None)
             if self.web_bookmarks is not None:
                 self.web_bookmarks.close_channel(name)
+            if self.photo_privacy is not None:
+                self.photo_privacy.channels.pop(name, None)
             self.mach_timers.pop(name, None)
             self.send_once = {alias: port for alias, port in self.send_once.items() if port != name}
             self.notifications.remove_port(name)
@@ -3551,6 +3558,26 @@ class Emulator:
                 if self.web_bookmarks.request(remote, data[MSG_HEADER.size:], self.log):
                     return 0
                 return MACH_SEND_INVALID_DATA
+        if self.photo_privacy is not None:
+            if remote == self.photo_privacy.port and self.send_rights[remote]:
+                if bits != 0x80000013 or local or message_id != XPC_CONNECT:
+                    return MACH_SEND_INVALID_DATA
+                return self.open_xpc_channel(data[MSG_HEADER.size:], self.photo_privacy.channels)
+            if remote in self.photo_privacy.channels:
+                if not self.send_rights[remote]:
+                    return MACH_SEND_INVALID_DEST
+                if bits != 0x1513 or local not in self.receive_rights or message_id != XPC_MESSAGE:
+                    return MACH_SEND_INVALID_DATA
+                port = self.receive_rights[local]
+                if len(port.messages) >= port.queue_limit:
+                    return MACH_SEND_TIMED_OUT
+                try:
+                    payload = self.photo_privacy.reply(data[MSG_HEADER.size:], self.log)
+                except ValueError:
+                    return MACH_SEND_INVALID_DATA
+                reply = MSG_HEADER.pack(18 << 8, MSG_HEADER.size + len(payload), 0, local, 0, XPC_REPLY) + payload
+                self.enqueue_mach_message(port, reply)
+                return 0
         if remote == self.install_port and self.send_rights[remote]:
             if self.firmware == IOS6 and bits == 0x80000013 and not local and message_id == XPC_CONNECT:
                 return self.open_xpc_channel(data[MSG_HEADER.size:], self.installation.channels)
