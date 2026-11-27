@@ -8,12 +8,12 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | --- | --- |
 | 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、事件队列、pthread 同步、Mach 消息和端口集合，以及 ARM 工作线程复用 |
 | 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c`。继续执行后遇到 BSD 调用 41（`dup`） |
-| 原版 SpringBoard | 原版 CoreAnimation 渲染线程收到 Mach 消息 `40001`。UIKit 状态栏、输入和 watchdog 服务完成 check-in，SpringBoard 读取 `N90AP.plist` 和原版 UIKit artwork，创建来宾缓存与偏好文件，并注册 `SpringBoard` 服务 |
+| 原版 SpringBoard | 原版 CoreAnimation 打开虚拟 `AppleM2CLCD`，查询 640 × 960 尺寸并与 SpringBoard 交换 Mach 渲染数据。SpringBoard 读取原版 `N90AP.plist` 和 UIKit artwork，并生成 640 × 960 的壁纸缓存 |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
 
-SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。显示主屏仍需要实现 IOKit 的显示服务、IOSurface 和窗口输出。上图是离屏绘图探针的实际输出。
+SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。虚拟显示设备支持查询标识和尺寸。显示主屏仍需要实现 IOSurface、帧提交和窗口输出。上图是离屏绘图探针的实际输出。
 
 来宾通过进程内 Unix 域套接字查询固件标识。对 iOS 数据卷的写入保存在临时目录中，进程退出后清理。固件保持只读。
 
@@ -24,7 +24,7 @@ SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个�
 ```sh
 make test
 make firmware-smoke FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
-make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount ENTRY_FLAG=
+make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount ENTRY_FLAG= GUEST_TIMEOUT=60
 ```
 
 `firmware-smoke` 验证两个原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`，并把像素校验通过的探针帧保存到 `build/coregraphics.png`。`make render FIRMWARE_ROOT=…` 可单独生成这张图。最后一条命令让 SpringBoard 继续执行，并输出后续调用的轨迹。临时挂载消失后，可以按下面的步骤重新准备固件。

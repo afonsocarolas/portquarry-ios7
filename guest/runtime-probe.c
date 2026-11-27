@@ -110,7 +110,67 @@ static void allocate_roundtrip(void) {
     volatile u32 *page = (u32 *)address;
     expect(!page[0] && !page[1023], 97);
     page[1023] = 0xcafe;
-    expect(page[1023] == 0xcafe && CALL(-13, task, address, 4096) == 0, 98);
+    u32 target;
+    expect(CALL(-11, task, ADDR(&target), 4096, 1) == 0, 118);
+    u32 message[16] = {0x1513, 44, task, CALL(-26, 0), 0, 3808, 0, 1, address, 4096, target};
+    expect(CALL(-31, ADDR(message), 3, 44, sizeof message, message[3], 0, 0) == 0
+           && message[5] == 3908 && !message[8] && ((u32 *)target)[1023] == 0xcafe, 119);
+    expect(CALL(-15, task, address, 4096, 1, 1) == 0 && CALL(-15, task, address, 4096, 0, 3) == 2, 120);
+    expect(page[1023] == 0xcafe && CALL(-13, task, address, 4096) == 0 && CALL(-13, task, target, 4096) == 0, 98);
+}
+
+static void shared_memory_roundtrip(void) {
+    static const char name[] = "portquarry-probe";
+    int writer = CALL(266, ADDR(name), 0xa02, 0600);
+    expect(writer >= 3 && CALL(201, writer, 4096, 0) == 0, 99);
+    volatile u32 *first = (u32 *)CALL(197, 0, 4096, 3, 1, writer, 0, 0);
+    expect(ADDR(first) != (u32)-1, 100);
+    int reader = CALL(266, ADDR(name), 0, 0);
+    expect(reader >= 3 && CALL(197, 0, 4096, 3, 1, reader, 0, 0) == -1, 101);
+    volatile const u32 *second = (const u32 *)CALL(197, 0, 4096, 1, 1, reader, 0, 0);
+    expect(ADDR(second) != (u32)-1 && second != first && !second[0], 102);
+    expect(CALL(131, writer, 2) == 0 && CALL(131, reader, 5) == -1, 106);
+    expect(CALL(131, writer, 8) == 0 && CALL(131, reader, 5) == 0, 107);
+    first[2] = 0x9865;
+    expect(second[2] == 0x9865, 103);
+    expect(CALL(267, ADDR(name)) == 0 && CALL(266, ADDR(name), 0, 0) == -1, 104);
+    first[2] = 0x1234;
+    expect(second[2] == 0x1234 && CALL(6, reader) == 0 && CALL(6, writer) == 0, 105);
+}
+
+static void local_mach_roundtrip(void) {
+    u32 task = CALL(-28, 0);
+    u32 service = CALL(-26, 0);
+    u32 reply = CALL(-26, 0);
+    expect(CALL(-21, task, service, service, 20) == 0, 108);
+    request[0] = 0x1513;
+    request[1] = 24;
+    request[2] = service;
+    request[3] = reply;
+    request[4] = 0;
+    request[5] = 801;
+    expect(CALL(-31, ADDR(request), 1, 24, 0, 0, 0, 0) == 0, 109);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, service, 0, 0) == 0, 110);
+    u32 alias = request[2];
+    expect(alias && alias != reply && request[0] == 0x1112 && request[3] == service, 111);
+    u32 source;
+    expect(CALL(-11, task, ADDR(&source), 4096, 1) == 0, 115);
+    *(u32 *)source = 0x0ddcafe;
+    request[0] = 0x80000012;
+    request[1] = 40;
+    request[3] = 0;
+    request[5] = 901;
+    request[6] = 1;
+    request[7] = source;
+    request[8] = 4;
+    request[9] = 0x01000101;
+    expect(CALL(-31, ADDR(request), 1, 40, 0, 0, 0, 0) == 0, 112);
+    expect(CALL(-31, ADDR(request), 1, 40, 0, 0, 0, 0) == 0x10000003, 113);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, reply, 0, 0) == 0
+           && request[3] == reply && request[5] == 901, 114);
+    expect(request[6] == 1 && request[7] != source && request[8] == 4
+           && *(u32 *)request[7] == 0x0ddcafe, 116);
+    expect(CALL(-13, task, request[7], 4) == 0, 117);
 }
 
 static u32 create_semaphore(u32 initial) {
@@ -238,6 +298,8 @@ void start(void) {
     vm_and_timer_roundtrip();
     mach_timer_roundtrip();
     allocate_roundtrip();
+    shared_memory_roundtrip();
+    local_mach_roundtrip();
     semaphore_roundtrip();
     static const char message[] = "PASS: Darwin event queues, Mach IPC, and ARM pthread synchronization\n";
     guest_write(1, message, sizeof message - 1);

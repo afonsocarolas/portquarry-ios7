@@ -53,6 +53,8 @@ test: demo build/workqueue-probe build/runtime-probe
 	$(PYTHON) --trace build/runtime-probe
 	uv run python tests/check_lockdown.py
 	uv run python tests/check_guest_files.py
+	uv run python tests/check_mobile_display.py
+	uv run python tests/check_guest_notify.py
 
 build/workqueue-probe: build/workqueue-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
