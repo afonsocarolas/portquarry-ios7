@@ -15,8 +15,9 @@ TOUCH_PHASES = {b'down': 1, b'move': 2, b'up': 6, b'cancel': 8}
 
 
 class GuestInput:
-    def __init__(self, descriptor):
+    def __init__(self, descriptor, app_exit=None):
         self.descriptor = descriptor
+        self.app_exit = app_exit
         self.buffer = b''
         self.pending = deque()
         self.touch_active = False
@@ -34,7 +35,17 @@ class GuestInput:
         if len(self.buffer) > 128:
             self.buffer = b''
         for line in lines:
-            if len(line) <= 128 and (event := self.encode(line.split())) is not None:
+            if len(line) > 128:
+                continue
+            fields = line.split()
+            if len(fields) == 3 and fields[0] == b'app_exit' and self.app_exit is not None:
+                try:
+                    pid, status = map(int, fields[1:])
+                except ValueError:
+                    continue
+                if 0 < pid <= 32767 and 0 <= status <= 0xffff:
+                    self.app_exit(pid, status)
+            elif (event := self.encode(fields)) is not None:
                 self.pending.append(event)
 
     def encode(self, fields):

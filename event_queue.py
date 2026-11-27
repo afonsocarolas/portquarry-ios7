@@ -9,6 +9,7 @@ KEVENT32 = struct.Struct('<IhHIiI')
 KEVENT64 = struct.Struct('<QhHIqQQQ')
 TIMESPEC32 = struct.Struct('<ii')
 EVFILT_READ = -1
+EVFILT_PROC = -5
 EVFILT_TIMER = -7
 EVFILT_MACHPORT = -8
 EVFILT_FS = -9
@@ -23,6 +24,10 @@ EV_CLEAR = 0x0020
 EV_RECEIPT = 0x0040
 EV_DISPATCH = 0x0080
 EV_ERROR = 0x4000
+EV_EOF = 0x8000
+NOTE_EXIT = 0x80000000
+NOTE_REAP = 0x10000000
+NOTE_EXITSTATUS = 0x04000000
 NOTE_VM_PRESSURE = 0x80000000
 MAX_EVENTS = 1024
 
@@ -67,17 +72,26 @@ class QueueNote:
     delivered: bool = False
 
 
+@dataclass
+class ProcessNote:
+    interest: int
+    udata: int
+    enabled: bool = True
+
+
 class EventQueue:
-    def __init__(self, port_sets, mach_event, descriptor):
+    def __init__(self, port_sets, mach_event, descriptor, processes):
         self.backend = select.kqueue()
         self.layout = None
         self.vm_notes = {}
         self.mach_notes = {}
         self.fs_notes = set()
         self.read_notes = {}
+        self.process_notes = {}
         self.port_sets = port_sets
         self.mach_event = mach_event
         self.descriptor = descriptor
+        self.processes = processes
 
     def close(self):
         self.backend.close()
@@ -91,7 +105,14 @@ class EventQueue:
         vm = sum(bool(note.pending) for note in self.vm_notes.values() if note.enabled)
         mach = sum(self.mach_event(name) is not None for name, note in self.mach_notes.items() if note.enabled)
         nested = sum(bool(count) for _, _, count in self.ready_child_queues())
-        return vm + mach + nested + bool(select.select([self.backend], [], [], 0)[0])
+        processes = sum(1 for _ in self.exited_processes())
+        return vm + mach + nested + processes + bool(select.select([self.backend], [], [], 0)[0])
+
+    def exited_processes(self):
+        for pid, note in self.process_notes.items():
+            interest = note.interest & (NOTE_EXIT | NOTE_REAP | NOTE_EXITSTATUS)
+            if note.enabled and interest and (status := self.processes.get(pid)) is not None:
+                yield pid, note, interest, status
 
     def backend_descriptors(self):
         return {queue.fileno() for queue in self.nested_queues(enabled_only=True) if not queue.backend.closed}
@@ -151,6 +172,8 @@ class EventQueue:
             return self.change_mach_port(ident, flags, fflags, udata)
         if filt == EVFILT_READ:
             return self.change_queue_read(ident, flags, fflags, udata)
+        if filt == EVFILT_PROC:
+            return self.change_proc(ident, flags, fflags, udata)
         if filt == EVFILT_FS:
             # The guest's system and data mounts stay attached for its lifetime.
             if flags & EV_DELETE:
@@ -168,6 +191,28 @@ class EventQueue:
             raise ValueError(f'unsupported kevent filter {filt}')
         change = select.kevent(ident, filt, flags | EV_RECEIPT, fflags, data, udata)
         return self.backend.control([change], 1, 0)[0].data
+
+    def change_proc(self, pid, flags, fflags, udata):
+        note = self.process_notes.get(pid)
+        if flags & EV_DELETE:
+            if note is None:
+                return errno.ENOENT
+            del self.process_notes[pid]
+            return 0
+        if flags & EV_ADD:
+            if fflags & 0x07:  # The historical NOTE_TRACK, NOTE_TRACKERR and NOTE_CHILD flags.
+                return errno.ENOTSUP
+            if pid not in self.processes or self.processes[pid] is not None:
+                return errno.ESRCH
+            note = ProcessNote(fflags, udata)
+            self.process_notes[pid] = note
+        elif note is None:
+            return errno.ENOENT
+        if flags & EV_ENABLE:
+            note.enabled = True
+        if flags & EV_DISABLE:
+            note.enabled = False
+        return 0
 
     def change_mach_port(self, ident, flags, fflags, udata):
         current = self.mach_notes.get(ident)
@@ -283,6 +328,14 @@ class EventQueue:
                 del self.mach_notes[ident]
             elif note.flags & EV_DISPATCH:
                 note.enabled = False
+        for pid, note, interest, status in tuple(self.exited_processes()):
+            if count == capacity:
+                break
+            flags = EV_CLEAR | EV_EOF | EV_ONESHOT
+            data = status if interest & NOTE_EXITSTATUS else 0
+            self.write(cpu, address, count, (pid, EVFILT_PROC, flags, interest, data, note.udata))
+            count += 1
+            del self.process_notes[pid]
         if count < capacity:
             for fd, note, pending in tuple(self.ready_child_queues()):
                 self.write(cpu, address, count, (fd, EVFILT_READ, note.flags, 0, pending, note.udata))

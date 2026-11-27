@@ -281,6 +281,7 @@ class Emulator:
         self.purgeable_memory = {}
         self.bootstrap_services = {}
         self.launch_jobs = {}
+        self.guest_processes = {pid: None}
         self.launch_job = launch_job
         self.io_registry = {}
         self.io_devices = {}
@@ -292,7 +293,7 @@ class Emulator:
         self.configured = configured
         self.installation = None
         self.install_port = None
-        self.host_input = GuestInput(input_fd) if input_fd is not None else None
+        self.host_input = GuestInput(input_fd, self.app_exited if launch_job else None) if input_fd is not None else None
         self.display = None
         self.surfaces = None
         self.default_surface = None
@@ -1320,7 +1321,7 @@ class Emulator:
                 fd = self.free_fd()
                 if fd is None:
                     return errno.EMFILE, True
-                self.files[fd] = EventQueue(self.port_sets, self.mach_port_event, self.files.get)
+                self.files[fd] = EventQueue(self.port_sets, self.mach_port_event, self.files.get, self.guest_processes)
                 self.file_status[fd] = 2
                 self.log(f'BSD kqueue() -> {fd}')
                 return fd, False
@@ -1367,6 +1368,9 @@ class Emulator:
                 return errno.ENOSYS, True
             case 428:  # audit_session_self, no guest audit session
                 return 0, False
+            case 435:  # pid_hibernate requires the kernel's process freezer.
+                self.log('BSD pid_hibernate() -> ENOTSUP')
+                return errno.ENOTSUP, True
         registers = ', '.join(f'0x{value:x}' for value in args[:4])
         raise ValueError(f'{self.location(self.trap_pc)}: unsupported BSD syscall {syscall} ({registers})')
 
@@ -2110,9 +2114,28 @@ class Emulator:
             raise ValueError('--configured requires mounted iPhone3,1 firmware 5.0 (9A334)')
         self.device_info.update(ActivationState='Activated', BrickState=False)
         self.io_devices[KEY_STORE_PATH] = GuestKeyStore()
-        path = '/var/mobile/Library/Preferences/com.apple.purplebuddy.plist'
-        with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
-            plistlib.dump({'SetupDone': True}, preference)
+        preferences = {
+            'com.apple.purplebuddy': {'SetupDone': True},
+            # Keep the virtual panel available and skip background jobs that need telephony and mail services.
+            'com.apple.springboard': {
+                'SBDisableCABlanking': True,
+                'SBDisableIdleSleep': True,
+                'SBDisableMailAutoLaunch': True,
+                'SBDisablePhoneAutoLaunch': True,
+                'SBDisablePhoneRelaunch': True,
+            },
+        }
+        for domain, values in preferences.items():
+            path = f'/var/mobile/Library/Preferences/{domain}.plist'
+            with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
+                plistlib.dump(values, preference)
+
+    def app_exited(self, pid, status):
+        for label, job in self.launch_jobs.copy().items():
+            if pid != self.pid and job.get('PID') == pid:
+                self.guest_processes[pid] = status
+                del self.launch_jobs[label]
+                self.log(f'guest app {pid} exited with wait status {status}')
 
     def handle_launch_request(self, request):
         if request == 'GetJobs':
@@ -2135,6 +2158,7 @@ class Emulator:
                 pid = self.launch_job(label, argv[0], self.shared_memory)
                 if pid > 0:
                     self.launch_jobs[label] = {'Label': label, 'PID': pid, 'Program': argv[0]}
+                    self.guest_processes[pid] = None
                     return 0
             return errno.ENOTSUP
         return errno.ENOTSUP

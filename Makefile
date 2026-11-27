@@ -75,6 +75,7 @@ build/graphics-traps.o: guest/graphics-traps.s | build
 test: demo build/workqueue-probe build/runtime-probe
 	$(PYTHON) --trace build/workqueue-probe
 	$(PYTHON) --trace build/runtime-probe
+	uv run python tests/check_event_queue.py
 	uv run python tests/check_lockdown.py
 	uv run python tests/check_guest_files.py
 	uv run python tests/check_mobile_display.py

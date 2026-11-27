@@ -33,7 +33,7 @@ def main():
     app_frame = app_directory / 'settings.png'
     app = None
     app_visible = False
-    app_pid = 43
+    app_pid = 42
 
     root = tk.Tk()
     root.title('PortQuarry')
@@ -69,23 +69,28 @@ def main():
     requests = bytearray()
 
     def launch(request):
-        nonlocal app, app_visible
+        nonlocal app, app_pid, app_visible
         if (request.get('program') != SETTINGS
                 or not request.get('label', '').startswith('UIKitApplication:com.apple.Preferences[')):
             return 0
         capabilities = bytes.fromhex(request['capabilities'])
         if not 0 < len(capabilities) <= 32 * 1024:
             return 0
-        if app is None or app.poll() is not None:
+        reap_app()
+        if app is None:
+            if app_pid >= 32767:
+                return 0
+            pid = app_pid + 1
             seed = app_directory / 'capabilities.bin'
             seed.write_bytes(capabilities)
             app_frame.unlink(missing_ok=True)
             app_command = [sys.executable, str(Path(__file__).with_name('system_app.py')), '--root', str(firmware),
-                           '--capabilities', str(seed), '--frame', str(app_frame), '--guest-pid', str(app_pid),
+                           '--capabilities', str(seed), '--frame', str(app_frame), '--guest-pid', str(pid),
                            '--input-stdin', '--timeout', str(args.timeout)]
             if args.trace:
                 app_command.append('--trace')
             app = subprocess.Popen(app_command, stdin=subprocess.PIPE)
+            app_pid = pid
         app_visible = True
         return app_pid
 
@@ -118,6 +123,14 @@ def main():
         except BrokenPipeError:
             pass
 
+    def reap_app():
+        nonlocal app, app_visible
+        if app is not None and (code := app.poll()) is not None:
+            status = (code & 0xff) << 8 if code >= 0 else -code
+            send(f'app_exit {app_pid} {status}\n', guest)
+            app = None
+            app_visible = False
+
     def button(name):
         nonlocal app_visible
         if app_visible:
@@ -146,8 +159,7 @@ def main():
                 poll_launches()
             except OSError:
                 pass
-        if app is not None and app.poll() is not None:
-            app_visible = False
+        reap_app()
         source = app_frame if app_visible and app_frame.exists() else frame
         if source.exists() and (stamp := (source, source.stat().st_mtime_ns)) != seen:
             try:
