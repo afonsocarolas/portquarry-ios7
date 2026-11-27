@@ -48,7 +48,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-smoke firmware-ios6-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
-firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot render firmware-dns-test settings-first-frame settings-interaction-smoke
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke
 	uv run python tests/check_settings_frame.py "$(SETTINGS_FRAME)"
 
 .PHONY: settings-first-frame settings-simulator settings-interaction-smoke
@@ -150,7 +150,7 @@ build/dns-probe.o: guest/dns-probe.c | build
 
 .PHONY: firmware-trust-test
 firmware-trust-test: build/trust-probe
-	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	uv run --with unicorn==2.1.4 python tests/check_firmware_trust.py "$(FIRMWARE_ROOT)" "$<"
 
 build/trust-probe: build/trust-probe.o build/network-traps.o guest/link/libSystem.B.tbd guest/link/CoreFoundation-trust.tbd guest/link/Security.tbd

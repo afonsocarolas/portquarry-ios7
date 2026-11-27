@@ -51,7 +51,7 @@ int network_test(int argc, const char **argv) {
         return 100 + (-status % 100);
     if (result != (u32)(argv[3][0] - '0'))
         return 10 + result;
-    static const char pass[] = "PASS: iOS 5 Security.framework received the expected trust decision\n";
+    static const char pass[] = "PASS: guest Security.framework received the expected trust decision\n";
     net_call(4, (u32[7]){1, (u32)pass, sizeof pass - 1});
     return 0;
 }

@@ -1,4 +1,4 @@
-"""A limited iOS 5 securityd certificate evaluation service."""
+"""Certificate evaluation for the original iOS 5 and iOS 6 securityd clients."""
 import ctypes as c
 import datetime
 import hashlib
@@ -22,8 +22,10 @@ TRUST_UNSPECIFIED = 4
 TRUST_FATAL_FAILURE = 6
 MAX_TRUST_BYTES = 256 * 1024
 MAX_CERTIFICATES = 32
-SECURITYD_SHA256 = '6dfa0c64267e54bafbe5f9bb26bafa9fcf84966fe7f74357db32eccc399a829e'
-ANCHOR_OFFSETS = range(0x48bec, 0x49480, 12)
+SECURITYD_ANCHOR_TABLES = {
+    '6dfa0c64267e54bafbe5f9bb26bafa9fcf84966fe7f74357db32eccc399a829e': (0x48bec, 0x49480),  # 9A334
+    '83f01d391887774fe9026e36b9f7dca409f0c5c17f7b222f0243c60aaf76bb70': (0x4a04c, 0x4a8e0),  # 10A403
+}
 APPLE_EPOCH = datetime.datetime(2001, 1, 1)
 # Option keys are the exact policy emitted by SecPolicyCreateSSL in 9A334.
 # The misspelling of BasicContraints is part of the historical wire format.
@@ -39,17 +41,19 @@ TRUST_SLOTS = threading.BoundedSemaphore(8)
 
 
 def firmware_anchors(path):
-    # This build's SecSystemAnchorSource reads these records from securityd's __DATA.
+    # SecSystemAnchorSource reads these fixed-build records from securityd's __DATA.
     data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != SECURITYD_SHA256:
-        raise ValueError('unrecognized iOS 5 securityd anchor table')
+    table = SECURITYD_ANCHOR_TABLES.get(hashlib.sha256(data).hexdigest())
+    if table is None:
+        raise ValueError('unrecognized securityd anchor table')
+    start, end = table
     anchors = []
-    for offset in ANCHOR_OFFSETS:
+    for offset in range(start, end, 12):
         _, size, address = struct.unpack_from('<3I', data, offset)
         position = address - 0x1000  # __TEXT VM base from this fixed Mach-O build.
         anchor = data[position:position + size]
         if anchor[:2] != b'\x30\x82' or int.from_bytes(anchor[2:4], 'big') + 4 != size:
-            raise ValueError('invalid iOS 5 securityd anchor record')
+            raise ValueError('invalid securityd anchor record')
         anchors.append(anchor)
     return tuple(anchors)
 
