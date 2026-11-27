@@ -43,6 +43,7 @@ from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
 from firmware_profile import (
     BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, ios6_board_capabilities, read_firmware_profile,
 )
+from guest_audio_queue import GuestAudioQueue
 from guest_files import GuestDirectory, GuestFiles
 from guest_gles import GuestGLES1
 from guest_installation import (
@@ -307,7 +308,7 @@ class Emulator:
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
-                 host_gles1=False, initial_event=None, host_openal=False):
+                 host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -358,6 +359,8 @@ class Emulator:
         self.network = network
         self.host_gles1 = host_gles1
         self.host_openal = host_openal
+        self.host_audioqueue = host_audioqueue
+        self.audio_queue = None
         self.wifi = None
         self.trust_anchors = trust_anchors
         self.security_port = None
@@ -599,21 +602,28 @@ class Emulator:
                 prepare_ios6_renderer(self, self.guest_path(CACHE_PATH), main.entry)
                 if self.frame is not None:
                     install_uikit_window_capture(self, main.path)
-            if self.host_gles1 or self.host_openal:
-                option = '--host-gles1' if self.host_gles1 else '--host-openal'
+            host_adapters = [option for enabled, option in (
+                (self.host_gles1, '--host-gles1'), (self.host_openal, '--host-openal'),
+                (self.host_audioqueue, '--host-audioqueue'),
+            ) if enabled]
+            if host_adapters:
                 if self.firmware != IOS6 or not dyld:
-                    raise ValueError(f'{option} requires a dynamic iPhone3,1 iOS 6.0 guest')
+                    raise ValueError(f'{", ".join(host_adapters)} requires a dynamic iPhone3,1 iOS 6.0 guest')
                 if not start_renderer:
-                    verify_ios6_cache(self.guest_path(CACHE_PATH), option)
+                    verify_ios6_cache(self.guest_path(CACHE_PATH), ', '.join(host_adapters))
                 if self.host_gles1:
                     gles = GuestGLES1(self)
                 if self.host_openal:
                     audio = GuestOpenAL(self)
+                if self.host_audioqueue:
+                    self.audio_queue = GuestAudioQueue(self)
             self.execute(entry, limit)
         except UcError as exc:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
             raise ValueError(f'{self.location(pc)}: {exc}') from exc
         finally:
+            if self.audio_queue is not None:
+                self.audio_queue.close()
             if audio is not None:
                 audio.close()
             if gles is not None:
@@ -662,6 +672,8 @@ class Emulator:
         while True:
             self.deliver_host_events()
             self.deliver_trust_replies()
+            if self.audio_queue is not None:
+                self.audio_queue.deliver()
             self.expire_mach_timers()
             self.wake_event_waiters()
             self.wake_descriptor_waiters()
@@ -702,7 +714,8 @@ class Emulator:
             thread.yielded = False
             pending_wake = (self.event_waiters or self.selection_waiters or self.socket_waiters
                             or self.host_input or self.thread_deadlines()
-                            or (self.trust_service is not None and self.trust_service.pending))
+                            or (self.trust_service is not None and self.trust_service.pending)
+                            or (self.audio_queue is not None and self.audio_queue.active))
             quantum = min(limit, THREAD_QUANTUM) if self.ready or pending_wake else limit
             self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
             if self.exit_status is not None or self.reached_checkpoint():
@@ -746,6 +759,8 @@ class Emulator:
         read_filter, write_filter = select.KQ_FILTER_READ, select.KQ_FILTER_WRITE
         if self.trust_service is not None and self.trust_service.pending:
             backends.add((self.trust_service.fileno(), read_filter))
+        if self.audio_queue is not None and self.audio_queue.active:
+            backends.add((self.audio_queue.fileno(), read_filter))
         if self.host_input is not None and not self.host_input.pending and self.host_input.descriptor is not None:
             backends.add((self.host_input.descriptor, read_filter))
         for thread in self.event_waiters:
@@ -3864,11 +3879,13 @@ class Emulator:
         port.messages.append((self.message_sequence, message, kernel))
         self.message_sequence += 1
 
-    def post_mach_notification(self, name, token):
+    def post_mach_notification(self, name, token, payload=b''):
         port = self.receive_rights.get(name)
-        if port is not None and len(port.messages) < port.queue_limit:
-            message = MSG_HEADER.pack(17 << 8, MSG_HEADER.size, 0, name, 0, token)
-            self.enqueue_mach_message(port, message, kernel=True)
+        if port is None or len(port.messages) >= port.queue_limit:
+            return False
+        header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(payload), 0, name, 0, token)
+        self.enqueue_mach_message(port, header + payload, kernel=True)
+        return True
 
     def post_port_notification(self, recipient, identifier, value):
         port = self.receive_rights.get(recipient)
@@ -4554,6 +4571,7 @@ def main():
     parser.add_argument('--network', action='store_true', help='enable guest TCP/UDP networking through the host')
     parser.add_argument('--host-gles1', action='store_true', help='translate supported iOS 6 GLES 1 calls through macOS CGL')
     parser.add_argument('--host-openal', action='store_true', help='play supported iOS 6 OpenAL effects through macOS')
+    parser.add_argument('--host-audioqueue', action='store_true', help='play supported iOS 6 AudioQueue buffers through macOS')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[],
                         help='add a PEM/DER CA for this guest process only')
     parser.add_argument('--frame', type=Path, help='write the latest full-size submitted display frame as a PNG')
@@ -4600,7 +4618,8 @@ def main():
                        stop_on_receive=stop_on_receive, frame_path=args.frame, stop_on_frame=args.stop_on_frame,
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
                        configured=args.configured, timeout=args.timeout, network=args.network,
-                       trust_anchors=trust_anchors, host_gles1=args.host_gles1, host_openal=args.host_openal)
+                       trust_anchors=trust_anchors, host_gles1=args.host_gles1, host_openal=args.host_openal,
+                       host_audioqueue=args.host_audioqueue)
         if args.installed_app:
             from guest_app_bundle import inspect_app
 

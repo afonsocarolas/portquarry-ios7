@@ -145,6 +145,18 @@ build/openal-probe: build/openal-probe.o build/graphics-traps.o guest/link/OpenA
 build/openal-probe.o: guest/openal-probe.c | build
 	xcrun clang -target armv7-apple-ios6.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
 
+.PHONY: firmware-audioqueue-test
+firmware-audioqueue-test: build/audioqueue-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	$(PYTHON) --trace --host-audioqueue --timeout 20 --limit 120000000 --root "$(FIRMWARE_ROOT)" \
+		--argv0 /usr/bin/audioqueue-probe --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" $<
+
+build/audioqueue-probe: build/audioqueue-probe.o build/graphics-traps.o guest/link/AudioToolbox-queue.tbd guest/link/CoreFoundation-queue.tbd guest/link/libSystem.B.tbd
+	xcrun ld -arch armv7 -ios_version_min 6.0 -bind_at_load -e _start $^ -o $@
+
+build/audioqueue-probe.o: guest/audioqueue-probe.c | build
+	xcrun clang -target armv7-apple-ios6.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
+
 .PHONY: test
 test: demo build/workqueue-probe build/runtime-probe network-test
 	$(PYTHON) --trace build/workqueue-probe

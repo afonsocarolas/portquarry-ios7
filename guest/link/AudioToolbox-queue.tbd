@@ -1,0 +1,11 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox'
+exports:
+  - targets: [ armv7-ios ]
+    symbols: [ _AudioQueueNewOutput, _AudioQueueAllocateBuffer, _AudioQueueEnqueueBuffer,
+               _AudioQueueStart, _AudioQueueStop, _AudioQueueDispose, _AudioQueueSetParameter,
+               _AudioQueueGetCurrentTime, _AudioQueueGetProperty, _AudioQueueAddPropertyListener,
+               _AudioQueueRemovePropertyListener ]
+...
