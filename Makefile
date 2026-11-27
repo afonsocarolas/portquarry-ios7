@@ -10,11 +10,13 @@ APP_FRAME ?= build/ios5-app.png
 SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 
-.PHONY: demo launchd springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen simulator
+.PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen simulator
 demo: $(GUEST)
 	$(PYTHON) --trace $(GUEST)
 
 launchd: GUEST_PATH = /sbin/launchd
+backboardd: GUEST_PATH = /usr/libexec/backboardd
+settings-entry: GUEST_PATH = /Applications/Preferences.app/Preferences
 springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen: GUEST_PATH = /System/Library/CoreServices/SpringBoard.app/SpringBoard
 springboard-render-smoke: ENTRY_FLAG = --stop-on-receive 40001 com.apple.CoreAnimation.render-server
 springboard-first-frame: ENTRY_FLAG = --stop-on-frame --frame "$(FRAME)"
@@ -23,8 +25,8 @@ springboard-lock-screen: ENTRY_FLAG = --configured --stop-on-frame --frame "$(LO
 springboard-first-frame springboard-boot springboard-lock-screen: GUEST_TIMEOUT = $(FRAME_TIMEOUT)
 springboard-first-frame springboard-lock-screen: | build
 
-launchd springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen:
-	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen:
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	$(PYTHON) --trace --limit 120000000 --timeout $(GUEST_TIMEOUT) $(ENTRY_FLAG) --root "$(FIRMWARE_ROOT)" \
 		--argv0 "$(GUEST_PATH)" --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" "$(FIRMWARE_ROOT)$(GUEST_PATH)"
 
@@ -41,8 +43,9 @@ build/abi-probe.o: guest/abi-probe.s | build
 $(GUEST): build/abi-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
 
-.PHONY: firmware-smoke render
+.PHONY: firmware-smoke firmware-ios6-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
+firmware-ios6-smoke: launchd backboardd springboard settings-entry render firmware-dns-test
 
 .PHONY: settings-first-frame settings-simulator
 settings-first-frame: | build
@@ -67,7 +70,7 @@ app-simulator: check-app-input | build
 	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(APP_FRAME)" --run-app "$(APP)" $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
 
 render: build/graphics-probe
-	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	@set -e; frame=$$(mktemp build/coregraphics.XXXXXX); \
 		trap 'rm -f "$$frame" "$$frame.png"' EXIT; \
 		$(PYTHON) --trace --limit 120000000 --root "$(FIRMWARE_ROOT)" \
@@ -127,7 +130,7 @@ build/network-traps.o: guest/network-traps.s | build
 DNS_HOST ?= example.com
 .PHONY: firmware-dns-test
 firmware-dns-test: build/dns-probe
-	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	uv run --with unicorn==2.1.4 python tests/check_firmware_dns.py "$(FIRMWARE_ROOT)" "$<" "$(DNS_HOST)"
 
 build/dns-probe: build/dns-probe.o build/network-traps.o guest/link/libSystem-dns.tbd

@@ -1,6 +1,6 @@
 # PortQuarry
 
-PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通过 Unicorn 执行 iPhone 4 (GSM) 的 ARMv7 用户态程序，复用原版 iOS 5.0 (9A334) 的 `dyld` 和共享缓存。Python 实现启动栈、部分 Darwin BSD 调用、Mach port 和几条 MIG 消息。实验由挂载的固件读取程序和框架，来宾代码由 Unicorn 执行。
+PortQuarry 是一个早期 iOS 用户态模拟实验。在 Apple Silicon 上，通过 Unicorn 执行 iPhone 4（GSM）的 ARM 用户态程序，复用原版固件的 `dyld` 和共享缓存。Python 实现启动栈、部分 Darwin BSD 调用、Mach 端口和系统服务消息。iOS 5.0（9A334）提供可操作的锁屏和主屏，iOS 6.0（10A403）正在接入。
 
 ## 实测
 
@@ -106,8 +106,26 @@ make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 
 本机实测的根镜像 `SystemVersion.plist` 显示 `5.0 (9A334)`。固件和 Apple 二进制位于工作目录之外。
 
+## iOS 6.0 实验
+
+同一款 iPhone 4 GSM 可加载原版 iOS 6.0（10A403）的 ARMv7 共享缓存。实测 `launchd`、`backboardd`、SpringBoard 和「设置」均进入原始程序入口，原版 CoreGraphics 像素校验以及 libSystem DNS 查询也通过。
+
+iOS 6 的启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。界面层把显示与触摸服务交给独立的 `backboardd`。两个版本可以共用 CPU 执行和多数文件系统接口，iOS 6 的跨进程 Core Animation 渲染仍在接入。
+
+```sh
+ios6_dir=$(mktemp -d /tmp/portquarry-ios6.XXXXXX)
+curl -fL 'https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw' \
+  -o "$ios6_dir/firmware.ipsw"
+uv run --script prepare_firmware.py "$ios6_dir/firmware.ipsw" "$ios6_dir/root.dmg"
+mkdir "$ios6_dir/mount"
+hdiutil attach -readonly -nobrowse -noautofsck -mountpoint "$ios6_dir/mount" "$ios6_dir/root.dmg"
+make firmware-ios6-smoke FIRMWARE_ROOT="$ios6_dir/mount"
+```
+
+准备工具校验 10A403 的 IPSW SHA-1 `4553077c61fd9c487c906ee419d2159f807a00fb`，然后读取解密所需的根镜像 key。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。 [10A403 固件资料](https://theapplewiki.com/wiki/Keys:Sundance_10A403_(iPhone3,1))
+
 <details>
-<summary>本次样本的 SHA-256 与静态证据</summary>
+<summary>iOS 5（9A334）样本的 SHA-256 与静态证据</summary>
 
 | 文件 | SHA-256 |
 | --- | --- |

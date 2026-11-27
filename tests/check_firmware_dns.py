@@ -1,4 +1,4 @@
-"""Verify the original ARM iOS 5 libSystem resolver with a real DNS lookup."""
+"""Verify the original ARM iOS libSystem resolver with a real DNS lookup."""
 import sys
 from pathlib import Path
 

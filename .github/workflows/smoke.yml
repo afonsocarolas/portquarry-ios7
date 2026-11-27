@@ -25,3 +25,8 @@ jobs:
         env:
           FIRMWARE_ROOT: ${{ vars.PORTQUARRY_FIRMWARE_ROOT }}
         run: make firmware-smoke
+      - name: Test original iOS 6 firmware
+        if: ${{ vars.PORTQUARRY_IOS6_ROOT != '' }}
+        env:
+          FIRMWARE_ROOT: ${{ vars.PORTQUARRY_IOS6_ROOT }}
+        run: make firmware-ios6-smoke

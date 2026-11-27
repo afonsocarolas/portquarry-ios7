@@ -20,4 +20,4 @@ for x, y, expected in (
     pixel = tuple(data[offset:offset + 3])
     if any(abs(actual - reference) > 2 for actual, reference in zip(pixel, expected)):
         sys.exit(f'Unexpected pixel at ({x}, {y}): expected {expected}, found {pixel}')
-print('PASS: iOS 5 CoreGraphics rendered the expected pixels')
+print('PASS: firmware CoreGraphics rendered the expected pixels')
