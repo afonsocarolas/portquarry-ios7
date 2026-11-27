@@ -237,6 +237,30 @@ static void local_mach_roundtrip(void) {
     expect(CALL(-13, task, request[7], 4) == 0, 117);
 }
 
+static void iokit_iterator_roundtrip(void) {
+    static const char matching[] = "<dict><key>IOProviderClass</key><string>IOAudio2Transformer</string></dict>";
+    const u32 size = (40 + sizeof matching + 3) & ~3;
+    const u32 reply = CALL(-26, 0);
+    u32 message[32] = {0x1513, size, 0x11f, reply, 0, 2804, 0, 1, 1, sizeof matching};
+    char *property = (char *)&message[10];
+    for (unsigned i = 0; i < sizeof matching; ++i)
+        property[i] = matching[i];
+    expect(CALL(-31, ADDR(message), 3, size, sizeof message, reply, 0, 0) == 0, 167);
+    expect(message[5] == 2904 && message[6] == 1 && message[7] && message[0] >> 31, 168);
+    u32 iterator = message[7];
+    for (int command = 2802; command <= 2803; ++command) {
+        message[0] = 0x1513;
+        message[1] = 24;
+        message[2] = iterator;
+        message[3] = reply;
+        message[4] = 0;
+        message[5] = command;
+        expect(CALL(-31, ADDR(message), 3, 24, sizeof message, reply, 0, 0) == 0, 169);
+        expect(message[5] == command + 100 && message[8] == (command == 2802 ? 0xe00002c0 : 0), 170);
+    }
+    expect(CALL(-18, CALL(-28, 0), iterator) == 0, 171);
+}
+
 static u32 create_semaphore(u32 initial) {
     u32 reply = CALL(-26, 0);
     request[0] = 0x1513;         // Copy send right and make a send-once reply right.
@@ -401,6 +425,7 @@ void start(void) {
     shared_memory_roundtrip();
     mach_memory_roundtrip();
     local_mach_roundtrip();
+    iokit_iterator_roundtrip();
     semaphore_roundtrip();
     static const char message[] = "PASS: Darwin event queues, Mach IPC, and ARM pthread synchronization\n";
     guest_write(1, message, sizeof message - 1);

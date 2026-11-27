@@ -24,6 +24,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
+from xml.parsers.expat import ExpatError
 
 from unicorn import (
     Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_INTR,
@@ -110,6 +111,8 @@ BOOTSTRAP_PORT = 0x113
 SYSTEM_CLOCK_PORT = 0x117
 CALENDAR_CLOCK_PORT = 0x11B
 IO_MASTER_PORT = 0x11F
+IO_NO_DEVICE = 0xe00002c0
+IO_BAD_ARGUMENT = 0xe00002c2
 NOTIFY_PORT = 0x123
 TASK_NAME_PORT = 0x127
 VIRTUAL_PLATFORM_UUID = uuid5(NAMESPACE_URL, "portquarry:virtual-device:iPhone3,1").bytes
@@ -339,6 +342,7 @@ class Emulator:
         self.io_registry = {}
         self.io_devices = {}
         self.io_services = {}
+        self.io_iterators = {}
         self.io_connections = {}
         self.power = GuestPower()
         self.notifications = GuestNotify(self.handle_notification if stop_on_notify else None)
@@ -2727,6 +2731,17 @@ class Emulator:
         self.receive_rights[port] = MachPort()
         return port
 
+    def io_registry_port(self, kind):
+        if kind is None:
+            return 0
+        port = self.io_registry.get(kind)
+        if port is None:
+            port = self.allocate_port()
+            self.io_registry[kind] = port
+            if kind in self.io_devices:
+                self.io_services[port] = self.io_devices[kind]
+        return port
+
     def load_bootstrap_services(self, executable):
         if self.root is None:
             return
@@ -3512,7 +3527,7 @@ class Emulator:
         if remote not in (HOST_PORT, TASK_PORT, TASK_NAME_PORT, BOOTSTRAP_PORT, self.backboard_display_port,
                           SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT, IO_MASTER_PORT, NOTIFY_PORT):
             if (remote not in self.threads and remote not in self.io_registry.values()
-                    and remote not in self.io_connections):
+                    and remote not in self.io_connections and remote not in self.io_iterators):
                 return MACH_SEND_INVALID_DEST
         complex_request = ((remote, message_id) in ((BOOTSTRAP_PORT, 403), (TASK_PORT, SEMAPHORE_DESTROY),
                                                    (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION), (TASK_PORT, 3812),
@@ -3870,6 +3885,7 @@ class Emulator:
     def notify_no_senders(self, name):
         if not self.send_rights[name]:
             self.io_connections.pop(name, None)
+            self.io_iterators.pop(name, None)
             self.power.registrations.pop(name, None)
         key = name, MACH_NOTIFY_NO_SENDERS
         request = self.port_notifications.get(key)
@@ -4025,32 +4041,53 @@ class Emulator:
             else:
                 # BackBoard passes pixel dimensions and scale to GSSetMainScreenInfo as floats.
                 payload = NDR + struct.pack('<I3fI', 0, self.display.width, self.display.height, self.display.scale, 0)
-        elif remote == IO_MASTER_PORT and message_id in (2809, 2873 if self.firmware == IOS6 else 2872):
+        elif remote == IO_MASTER_PORT and message_id in (2804, 2809, 2873 if self.firmware == IOS6 else 2872):
             matching = self.mig_string(data, 512)
             if matching is None:
                 return None
-            kind = None
-            if message_id == 2809:  # io_registry_entry_from_path
-                self.log(f'IOKit registry path {matching!r}')
-                if matching in DEVICE_TREE or matching in self.io_devices:
-                    kind = matching
-            else:  # io_service_get_matching_service
-                self.log(f'IOKit matching service {matching!r}')
-                if self.display is not None and self.display.matches(matching):
-                    kind = DISPLAY_CLASS
-                elif self.surfaces is not None and self.surfaces.matches(matching):
-                    kind = SURFACE_CLASS
-            port = 0
-            if kind is not None:
-                port = self.io_registry.get(kind)
-                if port is None:
-                    port = self.allocate_port()
-                    self.io_registry[kind] = port
-                    if kind in self.io_devices:
-                        self.io_services[port] = self.io_devices[kind]
+            valid = True
+            if message_id == 2804:  # io_service_get_matching_services
+                try:
+                    valid = isinstance(plistlib.loads(matching, fmt=plistlib.FMT_XML), dict)
+                except (ValueError, plistlib.InvalidFileException, ExpatError):
+                    valid = False
+            if valid:
+                kind = None
+                if message_id == 2809:  # io_registry_entry_from_path
+                    self.log(f'IOKit registry path {matching!r}')
+                    if matching in DEVICE_TREE or matching in self.io_devices:
+                        kind = matching
+                else:
+                    self.log(f'IOKit matching service {matching!r}')
+                    if self.display is not None and self.display.matches(matching):
+                        kind = DISPLAY_CLASS
+                    elif self.surfaces is not None and self.surfaces.matches(matching):
+                        kind = SURFACE_CLASS
+                port = self.io_registry_port(kind)
+                if message_id == 2804:
+                    iterator = self.allocate_port()
+                    self.io_iterators[iterator] = (port, True)
+                    port = iterator
+                if port:
+                    self.send_rights[port] += 1
+                reply_bits |= 0x80000000
+                payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
+            else:
+                payload = NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+        elif message_id in (2802, 2803) and remote in self.io_iterators:
+            if data:
+                return None
+            port, pending = self.io_iterators[remote]
+            if message_id == 2803:  # io_iterator_reset
+                self.io_iterators[remote] = (port, True)
+                payload = NDR + struct.pack('<I', 0)
+            elif port and pending:  # io_iterator_next
+                self.io_iterators[remote] = (port, False)
                 self.send_rights[port] += 1
-            reply_bits |= 0x80000000
-            payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
+                reply_bits |= 0x80000000
+                payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
+            else:
+                payload = NDR + struct.pack('<I', IO_NO_DEVICE)
         elif message_id == 2805 and remote in self.io_registry.values():  # io_registry_entry_get_property
             key = self.mig_string(data, 128)
             if key is None:
