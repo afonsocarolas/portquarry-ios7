@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ armv7-ios ]
+install-name: '/System/Library/Frameworks/Security.framework/Security'
+exports:
+  - targets: [ armv7-ios ]
+    symbols: [ _SecCertificateCreateWithData, _SecPolicyCreateSSL, _SecTrustCreateWithCertificates, _SecTrustEvaluate ]
+...

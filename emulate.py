@@ -48,6 +48,8 @@ from guest_memory import FileView, SharedDescriptor, SharedMemory
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
 from guest_dns import DNS_PATH, open_resolver
+from guest_trust import (ERR_SEC_NOT_AVAILABLE, ERR_SEC_UNIMPLEMENTED, MAX_TRUST_BYTES, SECURITY_SERVICE,
+                         TRUST_EVALUATE, TRUST_REPLY, TRUST_REQUEST, TrustService, firmware_anchors, read_trust_anchor)
 from guest_socket import (AF_INET, AF_INET6, AF_LOCAL, MSG_DONTWAIT, NONBLOCK, LocalSocket, NetworkSocket,
                           SocketWait, guest_message_flags, host_message_flags, pack_address, socket_address)
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
@@ -263,7 +265,7 @@ class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
-                 app_home=None, pid=42, timeout=5, network=False):
+                 app_home=None, pid=42, timeout=5, network=False, trust_anchors=()):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -303,6 +305,9 @@ class Emulator:
         self.device_info = None
         self.configured = configured
         self.network = network
+        self.trust_anchors = trust_anchors
+        self.security_port = None
+        self.trust_service = None
         self.installation = None
         self.install_port = None
         self.host_input = GuestInput(input_fd, self.app_exited if launch_job else None) if input_fd is not None else None
@@ -512,6 +517,8 @@ class Emulator:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
             raise ValueError(f'{self.location(pc)}: {exc}') from exc
         finally:
+            if self.trust_service is not None:
+                self.trust_service.close()
             for file in set(self.files.values()):
                 file.close()
             for view in self.file_views:
@@ -547,6 +554,7 @@ class Emulator:
         self.ready.append(self.thread)
         while True:
             self.deliver_host_events()
+            self.deliver_trust_replies()
             self.expire_mach_timers()
             self.wake_event_waiters()
             self.wake_descriptor_waiters()
@@ -586,7 +594,8 @@ class Emulator:
             self.thread = thread
             thread.yielded = False
             pending_wake = (self.event_waiters or self.selection_waiters or self.socket_waiters
-                            or self.host_input or self.thread_deadlines())
+                            or self.host_input or self.thread_deadlines()
+                            or (self.trust_service is not None and self.trust_service.pending))
             quantum = min(limit, THREAD_QUANTUM) if self.ready or pending_wake else limit
             self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
             if self.exit_status is not None or self.reached_checkpoint():
@@ -628,6 +637,8 @@ class Emulator:
         deadlines = [self.deadline]
         backends = set()
         read_filter, write_filter = select.KQ_FILTER_READ, select.KQ_FILTER_WRITE
+        if self.trust_service is not None and self.trust_service.pending:
+            backends.add((self.trust_service.fileno(), read_filter))
         if self.host_input is not None and not self.host_input.pending and self.host_input.descriptor is not None:
             backends.add((self.host_input.descriptor, read_filter))
         for thread in self.event_waiters:
@@ -2439,8 +2450,20 @@ class Emulator:
                 )
                 self.display = MobileDisplay(self.default_layer_id, self.present_display)
                 self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
+                if self.network:
+                    self.load_trust_service()
         except (OSError, plistlib.InvalidFileException):
             pass
+
+    def load_trust_service(self):
+        try:
+            anchors = firmware_anchors(self.guest_path('/usr/libexec/securityd')) + self.trust_anchors
+        except (OSError, ValueError) as error:
+            self.log(f'guest securityd anchor load failed: {error}')
+            return
+        self.trust_service = TrustService(anchors)
+        self.security_port = self.allocate_port()
+        self.bootstrap_services[SECURITY_SERVICE] = self.security_port
 
     def configure_guest(self):
         if self.device_info is None:
@@ -3002,6 +3025,10 @@ class Emulator:
             if bits != 0x80000013 or local or message_id != INSTALL_MESSAGE:
                 return MACH_SEND_INVALID_DATA
             return self.installation_request(data[MSG_HEADER.size:])
+        if remote == self.security_port and self.send_rights[remote]:
+            if bits != 0x80000013 or message_id != TRUST_REQUEST or local:
+                return MACH_SEND_INVALID_DATA
+            return self.trust_mach_request(data[MSG_HEADER.size:])
         if remote in self.receive_rights or remote in self.send_once:
             return self.send_local_mach(data, bits, remote, local, message_id, options)
 
@@ -3023,6 +3050,54 @@ class Emulator:
             return MACH_SEND_INVALID_DATA
         self.enqueue_mach_message(self.receive_rights[local], reply, kernel=True)
         return 0
+
+    def trust_mach_request(self, body):
+        if len(body) != 48:
+            return MACH_SEND_INVALID_DATA
+        count, reply_port, _, _, disposition, port_kind = struct.unpack_from('<IIIHBB', body)
+        pointer, size, release, copy, _, kind = struct.unpack_from('<II4B', body, 16)
+        sequence, operation, length = struct.unpack_from('<III', body, 36)
+        if (count != 2 or port_kind != 0 or disposition != 21 or reply_port not in self.receive_rights
+            or kind != 1 or release not in (0, 1) or copy not in (0, 1)
+            or body[28:36] != NDR or length != size or size > MAX_TRUST_BYTES):
+            return MACH_SEND_INVALID_DATA
+        if size:
+            try:
+                data = bytes(self.cpu.mem_read(pointer, size))
+            except UcError:
+                return MACH_SEND_INVALID_MEMORY
+            if release:
+                self.deallocate_memory(pointer, size)
+        else:
+            data = b''
+        self.log(f'guest securityd request {operation}, {size} bytes')
+        if operation != TRUST_EVALUATE:
+            self.send_trust_reply(reply_port, sequence, ERR_SEC_UNIMPLEMENTED, b'')
+        elif not self.trust_service.submit(reply_port, sequence, data):
+            self.send_trust_reply(reply_port, sequence, ERR_SEC_NOT_AVAILABLE, b'')
+        return 0
+
+    def deliver_trust_replies(self):
+        if self.trust_service is not None and self.trust_service.pending:
+            for result in self.trust_service.collect():
+                self.send_trust_reply(*result)
+
+    def send_trust_reply(self, reply_port, sequence, status, data):
+        port = self.receive_rights.get(reply_port)
+        if port is None:
+            return
+        pointer = 0
+        if data:
+            try:
+                pointer = self.map_anonymous(len(data), UC_PROT_READ | UC_PROT_WRITE)
+                self.cpu.mem_write(pointer, data)
+            except (OSError, UcError):
+                status, data, pointer = ERR_SEC_NOT_AVAILABLE, b'', 0
+        body = (struct.pack('<III4B', 1, pointer, len(data), 1, 1, 0, 1)
+                + NDR + struct.pack('<IiI', sequence, status, len(data)))
+        header = MSG_HEADER.pack(0x80001200, MSG_HEADER.size + len(body), 0, reply_port, 0, TRUST_REPLY)
+        self.enqueue_mach_message(port, header + body, kernel=True)
+        self.log(f'guest securityd reply {status}, {len(data)} bytes')
 
     def installation_request(self, data):
         if len(data) != 40:
@@ -3705,6 +3780,8 @@ def main():
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--network', action='store_true', help='enable guest TCP/UDP networking through the host')
+    parser.add_argument('--trust-anchor', type=Path, action='append', default=[],
+                        help='add a PEM/DER CA for this guest process only')
     parser.add_argument('--frame', type=Path, help='write the latest full-size submitted display frame as a PNG')
     parser.add_argument('--input-stdin', action='store_true', help='read host button and pointer events from standard input')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
@@ -3727,6 +3804,7 @@ def main():
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout must be finite and positive')
     try:
+        trust_anchors = tuple(cert for path in args.trust_anchor for cert in read_trust_anchor(path))
         image = read_image(args.image)
         if args.inspect:
             inspect(image)
@@ -3745,7 +3823,7 @@ def main():
         options = dict(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
                        stop_on_receive=stop_on_receive, frame_path=args.frame, stop_on_frame=args.stop_on_frame,
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
-                       configured=args.configured, timeout=args.timeout, network=args.network)
+                       configured=args.configured, timeout=args.timeout, network=args.network, trust_anchors=trust_anchors)
         if args.installed_app:
             from guest_app_bundle import inspect_app
 

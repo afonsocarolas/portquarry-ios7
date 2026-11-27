@@ -135,3 +135,14 @@ build/dns-probe: build/dns-probe.o build/network-traps.o guest/link/libSystem-dn
 
 build/dns-probe.o: guest/dns-probe.c | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
+
+.PHONY: firmware-trust-test
+firmware-trust-test: build/trust-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	uv run --with unicorn==2.1.4 python tests/check_firmware_trust.py "$(FIRMWARE_ROOT)" "$<"
+
+build/trust-probe: build/trust-probe.o build/network-traps.o guest/link/libSystem.B.tbd guest/link/CoreFoundation-trust.tbd guest/link/Security.tbd
+	xcrun ld -arch armv7 -ios_version_min 5.0 -bind_at_load -e _start $^ -o $@
+
+build/trust-probe.o: guest/trust-probe.c | build
+	xcrun clang -target armv7-apple-ios5.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
