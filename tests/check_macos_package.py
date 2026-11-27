@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from check_safari_http import check as check_safari
 from check_settings_frame import check as check_settings_frame
+from check_springboard_home import check as check_home
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from host_firmware import open_firmware
@@ -49,6 +50,7 @@ def main():
                                 '--timeout', '100', '--stop-on-frame'], env=env, cwd=home,
                                check=True, timeout=105)
                 check_safari(firmware, executable, environment=env)
+                check_home(firmware, temporary / 'Home Screen', executable=executable, environment=env)
             check_settings_frame(frame)
             if args.ios6_root.is_file() and firmware.exists():
                 raise ValueError('The iOS firmware image did not detach.')

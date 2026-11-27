@@ -37,16 +37,17 @@ def shows_home(frame):
     return all(matching_pixels(pixels, bounds, matches) >= 2_000 for bounds, matches in regions)
 
 
-def check(root, output):
+def check(root, output, *, executable=None, environment=None):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'home.png'
     frame.unlink(missing_ok=True)
     log_path = output / 'guest.log'
-    runner = Path(__file__).resolve().parents[1] / 'emulate.py'
-    command = [sys.executable, runner, '--root', root, '--dyld', root / 'usr/lib/dyld',
+    runner = ([executable, '--emulate'] if executable else
+              [sys.executable, Path(__file__).resolve().parents[1] / 'emulate.py'])
+    command = [*runner, '--root', root, '--dyld', root / 'usr/lib/dyld',
                '--argv0', SPRINGBOARD, '--configured', '--frame', frame, '--trace',
                '--limit', '120000000', '--timeout', '130', root / SPRINGBOARD.lstrip('/')]
-    with log_path.open('wb') as log, subprocess.Popen(command, stdout=log, stderr=log) as guest:
+    with log_path.open('wb') as log, subprocess.Popen(command, env=environment, stdout=log, stderr=log) as guest:
         try:
             deadline = time.monotonic() + 130
             stamp = None
