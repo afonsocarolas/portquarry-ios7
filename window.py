@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from tkinter import ttk
 
+from firmware_profile import SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
 from system_app import SETTINGS, SPRINGBOARD
@@ -42,17 +43,19 @@ def main():
         parser.error('--trust-anchor requires --network')
 
     try:
+        firmware = args.root.resolve(strict=True)
+        profile = read_firmware_profile(firmware / SYSTEM_VERSION.lstrip('/'))
         with ExitStack() as stack:
-            bundles = [stack.enter_context(prepare_app(path)) for path in args.app]
-            direct = stack.enter_context(prepare_app(args.run_app)) if args.run_app else None
+            bundles = [stack.enter_context(prepare_app(path, ios_version=profile.version)) for path in args.app]
+            direct = (stack.enter_context(prepare_app(args.run_app, ios_version=profile.version))
+                      if args.run_app else None)
             app_directory = Path(stack.enter_context(TemporaryDirectory(prefix='portquarry-window-')))
-            simulate(args, bundles, direct, app_directory)
+            simulate(args, firmware, profile, bundles, direct, app_directory)
     except (OSError, ValueError) as error:
         parser.exit(125, f'window: {error}\n')
 
 
-def simulate(args, bundles, direct, app_directory):
-    firmware = args.root.resolve(strict=True)
+def simulate(args, firmware, profile, bundles, direct, app_directory):
     frame = args.frame.absolute()
     frame.parent.mkdir(parents=True, exist_ok=True)
     app_catalog = {SETTINGS: ('com.apple.Preferences', 'Settings', None)}
@@ -73,7 +76,7 @@ def simulate(args, bundles, direct, app_directory):
     screen = tk.Canvas(root, width=320, height=480, bg='black', highlightthickness=0)
     screen.grid()
     screen_image = screen.create_image(0, 0, anchor='nw')
-    status = tk.StringVar(value='Starting iOS 5.0…')
+    status = tk.StringVar(value=f'Starting iOS {profile.version}…')
     toolbar = ttk.Frame(root, padding=(8, 6))
     toolbar.grid(sticky='ew')
     toolbar.columnconfigure(1, weight=1)
@@ -212,7 +215,7 @@ def simulate(args, bundles, direct, app_directory):
                 pass
         reap_apps()
         source = frame
-        title = direct.name if direct is not None else 'Settings' if args.settings else 'iOS 5.0 · 9A334'
+        title = direct.name if direct is not None else 'Settings' if args.settings else f'iOS {profile.version} · {profile.build}'
         if visible_app is not None:
             _, app_frame, _ = apps[visible_app]
             if app_frame.exists():

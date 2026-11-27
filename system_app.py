@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["unicorn==2.1.4"]
 # ///
-"""Run an iOS 5 application using UIKit's standalone mode."""
+"""Run an iOS application using UIKit's standalone mode."""
 import argparse
 import math
 import sys
@@ -10,6 +10,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from emulate import Emulator
+from firmware_profile import SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
 from guest_input import SYSTEM_EVENT_SERVICE
@@ -89,7 +90,8 @@ def main():
         if args.capabilities is not None:
             with args.capabilities.open('rb') as source:
                 capabilities = source.read(32 * 1024 + 1)
-        with (prepare_app(args.app) if args.app else nullcontext()) as bundle:
+        profile = read_firmware_profile(args.root / SYSTEM_VERSION.lstrip('/'))
+        with (prepare_app(args.app, ios_version=profile.version) if args.app else nullcontext()) as bundle:
             return run_app(args.root, args.frame, bundle=bundle, trace=args.trace, stop_on_frame=args.stop_on_frame,
                            input_fd=sys.stdin.fileno() if args.input_stdin else None, capabilities=capabilities,
                            guest_args=args.guest_arg, pid=args.guest_pid, timeout=args.timeout, network=args.network,

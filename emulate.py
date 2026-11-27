@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["unicorn==2.1.4"]
 # ///
-"""Run ARMv7 Mach-O code with a partial iOS 5 user-mode ABI."""
+"""Run ARM Mach-O code with a partial iOS user-mode ABI."""
 import argparse
 import array
 import base64
@@ -38,6 +38,7 @@ from unicorn.arm_const import (
 
 from display_frame import DisplayFrame
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
+from firmware_profile import IOS5, SYSTEM_VERSION, read_firmware_profile
 from guest_files import GuestDirectory, GuestFiles
 from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
 from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_EVENT_SERVICE, GuestInput
@@ -303,6 +304,7 @@ class Emulator:
         self.power = GuestPower()
         self.notifications = GuestNotify(self.handle_notification if stop_on_notify else None)
         self.device_info = None
+        self.firmware = None
         self.configured = configured
         self.network = network
         self.trust_anchors = trust_anchors
@@ -2357,13 +2359,14 @@ class Emulator:
             return errno.EINVAL, True
         mib = struct.unpack(f'<{count}I', self.cpu.mem_read(name, 4 * count))
         self.log(f'BSD sysctl(mib={mib})')
+        firmware = self.firmware or IOS5
         values = {
             (1, 1): b'Darwin\0',
-            (1, 2): b'11.0.0\0',
+            (1, 2): os.fsencode(firmware.darwin) + b'\0',
             (1, 10): b'portquarry\0',
             (1, 29): struct.pack('<I', FD_LIMIT),
             (1, 35): struct.pack('<I', STACK_TOP),
-            (1, 65): b'9A334\0',
+            (1, 65): os.fsencode(firmware.build) + b'\0',
             (6, 1): b'iPhone3,1\0',
             (6, 2): b'N90AP\0',
             (6, 3): struct.pack('<I', 1),
@@ -2434,26 +2437,23 @@ class Emulator:
         if self.root is None:
             return
         try:
-            path = self.guest_path('/System/Library/CoreServices/SystemVersion.plist')
-            with path.open('rb') as source:
-                version = plistlib.load(source)
-            if version.get('ProductBuildVersion') == '9A334':
-                self.device_info = {
-                    'ProductType': 'iPhone3,1', 'HardwareModel': 'N90AP', 'DeviceClass': 'iPhone',
-                    'ProductVersion': version['ProductVersion'], 'BuildVersion': version['ProductBuildVersion'],
-                }
-                self.notifications.states.update(self.power.thermal_states(self.guest_path(THERMAL_PROFILE)))
-                self.installation = GuestInstallation(self.filesystem)
-                self.install_port = self.allocate_port()
-                self.bootstrap_services[INSTALL_SERVICE] = self.install_port
-                self.surfaces = GuestSurfaces(
-                    lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),
-                    self.cpu.mem_write,
-                )
-                self.display = MobileDisplay(self.default_layer_id, self.present_display)
-                self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
-        except (OSError, plistlib.InvalidFileException):
-            pass
+            self.firmware = read_firmware_profile(self.guest_path(SYSTEM_VERSION))
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            return
+        self.device_info = {
+            'ProductType': 'iPhone3,1', 'HardwareModel': 'N90AP', 'DeviceClass': 'iPhone',
+            'ProductVersion': self.firmware.version, 'BuildVersion': self.firmware.build,
+        }
+        self.notifications.states.update(self.power.thermal_states(self.guest_path(THERMAL_PROFILE)))
+        self.installation = GuestInstallation(self.filesystem)
+        self.install_port = self.allocate_port()
+        self.bootstrap_services[INSTALL_SERVICE] = self.install_port
+        self.surfaces = GuestSurfaces(
+            lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),
+            self.cpu.mem_write,
+        )
+        self.display = MobileDisplay(self.default_layer_id, self.present_display)
+        self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
 
     def load_trust_service(self):
         try:
@@ -2467,7 +2467,7 @@ class Emulator:
 
     def configure_guest(self):
         if self.device_info is None:
-            raise ValueError('--configured requires mounted iPhone3,1 firmware 5.0 (9A334)')
+            raise ValueError('--configured requires mounted iPhone3,1 firmware 5.0 (9A334) or 6.0 (10A403)')
         self.device_info.update(ActivationState='Activated', BrickState=False)
         self.io_devices[KEY_STORE_PATH] = GuestKeyStore()
         preferences = {
@@ -3829,7 +3829,11 @@ def main():
         if args.installed_app:
             from guest_app_bundle import inspect_app
 
-            options['installed_apps'] = tuple(inspect_app(path) for path in args.installed_app)
+            if args.root is None:
+                raise ValueError('--installed-app requires a mounted firmware root')
+            profile = read_firmware_profile(args.root / SYSTEM_VERSION.lstrip('/'))
+            options['installed_apps'] = tuple(inspect_app(path, ios_version=profile.version)
+                                               for path in args.installed_app)
         argv = [args.argv0 or str(args.image)]
         if args.launch_control_fd is None:
             return Emulator(**options).run(image, dyld, argv, args.limit)
