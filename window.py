@@ -27,6 +27,8 @@ def main():
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     parser.add_argument('--network', action='store_true', help='let guest apps use host TCP and UDP')
+    parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
+                        help='add a PEM or DER trust anchor to guest apps (repeatable)')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the standalone app')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--settings', action='store_true', help='run Settings in UIKit’s standalone mode')
@@ -36,6 +38,8 @@ def main():
     args = parser.parse_args()
     if args.guest_arg and not (args.run_app or args.settings):
         parser.error('--guest-arg requires --run-app or --settings')
+    if args.trust_anchor and not args.network:
+        parser.error('--trust-anchor requires --network')
 
     try:
         with ExitStack() as stack:
@@ -79,13 +83,13 @@ def simulate(args, bundles, direct, app_directory):
     control.setblocking(False)
     common_args = ['--root', str(firmware), '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout)]
     standalone = args.settings or direct is not None
+    network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []
     if standalone:
         command = [sys.executable, str(Path(__file__).with_name('system_app.py')), *common_args]
         if direct is not None:
             command.extend(['--app', str(direct.path)])
         command.extend(f'--guest-arg={argument}' for argument in args.guest_arg)
-        if args.network:
-            command.append('--network')
+        command.extend(network_args)
     else:
         command = [sys.executable, str(Path(__file__).with_name('emulate.py')), *common_args,
                    '--argv0', SPRINGBOARD, '--dyld', str(firmware / 'usr/lib/dyld'),
@@ -126,8 +130,7 @@ def simulate(args, bundles, direct, app_directory):
                            '--input-stdin', '--timeout', str(args.timeout)]
             if target[2] is not None:
                 app_command.extend(['--app', str(target[2])])
-            if args.network:
-                app_command.append('--network')
+            app_command.extend(network_args)
             if args.trace:
                 app_command.append('--trace')
             process = subprocess.Popen(app_command, stdin=subprocess.PIPE)

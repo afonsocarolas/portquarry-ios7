@@ -52,7 +52,7 @@ settings-first-frame: | build
 
 settings-simulator: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
-	uv run --script window.py --settings --root "$(FIRMWARE_ROOT)" --frame "$(SETTINGS_FRAME)" $(SIMULATOR_FLAGS)
+	uv run --script window.py --settings --root "$(FIRMWARE_ROOT)" --frame "$(SETTINGS_FRAME)" $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
 
 .PHONY: app-first-frame app-simulator check-app-input
 check-app-input:

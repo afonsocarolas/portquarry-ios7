@@ -23,7 +23,7 @@ PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 
 def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input_fd=None,
-            capabilities=None, guest_args=(), pid=42, timeout=120, network=False):
+            capabilities=None, guest_args=(), pid=42, timeout=120, network=False, trust_anchors=()):
     root = root.resolve(strict=True)
     dyld = read_image(root / 'usr/lib/dyld')
 
@@ -47,9 +47,11 @@ def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input
         executable = bundle.executable
         program = f'{bundle_path}/{executable.name}'
     image = read_image(executable)
+    trust_options = {'trust_anchors': trust_anchors} if trust_anchors else {}
     app = Emulator(root=root, trace=trace, configured=True, frame_path=frame, input_fd=input_fd,
                    stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
-                   installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network)
+                   installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
+                   **trust_options)
     app.shared_memory.seed(CAPABILITIES, capabilities)
     for service in (b'com.apple.CARenderServer', b'com.apple.UIKit.statusbarserver', SYSTEM_EVENT_SERVICE):
         app.bootstrap_services[service] = 0
@@ -65,6 +67,8 @@ def main():
     parser.add_argument('--app', type=Path, help='launch a local IPA or app bundle instead of Settings')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the iOS app')
     parser.add_argument('--network', action='store_true', help='let the iOS app use host TCP and UDP')
+    parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
+                        help='add a PEM or DER trust anchor to the guest app (repeatable)')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--stop-on-frame', action='store_true')
     parser.add_argument('--input-stdin', action='store_true')
@@ -76,16 +80,24 @@ def main():
         parser.error('--timeout must be finite and positive')
     if not 1 <= args.guest_pid <= 32767:
         parser.error('--guest-pid must be a positive Darwin process ID')
+    if args.trust_anchor and not args.network:
+        parser.error('--trust-anchor requires --network')
     args.frame.parent.mkdir(parents=True, exist_ok=True)
     try:
         capabilities = None
+        trust_anchors = ()
+        if args.trust_anchor:
+            from guest_trust import read_trust_anchor
+
+            trust_anchors = tuple(cert for path in args.trust_anchor for cert in read_trust_anchor(path))
         if args.capabilities is not None:
             with args.capabilities.open('rb') as source:
                 capabilities = source.read(32 * 1024 + 1)
         with (prepare_app(args.app) if args.app else nullcontext()) as bundle:
             return run_app(args.root, args.frame, bundle=bundle, trace=args.trace, stop_on_frame=args.stop_on_frame,
                            input_fd=sys.stdin.fileno() if args.input_stdin else None, capabilities=capabilities,
-                           guest_args=args.guest_arg, pid=args.guest_pid, timeout=args.timeout, network=args.network)
+                           guest_args=args.guest_arg, pid=args.guest_pid, timeout=args.timeout, network=args.network,
+                           trust_anchors=trust_anchors)
     except (OSError, ValueError) as exc:
         print(f'app: {exc}', file=sys.stderr)
         return 125
