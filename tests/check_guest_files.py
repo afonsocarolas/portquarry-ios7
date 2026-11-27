@@ -17,11 +17,14 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
     (firmware / 'var').symlink_to('private/var')
     original = data / 'example'
     original.write_bytes(b'firmware')
+    original.chmod(0o666)
     original_directory = data / 'empty'
     original_directory.mkdir()
     (firmware / 'immutable').touch()
     fs = GuestFiles(firmware)
     try:
+        fs.access('/var/mobile/example', os.W_OK)
+        assert fs.overlay is None
         firmware_mtime = original.stat().st_mtime_ns
         cache_times = (1_345_001_234_000_001_000, 1_346_149_791_000_002_000)
         fs.utimes('/var/mobile/example', cache_times)
@@ -110,6 +113,32 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
             assert error.errno == errno.EROFS
         else:
             raise AssertionError('firmware volume accepted a write')
+        fs.mkdir('/var/mobile/Media', 0o700)
+        fs.mkdir('/var/mobile/Media/PhotoData', 0o700)
+        photos = '/var/mobile/Media/PhotoData/Photos.sqlite'
+        with fs.open_writable(photos, os.O_WRONLY | os.O_CREAT, 0o600) as file:
+            file.write(b'guest photo database')
+        fs.access(photos, os.R_OK | os.W_OK)
+        fs.access('/var/mobile/Media/PhotoData', os.W_OK | os.X_OK)
+        assert not (data / 'Media').exists()
+        fs.chmod(photos, 0o400)
+        os.mkfifo(data / 'unsupported-fifo')
+        (data / 'outside').symlink_to(Path(workspace) / 'outside')
+        (Path(workspace) / 'outside').touch()
+        for name, mode, expected in (
+            (photos, os.W_OK, errno.EACCES),
+            (photos, 8, errno.EINVAL),
+            (photos + '-wal', os.W_OK, errno.ENOENT),
+            ('/immutable', os.W_OK, errno.EROFS),
+            ('/var/mobile/unsupported-fifo', os.W_OK, errno.ENOTSUP),
+            ('/var/mobile/outside', os.W_OK, errno.ENOENT),
+        ):
+            try:
+                fs.access(name, mode)
+            except OSError as error:
+                assert error.errno == expected, (name, error.errno)
+            else:
+                raise AssertionError(f'access unexpectedly succeeded for {name!r} with mode {mode:#x}')
     finally:
         fs.close()
 

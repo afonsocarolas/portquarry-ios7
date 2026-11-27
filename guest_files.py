@@ -101,13 +101,39 @@ class GuestFiles:
             (name, item.lstat()) for name, item in sorted(paths.items())
         ]
 
-    def writable_path(self, name, *, follow_final=True):
-        base = self.base_path(name, follow_final=follow_final)
+    def _writable_relative_path(self, base):
         relative = base.relative_to(self.root)
         if len(relative.parts) <= 2 or relative.parts[:2] != ('private', 'var'):
             raise OSError(errno.EROFS, 'outside the guest data volume')
         if any(base.is_relative_to(bundle) or bundle.is_relative_to(base) for bundle in self.app_bundles):
             raise OSError(errno.EROFS, 'application bundles are read-only')
+        return relative
+
+    def access(self, name, mode):
+        if mode & ~(os.R_OK | os.W_OK | os.X_OK):
+            raise OSError(errno.EINVAL, 'invalid guest access mode')
+        if not name:
+            raise OSError(errno.ENOENT, 'empty guest file name')
+        path = self.path(name)
+        info = path.stat()
+        if mode & os.W_OK:
+            base = self.base_path(name, follow_final=True)
+            self._writable_relative_path(base)
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                raise OSError(errno.ENOTSUP, 'unsupported guest data volume file type')
+            # The mounted firmware can supply writable data files through the overlay.
+            default_owner = (info.st_uid, info.st_gid) if path == base else (501, 501)
+            user, group = self.owners.get((info.st_dev, info.st_ino), default_owner)
+            shift = 6 if user == 501 else 3 if group == 501 else 0
+            permitted = (info.st_mode >> shift) & 0o7
+            if mode & ~permitted:
+                raise OSError(errno.EACCES, 'guest data volume permissions deny access')
+        elif not os.access(path, mode):
+            raise OSError(errno.EACCES, 'guest file permissions deny access')
+
+    def writable_path(self, name, *, follow_final=True):
+        base = self.base_path(name, follow_final=follow_final)
+        relative = self._writable_relative_path(base)
         if not self.path(str(Path(name).parent)).is_dir():
             raise OSError(errno.ENOENT, 'missing guest directory')
         if self.overlay is None:

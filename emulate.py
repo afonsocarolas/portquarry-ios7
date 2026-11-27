@@ -1160,14 +1160,9 @@ class Emulator:
                 return 0, False
             case 33:  # access
                 name, mode = self.cstring(args[0]), args[1]
-                if mode & ~7:
-                    return errno.EINVAL, True
-                path = self.guest_path(name)
-                path.stat()
                 self.log(f'BSD access({name!r}, 0x{mode:x})')
-                if mode & os.W_OK:
-                    return errno.EROFS, True
-                return (0, False) if os.access(path, mode) else (errno.EACCES, True)
+                self.filesystem.access(name, mode)
+                return 0, False
             case 41:  # dup
                 return self.duplicate_fd(args[0], 0)
             case 46:  # sigaction
