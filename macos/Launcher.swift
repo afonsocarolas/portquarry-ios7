@@ -24,6 +24,7 @@ private final class LauncherModel: ObservableObject {
     @Published var network = false
     @Published var gles1 = false
     @Published var openAL = false
+    @Published var audioQueue = false
     @Published private(set) var status = "Choose iPhone 4 GSM firmware."
     @Published private(set) var log: URL?
     @Published private(set) var busy = false
@@ -118,6 +119,7 @@ private final class LauncherModel: ObservableObject {
             if !option.isEmpty { arguments.append("--guest-env=\(option)") }
             if gles1 { arguments.append("--host-gles1") }
             if openAL { arguments.append("--host-openal") }
+            if audioQueue { arguments.append("--host-audioqueue") }
         }
         if network { arguments.append("--network") }
 
@@ -232,6 +234,7 @@ private struct LauncherView: View {
                     TextField("Guest environment (NAME=VALUE)", text: $model.guestEnvironment)
                     Toggle("Experimental iOS 6 OpenGL ES 1", isOn: $model.gles1)
                     Toggle("Experimental iOS 6 OpenAL sound effects", isOn: $model.openAL)
+                    Toggle("Experimental iOS 6 AudioQueue music", isOn: $model.audioQueue)
                 }
             }
             Toggle("Allow this session to use the Mac network", isOn: $model.network)

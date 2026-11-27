@@ -33,6 +33,7 @@ def main():
     parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')
     parser.add_argument('--host-gles1', action='store_true', help='use experimental OpenGL ES 1 translation for local iOS 6 apps')
     parser.add_argument('--host-openal', action='store_true', help='play supported local iOS 6 OpenAL sound effects')
+    parser.add_argument('--host-audioqueue', action='store_true', help='stream supported local iOS 6 AudioQueue output')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
                         help='add a PEM or DER trust anchor to guest apps (repeatable)')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the standalone app')
@@ -49,8 +50,9 @@ def main():
         parser.error('--guest-arg and --guest-env require a standalone application')
     if args.open_url is not None and (not args.system_app or not args.network):
         parser.error('--open-url requires --system-app and --network')
-    if (args.host_gles1 or args.host_openal) and not (args.run_app or args.app):
-        parser.error('--host-gles1 and --host-openal require a local app')
+    wants_host_audio_or_graphics = args.host_gles1 or args.host_openal or args.host_audioqueue
+    if wants_host_audio_or_graphics and not (args.run_app or args.app):
+        parser.error('host graphics and audio options require a local app')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
 
@@ -58,7 +60,7 @@ def main():
         with ExitStack() as stack:
             firmware = stack.enter_context(open_firmware(args.root))
             profile = read_firmware_profile(firmware / SYSTEM_VERSION.lstrip('/'))
-            if (args.host_gles1 or args.host_openal) and profile != IOS6:
+            if wants_host_audio_or_graphics and profile != IOS6:
                 raise ValueError('host graphics and audio require iPhone3,1 iOS 6.0 firmware (10A403)')
             bundles = [stack.enter_context(prepare_app(path, ios_version=profile.version)) for path in args.app]
             direct = (stack.enter_context(prepare_app(args.run_app, ios_version=profile.version))
@@ -106,6 +108,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
         app_options.append('--host-gles1')
     if args.host_openal:
         app_options.append('--host-openal')
+    if args.host_audioqueue:
+        app_options.append('--host-audioqueue')
     if standalone:
         command = portquarry_command('system-app', *common_args)
         if direct is not None:

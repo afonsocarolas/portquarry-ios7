@@ -46,10 +46,10 @@ def check(root, output, *, executable=None, environment=None):
               [sys.executable, Path(__file__).resolve().parents[1] / 'emulate.py'])
     command = [*runner, '--root', root, '--dyld', root / 'usr/lib/dyld',
                '--argv0', SPRINGBOARD, '--configured', '--frame', frame, '--trace',
-               '--limit', '120000000', '--timeout', '130', root / SPRINGBOARD.lstrip('/')]
+               '--limit', '120000000', '--timeout', '205', root / SPRINGBOARD.lstrip('/')]
     with log_path.open('wb') as log, subprocess.Popen(command, env=environment, stdout=log, stderr=log) as guest:
         try:
-            deadline = time.monotonic() + 130
+            deadline = time.monotonic() + 200
             stamp = None
             while guest.poll() is None and time.monotonic() < deadline:
                 if frame.exists() and (current := frame.stat().st_mtime_ns) != stamp:

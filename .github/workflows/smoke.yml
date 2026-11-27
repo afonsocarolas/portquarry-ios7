@@ -30,11 +30,11 @@ jobs:
         env:
           FIRMWARE_ROOT: ${{ vars.PORTQUARRY_IOS6_ROOT }}
         run: make firmware-ios6-smoke
-      - name: Test original iOS 6 OpenAL playback
+      - name: Test original iOS 6 OpenAL and AudioQueue playback
         if: ${{ vars.PORTQUARRY_IOS6_ROOT != '' }}
         env:
           FIRMWARE_ROOT: ${{ vars.PORTQUARRY_IOS6_ROOT }}
-        run: make firmware-openal-test
+        run: make firmware-openal-test firmware-audioqueue-test
       - name: Build and install the Apple Silicon disk image
         env:
           FIRMWARE_ROOT: ${{ vars.PORTQUARRY_IOS6_ROOT }}

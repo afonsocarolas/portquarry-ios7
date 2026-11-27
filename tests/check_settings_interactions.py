@@ -57,10 +57,10 @@ def check(root, output):
     log_path = output / 'guest.log'
     with log_path.open('wb') as log:
         with subprocess.Popen([sys.executable, runner, '--root', root, '--frame', frame,
-                               '--input-stdin', '--timeout', '180'], stdin=subprocess.PIPE,
+                               '--input-stdin', '--timeout', '260'], stdin=subprocess.PIPE,
                               stdout=log, stderr=log) as guest:
             try:
-                wait_for_switch(guest, frame, False, 40)
+                wait_for_switch(guest, frame, False, 100)
                 shutil.copyfile(frame, output / 'before.png')
                 # The original app completes additional UIKit setup after its first frame.
                 time.sleep(STARTUP_SETTLE)

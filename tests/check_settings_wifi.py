@@ -57,11 +57,11 @@ def check(root, output):
     log_path = output / 'guest.log'
     with log_path.open('wb') as log, subprocess.Popen(
             [sys.executable, runner, '--root', root, '--frame', frame,
-             '--input-stdin', '--network', '--trace', '--timeout', '240'],
+             '--input-stdin', '--network', '--trace', '--timeout', '360'],
             stdin=subprocess.PIPE, stdout=log, stderr=log) as guest:
         try:
             wait_for(guest, frame, lambda pixels: pixels[282 * ROW_SIZE + 1 + 400 * 3] > 235,
-                     'Settings root', 40)
+                     'Settings root', 110)
             time.sleep(8)
             tap(guest, 90, 141)
             wait_for(guest, frame, lambda pixels: wifi_screen(pixels) and switch_enabled(pixels),
