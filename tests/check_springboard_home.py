@@ -13,11 +13,11 @@ from check_settings_frame import ROW_SIZE, decode_retina_frame
 
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
-STARTUP_TIMEOUT = 200
+STARTUP_TIMEOUT = 260
 WAKE_TIMEOUT = 55
 UNLOCK_TIMEOUT = 80
 LOCK_STATE_TIMEOUT = 5
-GUEST_TIMEOUT = 400
+GUEST_TIMEOUT = 450
 LOCK_STATE_LINE = b"[guest] notify published state b'com.apple.springboard.lockstate' = "
 
 

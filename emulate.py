@@ -2922,8 +2922,9 @@ class Emulator:
             return
         try:
             image = read_image(self.guest_path(LAUNCH_SERVICES_DAEMON))
+            # Cold enumeration of the stock bundles runs in a separate ARM guest.
             builder = LaunchServicesBootstrap(root=self.root, configured=True, installed_apps=self.installed_apps,
-                                              timeout=min(45, self.timeout))
+                                              timeout=min(120, self.timeout))
             builder.run(image, dyld, [LAUNCH_SERVICES_DAEMON], limit)
             if builder.store is None:
                 raise ValueError('original lsd exited without a LaunchServices store')
