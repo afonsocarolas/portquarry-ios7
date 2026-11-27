@@ -108,9 +108,9 @@ make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 
 ## iOS 6.0 实验
 
-同一款 iPhone 4 GSM 可加载原版 iOS 6.0（10A403）的 ARMv7 共享缓存。实测 `launchd`、`backboardd`、SpringBoard 和「设置」均进入原始程序入口。原版 SpringBoard 运行到自己发布 `com.apple.springboard.bootedcleanly`，原版 CoreGraphics 像素校验和 libSystem DNS 查询均通过。
+PortQuarry 可直接运行 iPhone 4 GSM 原版 iOS 6.0（10A403）的「设置」，并截取完整的 640 × 960 Retina 画面。`launchd`、`backboardd`、SpringBoard 和「设置」均进入原始程序入口。SpringBoard 发出了 `com.apple.springboard.bootedcleanly`。完整主屏与解锁流程仍在适配。
 
-iOS 6 的启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。界面层把显示与触摸服务交给独立的 `backboardd`。PortQuarry 在 UI 来宾中启动原版 QuartzCore 渲染服务并接收帧缓冲交换。当前交换出的画面仍是黑屏。
+iOS 6 继续使用 ARMv7 和同类共享缓存格式。启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。显示与触摸服务迁到独立的 `backboardd`，应用清单查询改用 XPC。PortQuarry 在 UI 来宾中启动原版 QuartzCore 渲染服务，通过共享映射接收像素，并为原版 MobileInstallation 客户端提供应用清单。
 
 ```sh
 ios6_dir=$(mktemp -d /tmp/portquarry-ios6.XXXXXX)
@@ -120,9 +120,12 @@ uv run --script prepare_firmware.py "$ios6_dir/firmware.ipsw" "$ios6_dir/root.dm
 mkdir "$ios6_dir/mount"
 hdiutil attach -readonly -nobrowse -noautofsck -mountpoint "$ios6_dir/mount" "$ios6_dir/root.dmg"
 make firmware-ios6-smoke FIRMWARE_ROOT="$ios6_dir/mount"
+make settings-simulator FIRMWARE_ROOT="$ios6_dir/mount" SETTINGS_FRAME=build/ios6-settings-window.png
 ```
 
-准备工具校验 10A403 的 IPSW SHA-1 `4553077c61fd9c487c906ee419d2159f807a00fb`，然后读取解密所需的根镜像 key。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。 [10A403 固件资料](https://theapplewiki.com/wiki/Keys:Sundance_10A403_(iPhone3,1))
+`firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知、CoreGraphics 像素、原版 libSystem DNS 和「设置」的完整画面，并保存 `build/ios6-settings.png`。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。
+
+准备工具校验 10A403 的 IPSW SHA-1 `4553077c61fd9c487c906ee419d2159f807a00fb`，然后读取解密所需的根镜像 key。 [10A403 固件资料](https://theapplewiki.com/wiki/Keys:Sundance_10A403_(iPhone3,1))
 
 <details>
 <summary>iOS 5（9A334）样本的 SHA-256 与静态证据</summary>
