@@ -193,7 +193,7 @@ static void local_mach_roundtrip(void) {
     u32 source;
     expect(CALL(-11, task, ADDR(&source), 4096, 1) == 0, 115);
     *(u32 *)source = 0x0ddcafe;
-    request[0] = 0x80000012;
+    request[0] = 0x80001112; // Complex, send-once destination, null MOVE_SEND reply.
     request[1] = 40;
     request[3] = 0;
     request[5] = 901;
@@ -204,7 +204,7 @@ static void local_mach_roundtrip(void) {
     expect(CALL(-31, ADDR(request), 1, 40, 0, 0, 0, 0) == 0, 112);
     expect(CALL(-31, ADDR(request), 1, 40, 0, 0, 0, 0) == 0x10000003, 113);
     expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, reply, 0, 0) == 0
-           && request[3] == reply && request[5] == 901, 114);
+           && request[0] == 0x80001211 && request[2] == 0 && request[3] == reply && request[5] == 901, 114);
     expect(request[6] == 1 && request[7] != source && request[8] == 4
            && *(u32 *)request[7] == 0x0ddcafe, 116);
     expect(CALL(-13, task, request[7], 4) == 0, 117);

@@ -3508,8 +3508,13 @@ class Emulator:
                 self.port_notifications[key] = request[0], 1
             return MACH_SEND_TIMED_OUT
         make_reply = reply_type == 21 and local in self.receive_rights
-        if not make_reply and (local or reply_type):
+        # With a null reply name Mach copies no right but still converts the disposition.
+        if (local and not make_reply) or reply_type not in (0, 17, 18, 19, 20, 21):
             return MACH_SEND_INVALID_REPLY
+        if reply_type in (19, 20):  # COPY_SEND, MAKE_SEND -> PORT_SEND
+            reply_type = 17
+        elif reply_type == 21:  # MAKE_SEND_ONCE -> PORT_SEND_ONCE
+            reply_type = 18
         body = data[MSG_HEADER.size:]
         if complex_body:
             body, error = self.copy_mach_descriptors(body, destination)
@@ -3518,7 +3523,6 @@ class Emulator:
         if make_reply:  # MACH_MSG_TYPE_MAKE_SEND_ONCE
             reply_name = self.allocate_port()
             self.send_once[reply_name] = local
-            reply_type = 18
         else:
             reply_name = 0
         if destination_type == 18:
