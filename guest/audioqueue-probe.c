@@ -22,6 +22,7 @@ extern const void *kCFRunLoopDefaultMode;
 extern int AudioQueueNewOutput(const struct format *, buffer_callback, void *, void *, const void *, u32, Queue *);
 extern int AudioQueueAllocateBuffer(Queue, u32, struct buffer **);
 extern int AudioQueueEnqueueBuffer(Queue, struct buffer *, u32, const void *);
+extern int AudioQueueFreeBuffer(Queue, struct buffer *);
 extern int AudioQueueStart(Queue, const void *);
 extern int AudioQueueStop(Queue, unsigned char);
 extern int AudioQueueDispose(Queue, unsigned char);
@@ -67,8 +68,17 @@ void start(void) {
     static const struct format pcm = {44100., 0x6c70636d, 12, 2, 1, 2, 1, 16, 0};
     Queue queue = 0;
     struct buffer *buffer = 0;
+    struct format invalid = pcm;
+    invalid.bytes_per_frame = ~0U;
     owner = thread_id();
-    if (AudioQueueNewOutput(&pcm, refill, &owner, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode, 0, &queue)
+    void *runloop = CFRunLoopGetCurrent();
+    if (!AudioQueueNewOutput(&invalid, refill, &owner, runloop, kCFRunLoopDefaultMode, 0, &queue) || queue)
+        guest_exit(5);
+    if (!AudioQueueNewOutput(&pcm, refill, &owner, runloop, kCFRunLoopDefaultMode, 0, (Queue *)&pcm))
+        guest_exit(6);
+    if (!AudioQueueNewOutput(&pcm, refill, &owner, (void *)0x1000, kCFRunLoopDefaultMode, 0, &queue) || queue)
+        guest_exit(8);
+    if (AudioQueueNewOutput(&pcm, refill, &owner, runloop, kCFRunLoopDefaultMode, 0, &queue)
             || !queue || AudioQueueAllocateBuffer(queue, FRAMES * 2, &buffer) || !buffer
             || AudioQueueSetParameter(queue, 1, 0.35f))
         guest_exit(1);
@@ -80,6 +90,8 @@ void start(void) {
     if (AudioQueueAddPropertyListener(queue, RUNNING, observed_running, &owner)
             || AudioQueueEnqueueBuffer(queue, buffer, 0, 0) || AudioQueueStart(queue, 0))
         guest_exit(2);
+    if (!AudioQueueEnqueueBuffer(queue, buffer, 0, 0) || !AudioQueueFreeBuffer(queue, buffer))
+        guest_exit(7);
 
     union { double sample_time; unsigned char storage[64]; } timestamp;
     double first = 0, latest = 0;
@@ -94,7 +106,8 @@ void start(void) {
     if (callback_error || !did_run || refills < 3 || !first || latest - first < 1500)
         guest_exit(3);
     if (AudioQueueStop(queue, 1) || AudioQueueRemovePropertyListener(queue, RUNNING, observed_running, &owner)
-            || AudioQueueDispose(queue, 1))
+            || AudioQueueEnqueueBuffer(queue, buffer, 0, 0) || AudioQueueStart(queue, 0)
+            || AudioQueueStop(queue, 1) || AudioQueueFreeBuffer(queue, buffer) || AudioQueueDispose(queue, 1))
         guest_exit(4);
     static const char result[] = "PASS: iOS 6 AudioQueue refilled on its original CF run loop and native playback advanced\n";
     guest_write(1, result, sizeof result - 1);

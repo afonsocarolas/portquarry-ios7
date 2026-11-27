@@ -7,6 +7,7 @@ import struct
 from collections import deque
 from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
+from threading import Lock
 
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm_const import (
@@ -29,6 +30,8 @@ MAX_BUFFERS = 12
 MAX_BUFFER_SIZE = 1024 * 1024
 MAX_PACKET_DESCRIPTIONS = 8192
 DEFERRED = object()
+MP3, PCM = 0x2e6d7033, 0x6c70636d
+AVAILABLE, QUEUED, CALLBACK_PENDING = range(3)
 ASBD = struct.Struct('<d8I')
 ARM_BUFFER = struct.Struct('<7I')
 PACKET_DESCRIPTION = struct.Struct('<qII')
@@ -61,7 +64,7 @@ class HostBuffer(ct.Structure):
 class Buffer:
     host: int
     capacity: int
-    queued: bool = False
+    state: int = AVAILABLE
 
     @property
     def mapping_size(self):
@@ -74,10 +77,21 @@ class OutputQueue:
     callback: int
     user: int
     port: int
+    frame_size: int
     buffers: dict = field(default_factory=dict)
     listeners: dict = field(default_factory=dict)
     generation: int = 0
     submitted: int = 0
+
+
+@dataclass(frozen=True)
+class Callback:
+    token: int
+    generation: int
+    procedure: int
+    user: int
+    argument: int
+    property_change: bool = False
 
 
 class GuestAudioQueue:
@@ -87,6 +101,9 @@ class GuestAudioQueue:
         self.audio = ct.CDLL('/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox')
         self.queues = {}
         self.notices = SimpleQueue()
+        self.notice_lock = Lock()
+        self.property_notices = set()
+        self.property_callbacks = set()
         self.backlog = deque()
         self.events = {}
         self.pending = {}
@@ -150,18 +167,32 @@ class GuestAudioQueue:
         self.identifier += 1
         return self.identifier + 0xa000
 
+    def require_output(self, address, size):
+        end = address + size
+        for start, last, protection in self.cpu.mem_regions():
+            if start <= address <= last and protection & UC_PROT_WRITE:
+                address = min(end, last + 1)
+                if address == end:
+                    return
+        raise OSError('AudioQueue output is outside writable guest memory')
+
     def setup_run_loop(self, runloop, mode):
         if not self.stub:
-            self.stub = self.runtime.map_anonymous(PAGE, UC_PROT_READ | UC_PROT_WRITE)
-            self.context = self.runtime.map_anonymous(PAGE, UC_PROT_READ)
-            dispatch = self.stub + MODE_SOURCE_OFFSET
-            self.finish = self.stub + SETUP_RETURN_OFFSET
-            words = (*ARM_RUN_LOOP_SETUP, dispatch, 0x321cc55d, 0x3219f105, 0x321cc7a9,
-                     0x321cc30d, 0xe12fff1e, 0xe12fff1e)
-            self.cpu.mem_write(self.stub, struct.pack(f'<{len(words)}I', *words))
-            self.cpu.mem_protect(self.stub, PAGE, UC_PROT_READ | UC_PROT_EXEC)
+            stub = self.runtime.map_anonymous(2 * PAGE, UC_PROT_READ | UC_PROT_WRITE)
+            dispatch = stub + MODE_SOURCE_OFFSET
+            finish = stub + SETUP_RETURN_OFFSET
+            try:
+                words = (*ARM_RUN_LOOP_SETUP, dispatch, 0x321cc55d, 0x3219f105, 0x321cc7a9,
+                         0x321cc30d, 0xe12fff1e, 0xe12fff1e)
+                self.cpu.mem_write(stub, struct.pack(f'<{len(words)}I', *words))
+                self.cpu.mem_protect(stub, PAGE, UC_PROT_READ | UC_PROT_EXEC)
+                self.cpu.mem_protect(stub + PAGE, PAGE, UC_PROT_READ)
+            except UcError:
+                self.cpu.mem_unmap(stub, 2 * PAGE)
+                raise
             self.cpu.hook_add(UC_HOOK_CODE, self.dispatch, begin=dispatch, end=dispatch)
-            self.cpu.hook_add(UC_HOOK_CODE, self.finish_setup, begin=self.finish, end=self.finish)
+            self.cpu.hook_add(UC_HOOK_CODE, self.finish_setup, begin=finish, end=finish)
+            self.stub, self.context, self.finish = stub, stub + PAGE, finish
         for register, value in zip(ARM_ARGS, (runloop, mode, self.context)):
             self.cpu.reg_write(register, value)
         self.cpu.reg_write(UC_ARM_REG_LR, self.finish)
@@ -176,12 +207,13 @@ class GuestAudioQueue:
         status = INVALID
         if port in self.runtime.receive_rights:
             try:
+                self.require_output(output, 4)
                 cpu.mem_write(output, struct.pack('<I', token))
                 self.bridges[bridge] = port
                 self.queues[token].port = port
                 self.runtime.log(f'guest AudioQueue attached the original CF run loop on Mach port 0x{port:x}')
                 status = 0
-            except UcError:
+            except (OSError, UcError):
                 pass
         if status:
             self.dispose(token, 1)
@@ -195,11 +227,21 @@ class GuestAudioQueue:
                 or (bridge not in self.bridges and len(self.bridges) >= MAX_QUEUES)):
             return INVALID
         stream = bytes(self.cpu.mem_read(description, ASBD.size))
-        rate, encoding, _, _, frames, _, channels, _, reserved = ASBD.unpack(stream)
-        if (not 8000 <= rate <= 96000 or not 1 <= channels <= 2 or reserved
-                or encoding not in (0x2e6d7033, 0x6c70636d) or frames > 1152):
+        rate, encoding, format_flags, packet_size, frames, frame_size, channels, bits, reserved = ASBD.unpack(stream)
+        if not 8000 <= rate <= 96000 or not 1 <= channels <= 2 or reserved:
             return INVALID
-        self.cpu.mem_read(output, 4)
+        if encoding == PCM:
+            if (frames != 1 or packet_size != frame_size or frame_size % channels
+                    or not 1 <= frame_size // channels <= 4
+                    or not 1 <= bits <= 8 * frame_size // channels or format_flags & ~0x1f
+                    or (format_flags & 1 and (bits != 32 or format_flags & 4))):
+                return INVALID
+        elif (encoding != MP3 or format_flags or packet_size or frame_size or bits
+              or frames not in (0, 576, 1152)):
+            return INVALID
+        self.require_output(output, 4)
+        self.cpu.mem_read(runloop, 4)
+        self.cpu.mem_read(mode, 4)
         token, host = self.next_identifier(), P()
         status = self.audio.AudioQueueNewOutput(stream, self.audio_callback, token, None, None, 0, ct.byref(host))
         if status:
@@ -208,7 +250,7 @@ class GuestAudioQueue:
         if port not in self.runtime.receive_rights:
             self.bridges.pop(bridge, None)
             port = 0
-        self.queues[token] = OutputQueue(host.value, callback, user, port)
+        self.queues[token] = OutputQueue(host.value, callback, user, port, frame_size)
         self.runtime.log(f'opened guest AudioQueue format {encoding.to_bytes(4, "big")!r} at {rate:g} Hz')
         if port:
             try:
@@ -230,7 +272,7 @@ class GuestAudioQueue:
         queue = self.queues[token]
         if not 0 < capacity <= MAX_BUFFER_SIZE or len(queue.buffers) >= MAX_BUFFERS:
             return INVALID
-        self.cpu.mem_read(output, 4)
+        self.require_output(output, 4)
         host = P()
         status = self.audio.AudioQueueAllocateBuffer(queue.host, capacity, ct.byref(host))
         if status:
@@ -253,14 +295,17 @@ class GuestAudioQueue:
         queue = self.queues[token]
         buffer = queue.buffers[address]
         _, data, size, *_ = ARM_BUFFER.unpack(self.cpu.mem_read(address, ARM_BUFFER.size))
-        if data != address + 32 or not 0 < size <= buffer.capacity or count > MAX_PACKET_DESCRIPTIONS or buffer.queued:
+        if (data != address + 32 or not 0 < size <= buffer.capacity
+                or count > MAX_PACKET_DESCRIPTIONS or buffer.state != AVAILABLE):
+            return INVALID
+        if (queue.frame_size and (count or size % queue.frame_size)) or (not queue.frame_size and not count):
             return INVALID
         packet_data = None
         if count:
             packet_data = bytes(self.cpu.mem_read(descriptions, count * PACKET_DESCRIPTION.size))
             end = 0
-            for offset, _, length in PACKET_DESCRIPTION.iter_unpack(packet_data):
-                if offset < end or not length or offset + length > size:
+            for offset, frames, length in PACKET_DESCRIPTION.iter_unpack(packet_data):
+                if offset < end or not length or offset + length > size or frames > 1152:
                     return INVALID
                 end = offset + length
         native = ct.cast(buffer.host, ct.POINTER(HostBuffer)).contents
@@ -268,7 +313,7 @@ class GuestAudioQueue:
         native.size = size
         status = self.audio.AudioQueueEnqueueBuffer(queue.host, buffer.host, count, packet_data)
         if not status:
-            buffer.queued = True
+            buffer.state = QUEUED
             queue.submitted += 1
             self.runtime.log(f'guest AudioQueue queued buffer {queue.submitted}, {size} bytes and {count} packets')
         return status
@@ -276,11 +321,21 @@ class GuestAudioQueue:
     def free(self, token, address):
         queue = self.queues[token]
         buffer = queue.buffers[address]
+        if buffer.state != AVAILABLE:
+            return INVALID
         status = self.audio.AudioQueueFreeBuffer(queue.host, buffer.host)
         if not status:
             del queue.buffers[address]
-            self.cpu.mem_unmap(address, buffer.mapping_size)
+            self.unmap_buffer(address, buffer)
         return status
+
+    def unmap_buffer(self, address, buffer):
+        try:
+            header = struct.unpack('<II', self.cpu.mem_read(address, 8))
+            if header == (buffer.capacity, address + 32):
+                self.cpu.mem_unmap(address, buffer.mapping_size)
+        except UcError:
+            pass  # A guest can already have removed its buffer mapping.
 
     def dispose(self, token, immediate):
         if immediate != 1:
@@ -290,7 +345,10 @@ class GuestAudioQueue:
         if not status:
             del self.queues[token]
             for address, buffer in queue.buffers.items():
-                self.cpu.mem_unmap(address, buffer.mapping_size)
+                self.unmap_buffer(address, buffer)
+            self.events = {identifier: event for identifier, event in self.events.items() if event.token != token}
+            self.backlog = deque(event for event in self.backlog if event.token != token)
+            self.property_callbacks = {event for event in self.property_callbacks if event.token != token}
         return status
 
     def start(self, token, timestamp):
@@ -308,11 +366,18 @@ class GuestAudioQueue:
         status = self.audio.AudioQueueStop(queue.host, immediate)
         if immediate and not status:
             queue.generation += 1
+            self.events = {identifier: event for identifier, event in self.events.items()
+                           if event.token != token or event.property_change}
+            self.backlog = deque(event for event in self.backlog if event.token != token or event.property_change)
             for buffer in queue.buffers.values():
-                buffer.queued = False
+                buffer.state = AVAILABLE
         return status
 
     def prime(self, token, frames, output):
+        if frames > MAX_BUFFER_SIZE * MAX_BUFFERS:
+            return INVALID
+        if output:
+            self.require_output(output, 4)
         prepared = U()
         status = self.audio.AudioQueuePrime(self.queues[token].host, frames, ct.byref(prepared))
         if not status and output:
@@ -335,6 +400,8 @@ class GuestAudioQueue:
         length = U(struct.unpack('<I', self.cpu.mem_read(capacity, 4))[0])
         if key not in (0x6171726e, 0x61716674, 0x786f7073) or not 0 < length.value <= ASBD.size:
             return INVALID_PROPERTY
+        self.require_output(capacity, 4)
+        self.require_output(output, length.value)
         result = ct.create_string_buffer(length.value)
         status = self.audio.AudioQueueGetProperty(self.queues[token].host, key, result, ct.byref(length))
         if not status:
@@ -367,6 +434,7 @@ class GuestAudioQueue:
     def get_time(self, token, timeline, output, _discontinuity):
         if timeline or not output:
             return INVALID
+        self.require_output(output, AUDIO_TIMESTAMP_SIZE)
         stamp = ct.create_string_buffer(AUDIO_TIMESTAMP_SIZE)
         status = self.audio.AudioQueueGetCurrentTime(self.queues[token].host, None, stamp, None)
         if not status:
@@ -387,6 +455,10 @@ class GuestAudioQueue:
             self.notify((token, queue.generation, 0, host_buffer))
 
     def notify_property(self, token, _host_queue, key):
+        with self.notice_lock:
+            if token in self.property_notices:
+                return
+            self.property_notices.add(token)
         self.notify((token, 0, key, 0))
 
     def deliver(self):
@@ -400,16 +472,23 @@ class GuestAudioQueue:
                 token, generation, key, host = self.notices.get_nowait()
             except Empty:
                 break
+            if key:
+                with self.notice_lock:
+                    self.property_notices.discard(token)
             queue = self.queues.get(token)
             if queue is None:
                 continue
             if key:
-                self.backlog.extend((token, generation, callback, user, key, True) for callback, user in queue.listeners)
+                for callback, user in queue.listeners:
+                    event = Callback(token, generation, callback, user, key, True)
+                    if event not in self.property_callbacks:
+                        self.property_callbacks.add(event)
+                        self.backlog.append(event)
             elif queue.generation == generation:
                 for address, buffer in queue.buffers.items():
-                    if buffer.host == host and buffer.queued:
-                        buffer.queued = False
-                        self.backlog.append((token, generation, queue.callback, queue.user, address, False))
+                    if buffer.host == host and buffer.state == QUEUED:
+                        buffer.state = CALLBACK_PENDING
+                        self.backlog.append(Callback(token, generation, queue.callback, queue.user, address))
                         if self.runtime.trace:
                             stamp = ct.create_string_buffer(AUDIO_TIMESTAMP_SIZE)
                             if not self.audio.AudioQueueGetCurrentTime(queue.host, None, stamp, None):
@@ -418,8 +497,9 @@ class GuestAudioQueue:
                         break
         for _ in range(len(self.backlog)):
             event = self.backlog.popleft()
-            queue = self.queues.get(event[0])
+            queue = self.queues.get(event.token)
             if queue is None or queue.port not in self.runtime.receive_rights:
+                self.property_callbacks.discard(event)
                 continue
             identifier = self.next_identifier()
             if self.runtime.post_mach_notification(queue.port, AUDIO_EVENT, struct.pack('<I', identifier)):
@@ -431,24 +511,35 @@ class GuestAudioQueue:
         if cpu.reg_read(UC_ARM_REG_R2) != 28:
             return
         message = cpu.reg_read(UC_ARM_REG_R1)
-        port, _, identifier, token = struct.unpack('<IIiI', cpu.mem_read(message + 12, 16))
+        try:
+            port, _, identifier, token = struct.unpack('<IIiI', cpu.mem_read(message + 12, 16))
+        except UcError:
+            return
         if identifier != AUDIO_EVENT or token not in self.events:
             return
-        queue_token, generation, procedure, user, argument, property_change = self.events.pop(token)
-        queue = self.queues.get(queue_token)
+        event = self.events[token]
+        queue = self.queues.get(event.token)
         if queue is None or queue.port != port:
             return
-        if property_change:
-            if (procedure, user) not in queue.listeners:
+        del self.events[token]
+        if event.property_change:
+            self.property_callbacks.discard(event)
+            if (event.procedure, event.user) not in queue.listeners:
                 return
-        elif generation != queue.generation or argument not in queue.buffers:
-            return
-        for register, value in zip(ARM_ARGS, (user, queue_token, argument)):
+        else:
+            buffer = queue.buffers.get(event.argument)
+            if event.generation != queue.generation or buffer is None or buffer.state != CALLBACK_PENDING:
+                return
+            buffer.state = AVAILABLE
+        for register, value in zip(ARM_ARGS, (event.user, event.token, event.argument)):
             cpu.reg_write(register, value)
-        cpu.reg_write(UC_ARM_REG_PC, procedure)
+        cpu.reg_write(UC_ARM_REG_PC, event.procedure)
 
     def close(self):
         for token in tuple(self.queues):
-            self.dispose(token, 1)
+            self.audio.AudioQueueStop(self.queues[token].host, 1)
+            status = self.dispose(token, 1)
+            if status:
+                self.runtime.log(f'macOS AudioQueue cleanup returned {status}')
         self.reader.close()
         self.writer.close()
