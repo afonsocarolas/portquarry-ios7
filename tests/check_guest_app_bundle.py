@@ -3,14 +3,18 @@ import plistlib
 import stat
 import sys
 from pathlib import Path
-from struct import pack
+from struct import pack, unpack_from
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile, ZipInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from firmware_profile import ios6_board_capabilities
 from guest_app_bundle import inspect_app, prepare_app
+from guest_files import GuestFiles
+from guest_installation import GuestInstallation
 from macho import ARM_STATE, ARM_V7, CPU_ARM, HEADER, LC_MAIN, MH_EXECUTE, SEGMENT, read_image
+from mobile_display import MobileDisplay
 
 
 BUNDLE_PREFIX = 'Payload/Old Timer.app/'
@@ -87,6 +91,26 @@ def main():
             assert (staged / 'Resources/Notes.txt').read_text() == 'bundle resources'
             assert not (staged.parent / 'iTunesMetadata.plist').exists()
             assert inspect_app(staged) == app
+
+            firmware = directory / 'firmware'
+            system = firmware / 'Applications/Safari.app'
+            system.mkdir(parents=True)
+            (firmware / 'private/var/mobile/Applications').mkdir(parents=True)
+            (firmware / 'var').symlink_to('private/var')
+            safari = 'com.apple.mobilesafari'
+            (system / 'Info.plist').write_bytes(plistlib.dumps(dict(INFO, CFBundleIdentifier=safari)))
+            (system / INFO['CFBundleExecutable']).write_bytes(executable())
+            board = firmware / 'N90AP.plist'
+            board.write_bytes(plistlib.dumps({'capabilities': {'wifi': True}}))
+            files = GuestFiles(firmware)
+            try:
+                inventory = GuestInstallation(files)
+                inventory.install(app)
+                blob = ios6_board_capabilities(board, MobileDisplay, inventory.all_applications())
+                assert unpack_from('<I', blob)[0] == len(blob) - 4
+                assert plistlib.loads(blob[4:])['application-display-identifiers'] == [safari, app.identifier]
+            finally:
+                files.close()
         assert not staged.exists()
 
         write_ipa(archive_path, MinimumOSVersion='5.0.1')

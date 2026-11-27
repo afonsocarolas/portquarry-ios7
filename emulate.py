@@ -512,7 +512,7 @@ class Emulator:
         self.cpu.mem_write(sp, data)
         self.cpu.reg_write(UC_ARM_REG_SP, sp)
 
-    def run(self, main, dyld, argv, limit):
+    def run(self, main, dyld, argv, limit, *, seed_board_capabilities=False):
         self.process_name = main.path.name.encode()[:15]
         self.process_path = os.fsencode(argv[0]) + b'\0'
         self.load_bootstrap_services(argv[0])
@@ -521,6 +521,11 @@ class Emulator:
             if self.installation is None:
                 raise ValueError('importing apps requires supported iOS firmware')
             self.installation.install(application)
+        if (self.firmware == IOS6 and (seed_board_capabilities or self.process_name == b'SpringBoard')
+                and CAPABILITIES not in self.shared_memory.objects):
+            capabilities = ios6_board_capabilities(self.guest_path(BOARD_PROFILE), self.display,
+                                                   self.installation.all_applications())
+            self.shared_memory.seed(CAPABILITIES, capabilities)
         if self.configured:
             self.configure_guest()
         self.map_image(main)
@@ -2691,8 +2696,6 @@ class Emulator:
         self.display = MobileDisplay(self.default_layer_id, self.present_display)
         self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
         if self.firmware == IOS6 and self.process_name == b'SpringBoard':
-            if CAPABILITIES not in self.shared_memory.objects:
-                self.shared_memory.seed(CAPABILITIES, ios6_board_capabilities(self.guest_path(BOARD_PROFILE), self.display))
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
 

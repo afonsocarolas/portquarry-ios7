@@ -31,7 +31,7 @@ def read_firmware_profile(path):
     raise ValueError('expected mounted iPhone3,1 firmware 5.0 (9A334) or 6.0 (10A403)')
 
 
-def ios6_board_capabilities(path, display):
+def ios6_board_capabilities(path, display, display_identifiers):
     with path.open('rb') as source:
         board = plistlib.load(source)
     if not isinstance(board, dict) or not isinstance(board.get('capabilities'), dict):
@@ -41,5 +41,6 @@ def ios6_board_capabilities(path, display):
         'main-screen-width': display.width, 'main-screen-height': display.height,
         'main-screen-scale': display.scale, 'main-screen-orientation': 0.0,
     }
+    capabilities['application-display-identifiers'] = sorted(display_identifiers)
     data = plistlib.dumps(capabilities, fmt=plistlib.FMT_BINARY)
     return struct.pack('<I', len(data)) + data

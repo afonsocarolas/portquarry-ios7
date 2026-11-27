@@ -10,13 +10,12 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from emulate import Emulator
-from firmware_profile import BOARD_PROFILE, CAPABILITIES, IOS6, SYSTEM_VERSION, ios6_board_capabilities, read_firmware_profile
+from firmware_profile import CAPABILITIES, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
 from guest_input import SYSTEM_EVENT_SERVICE
 from guest_trust import read_trust_anchor
 from macho import read_image
-from mobile_display import MobileDisplay
 
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
@@ -34,14 +33,13 @@ def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input
         if name == PUBLISHED_CAPABILITIES:
             capabilities = springboard.shared_memory.snapshot(CAPABILITIES)
 
-    if capabilities is None and read_firmware_profile(root / SYSTEM_VERSION.lstrip('/')) == IOS6:
-        capabilities = ios6_board_capabilities(root / BOARD_PROFILE.lstrip('/'), MobileDisplay)
-
-    if capabilities is None:
+    seed_board_capabilities = (
+        capabilities is None and read_firmware_profile(root / SYSTEM_VERSION.lstrip('/')) == IOS6)
+    if capabilities is None and not seed_board_capabilities:
         springboard = Emulator(root=root, trace=trace, configured=True, timeout=timeout,
                                stop_on_notify=PUBLISHED_CAPABILITIES, on_notification=capture)
         springboard.run(read_image(root / SPRINGBOARD.lstrip('/')), dyld, [SPRINGBOARD], 120_000_000)
-    if not capabilities or len(capabilities) > 32 * 1024:
+    if not seed_board_capabilities and (not capabilities or len(capabilities) > 32 * 1024):
         raise ValueError('missing or invalid SpringBoard device capabilities')
 
     home = None
@@ -56,12 +54,14 @@ def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input
                    stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
                    installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
                    trust_anchors=trust_anchors)
-    app.shared_memory.seed(CAPABILITIES, capabilities)
+    if capabilities is not None:
+        app.shared_memory.seed(CAPABILITIES, capabilities)
     for service in (b'com.apple.CARenderServer', b'com.apple.UIKit.statusbarserver', SYSTEM_EVENT_SERVICE):
         app.bootstrap_services[service] = 0
     # UIKit provides this mode for running without a SpringBoard event server.
     argv = [program, '-RegisterForSystemEvents', 'YES', *guest_args]
-    return app.run(image, dyld if image.interpreter else None, argv, 120_000_000)
+    return app.run(image, dyld if image.interpreter else None, argv, 120_000_000,
+                   seed_board_capabilities=seed_board_capabilities)
 
 
 def main():
