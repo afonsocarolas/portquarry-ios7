@@ -23,6 +23,7 @@ def main():
     parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
+    parser.add_argument('--settings', action='store_true', help='run Settings in UIKit’s standalone mode')
     args = parser.parse_args()
     firmware = args.root.resolve(strict=True)
     frame = args.frame.absolute()
@@ -48,18 +49,22 @@ def main():
 
     control, control_guest = socket.socketpair()
     control.setblocking(False)
-    command = [sys.executable, str(Path(__file__).with_name('emulate.py')), '--root', str(firmware),
-               '--argv0', SPRINGBOARD, '--dyld', str(firmware / 'usr/lib/dyld'),
-               '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout),
-               '--launch-control-fd', str(control_guest.fileno()),
-               '--limit', '120000000', str(firmware / SPRINGBOARD.lstrip('/'))]
+    common_args = ['--root', str(firmware), '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout)]
+    if args.settings:
+        command = [sys.executable, str(Path(__file__).with_name('system_app.py')), *common_args]
+    else:
+        command = [sys.executable, str(Path(__file__).with_name('emulate.py')), *common_args,
+                   '--argv0', SPRINGBOARD, '--dyld', str(firmware / 'usr/lib/dyld'),
+                   '--launch-control-fd', str(control_guest.fileno()),
+                   '--limit', '120000000', str(firmware / SPRINGBOARD.lstrip('/'))]
+        if args.configured:
+            command.append('--configured')
     if args.trace:
         command.append('--trace')
-    if args.configured:
-        command.append('--configured')
     seen = (frame, frame.stat().st_mtime_ns) if frame.exists() else None
     with control_guest:
-        guest = subprocess.Popen(command, stdin=subprocess.PIPE, pass_fds=(control_guest.fileno(),))
+        guest = subprocess.Popen(command, stdin=subprocess.PIPE,
+                                 pass_fds=() if args.settings else (control_guest.fileno(),))
     active_photo = None
     requests = bytearray()
 
@@ -136,10 +141,11 @@ def main():
 
     def refresh_frame():
         nonlocal active_photo, app_visible, seen
-        try:
-            poll_launches()
-        except OSError:
-            pass
+        if not args.settings:
+            try:
+                poll_launches()
+            except OSError:
+                pass
         if app is not None and app.poll() is not None:
             app_visible = False
         source = app_frame if app_visible and app_frame.exists() else frame
@@ -150,7 +156,7 @@ def main():
                 pass
             else:
                 screen.itemconfigure(screen_image, image=active_photo)
-                status.set('Settings' if source == app_frame else 'iOS 5.0 · 9A334')
+                status.set('Settings' if args.settings or source == app_frame else 'iOS 5.0 · 9A334')
                 seen = stamp
         if (code := guest.poll()) is None or app_visible:
             root.after(80, refresh_frame)

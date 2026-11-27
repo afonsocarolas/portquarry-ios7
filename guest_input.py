@@ -11,7 +11,7 @@ SYSTEM_EVENT_SERVICE = b'PurpleSystemEventPort'
 GRAPHICS_EVENT_MESSAGE = 123
 EVENT_RECORD = struct.Struct('<2I4fIQ4I')
 BUTTON_EVENTS = {b'home': 1000, b'power': 1010}
-TOUCH_PHASES = {b'down': 0, b'move': 1, b'up': 5, b'cancel': 8}
+TOUCH_PHASES = {b'down': 1, b'move': 2, b'up': 6, b'cancel': 8}
 
 
 class GuestInput:
@@ -60,11 +60,11 @@ class GuestInput:
             self.touch_active = False
         hand = bytearray(36)
         struct.pack_into('<I', hand, 0, TOUCH_PHASES[phase])
-        hand[33] = 1  # one path in the GSHandInfo structure
-        pressure = 1.0 if self.touch_active else 0.0
-        path = struct.pack('<4B4fI', 1, self.touch_identity, 0, 0, pressure, 4.0, x, y, 0)
-        return self.record(3001, x, y, bytes(hand) + path)
+        struct.pack_into('<H', hand, 34, 1)  # iOS 5 stores the path count in the final halfword
+        proximity = 3 if self.touch_active else 0  # in range and touching
+        path = struct.pack('<4B4fI', 1, self.touch_identity, proximity, 0, 0.0, 0.0, x, y, 0)
+        return self.record(3001, x, y, bytes(hand) + path, sender=0)
 
     @staticmethod
-    def record(kind, x=0.0, y=0.0, payload=b''):
-        return EVENT_RECORD.pack(kind, 0, x, y, x, y, 0, time.monotonic_ns(), 0, 0, 42, len(payload)) + payload
+    def record(kind, x=0.0, y=0.0, payload=b'', *, sender=42):
+        return EVENT_RECORD.pack(kind, 0, 0.0, 0.0, x, y, 0, time.monotonic_ns(), 0, 0, sender, len(payload)) + payload

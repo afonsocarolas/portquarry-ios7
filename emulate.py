@@ -71,6 +71,7 @@ PTHREAD_MUTEX_GRANTED = 0x03  # PTH_RWL_KBIT | PTH_RWL_EBIT
 PTHREAD_MUTEX_PREPOST = 0x04
 PTHREAD_RW_WRITER_PENDING = 0x04
 PTHREAD_RW_OVERLAP = 0x40
+PTHREAD_RW_SAVED_WAITERS = 0x1c
 CV_CLEARED = 0x01
 CV_PREPOSTED = 0x02
 NDR = b'\0\0\0\0\1\0\0\0'
@@ -209,6 +210,7 @@ class RWLockWait:
     waiters: list = field(default_factory=list)
     release_waiting_for: tuple | None = None
     reader_generation: int | None = None
+    last_unlock: int | None = None
 
 
 @dataclass
@@ -1114,7 +1116,7 @@ class Emulator:
                 fixed = bool(flags & 0x10)  # MAP_FIXED
                 if fixed:
                     end = (start + size + PAGE - 1) & -PAGE
-                    if start % PAGE or start < MAPPING_START or end > self.next_mapping:
+                    if start % PAGE or start < MAPPING_START or end > MAPPING_END:
                         return errno.EINVAL, True
                     if self.vm_regions(start, end - start) is None:
                         return errno.ENOMEM, True
@@ -1777,11 +1779,15 @@ class Emulator:
         lock = self.rwlocks.setdefault(address, RWLockWait())
         generation = lock_gen & PTHREAD_SEQ_MASK
         if syscall == 308:  # psynch_rw_unlock
+            completed = unlock_gen & PTHREAD_SEQ_MASK
+            if lock.last_unlock is not None and (completed - lock.last_unlock) & PTHREAD_SEQ_MASK >= 0x80000000:
+                return 0, False
             result, _ = self.grant_rwlock(address, lock, lock_gen, unlock_gen, sequence)
             return result, False
 
         writer = syscall == 307
-        if not writer and not lock_gen & PTHREAD_RW_WRITER_PENDING and lock.reader_generation is not None:
+        if (not writer and not lock_gen & PTHREAD_RW_WRITER_PENDING and not sequence & PTHREAD_RW_SAVED_WAITERS
+                and lock.reader_generation is not None):
             if ((lock.reader_generation - sequence) & PTHREAD_SEQ_MASK) < 0x80000000:
                 lock.reader_generation = (lock.reader_generation + PTHREAD_SEQ_INC) & PTHREAD_SEQ_MASK
                 return PTHREAD_SEQ_INC | PTHREAD_RW_OVERLAP, False
@@ -1805,19 +1811,24 @@ class Emulator:
                          key=lambda item: item[0])
         eligible = [waiter for distance, waiter in pending if 0 < distance <= span]
         if len(eligible) < span // PTHREAD_SEQ_INC:
-            lock.release_waiting_for = (lock_gen, unlock_gen, sequence)
-            return lock_gen, False
+            previous = lock.release_waiting_for
+            if previous is None or (sequence - previous[2]) & PTHREAD_SEQ_MASK < 0x80000000:
+                lock.release_waiting_for = (lock_gen, unlock_gen, sequence)
+                return lock_gen, False
+            return 0, False
 
         lock.release_waiting_for = None
-        writer_pending = next((index for index, (_, writer, _) in enumerate(eligible) if writer), len(eligible))
-        granted = eligible[:max(1, writer_pending)]
+        lock.last_unlock = sequence & PTHREAD_SEQ_MASK
+        candidates = [waiter for _, waiter in pending]
+        writer_pending = next((index for index, (_, writer, _) in enumerate(candidates) if writer), len(candidates))
+        granted = candidates[:max(1, writer_pending)]
         result = len(granted) * PTHREAD_SEQ_INC
         if writer_pending == 0:
             result |= PTHREAD_MUTEX_GRANTED
             lock.reader_generation = None
         else:
-            lock.reader_generation = (sequence + result) & PTHREAD_SEQ_MASK
-        if any(writer for _, writer, _ in eligible[len(granted):]):
+            lock.reader_generation = (sequence + result) & PTHREAD_SEQ_MASK if writer_pending == len(candidates) else None
+        if any(writer for _, writer, _ in candidates[len(granted):]):
             result |= PTHREAD_RW_WRITER_PENDING | 0x01
 
         acquired = False
@@ -2385,6 +2396,8 @@ class Emulator:
             last = min(high, end + 1)
             if first < last:
                 self.cpu.mem_unmap(first, last - first)
+                if first < MAPPING_END and last > MAPPING_START:
+                    self.next_mapping = min(self.next_mapping, max(MAPPING_START, first))
                 for page in range(first, last, PAGE):
                     self.vm_max_protection.pop(page, None)
         for view in tuple(self.file_views):

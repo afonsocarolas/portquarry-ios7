@@ -6,7 +6,7 @@ FRAME_TIMEOUT ?= 240
 FRAME ?= build/springboard.png
 LOCK_FRAME ?= build/ios5-lock-screen.png
 SETTINGS_FRAME ?= build/ios5-settings.png
-SIMULATOR_FLAGS ?=
+SIMULATOR_FLAGS ?= --configured
 
 .PHONY: demo launchd springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-lock-screen simulator
 demo: $(GUEST)
@@ -42,11 +42,15 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame
 
-.PHONY: settings-first-frame
+.PHONY: settings-first-frame settings-simulator
 settings-first-frame: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
 	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
 		--frame "$(SETTINGS_FRAME)" --stop-on-frame
+
+settings-simulator: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	uv run --script window.py --settings --root "$(FIRMWARE_ROOT)" --frame "$(SETTINGS_FRAME)" $(SIMULATOR_FLAGS)
 
 render: build/graphics-probe
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
