@@ -1,4 +1,4 @@
-"""Capture the original Safari window through its iOS 6 UIKit layers."""
+"""Capture original iOS 6 windows through their UIKit layers."""
 import hashlib
 import struct
 import time
@@ -9,7 +9,12 @@ from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R5, UC_AR
 from macho import PAGE
 
 
-SAFARI_SHA256 = 'a9ed8a460a8c388c1a1dbb6cc14b7fe985b25adb3d633a18ad552feca162af16'
+WINDOW_EXECUTABLES = {
+    b'/Applications/MobileSafari.app/MobileSafari\0': (
+        'Safari', 'a9ed8a460a8c388c1a1dbb6cc14b7fe985b25adb3d633a18ad552feca162af16'),
+    b'/System/Library/CoreServices/SpringBoard.app/SpringBoard\0': (
+        'SpringBoard', '2d4681440248d5f916e0c95ce8c517921f22c54b75c2d6c0ea9d9a1d0c1f4a8e'),
+}
 MAKE_KEY_AND_VISIBLE = 0x34e2a194
 INSTALL_RETURN = 0x2e
 OBSERVER_ENTRY = 0x48
@@ -58,11 +63,19 @@ def thumb_stub(callback):
             + struct.pack('<58H19I', *observer, *observer_addresses))
 
 
-def install_safari_window_capture(runtime, executable):
+def install_uikit_window_capture(runtime, executable):
     # Called only after the original iPhone3,1 10A403 QuartzCore cache check.
-    if (runtime.process_path != b'/Applications/MobileSafari.app/MobileSafari\0'
-            or hashlib.sha256(executable.read_bytes()).hexdigest() != SAFARI_SHA256):
-        return False
+    profile = WINDOW_EXECUTABLES.get(runtime.process_path)
+    if profile is None:
+        return
+    label, digest = profile
+    springboard = label == 'SpringBoard'
+    if springboard and (not runtime.configured or runtime.stop_on_frame):
+        return
+    if hashlib.sha256(executable.read_bytes()).hexdigest() != digest:
+        return
+    # SpringBoard first presents the original boot logo through its display IOSurface.
+    runtime.uikit_window_presents_frames = not springboard
     cpu = runtime.cpu
     stub = runtime.map_anonymous(PAGE, UC_PROT_READ | UC_PROT_WRITE)
     callback = stub + OBSERVER_ENTRY
@@ -83,7 +96,7 @@ def install_safari_window_capture(runtime, executable):
         nonlocal original_context
         cpu.hook_del(installed)
         if not cpu.reg_read(UC_ARM_REG_R5):
-            runtime.safari_window_capture = False
+            runtime.uikit_window_presents_frames = False
         cpu.context_restore(original_context)
         original_context = None
         cpu.reg_write(UC_ARM_REG_PC, MAKE_KEY_AND_VISIBLE | 1)
@@ -104,7 +117,8 @@ def install_safari_window_capture(runtime, executable):
         if pixels and stride == width * 4:
             painted = runtime.frame.capture_bgra(pixels, width, height, stride, cpu.mem_read)
             if painted:
-                runtime.log(f'display submitted Safari window layers to {runtime.frame.path}')
+                runtime.uikit_window_presents_frames = True
+                runtime.log(f'display submitted {label} window layers to {runtime.frame.path}')
                 if runtime.stop_on_frame:
                     runtime.reached_frame = True
                     cpu.emu_stop()
@@ -113,4 +127,3 @@ def install_safari_window_capture(runtime, executable):
     installed = cpu.hook_add(UC_HOOK_CODE, resume, begin=stub + INSTALL_RETURN, end=stub + INSTALL_RETURN)
     cpu.hook_add(UC_HOOK_CODE, throttle, begin=callback, end=callback)
     cpu.hook_add(UC_HOOK_CODE, capture, begin=stub + BITMAP_READY, end=stub + BITMAP_READY)
-    return True

@@ -57,12 +57,16 @@ build/abi-probe.o: guest/abi-probe.s | build
 $(GUEST): build/abi-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
 
-.PHONY: firmware-smoke firmware-ios6-smoke safari-http-smoke render
+.PHONY: firmware-smoke firmware-ios6-smoke springboard-ios6-home safari-http-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
-firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test safari-http-smoke
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test safari-http-smoke
 	uv run python tests/check_boot_logo.py "$(IOS6_BOOT_FRAME)"
 	uv run python tests/check_settings_frame.py "$(SETTINGS_FRAME)"
+
+springboard-ios6-home:
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	uv run --script tests/check_springboard_home.py --root "$(FIRMWARE_ROOT)" --output build/ios6-springboard-home
 
 safari-http-smoke:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
