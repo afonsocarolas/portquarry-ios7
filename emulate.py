@@ -39,6 +39,7 @@ from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
 from guest_files import GuestDirectory, GuestFiles
 from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
 from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_EVENT_SERVICE, GuestInput
+from guest_icons import seed_icon_cache
 from guest_key_store import KEY_STORE_PATH, GuestKeyStore
 from guest_launch import LAUNCH_SOCKET
 from guest_memory import FileView, SharedDescriptor, SharedMemory
@@ -2129,6 +2130,8 @@ class Emulator:
             path = f'/var/mobile/Library/Preferences/{domain}.plist'
             with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
                 plistlib.dump(values, preference)
+        if self.process_name == b'SpringBoard' and self.frame is not None:
+            seed_icon_cache(self.filesystem, self.installation.system_applications(), self.log)
 
     def app_exited(self, pid, status):
         for label, job in self.launch_jobs.copy().items():

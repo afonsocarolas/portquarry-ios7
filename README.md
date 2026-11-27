@@ -14,7 +14,7 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
 
-SpringBoard、launchd 和「设置」分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。当前窗口接入了「设置」的启动和退出，主屏上的其他应用尚未接入。Launch Services 的图标生成服务尚未接入，原版 SpringBoard 会为许多图标显示灰色占位。上图是离屏绘图探针的实际输出。本地截图在 `build/ios5-lock-screen.png`、`build/ios5-home-screen.png` 和 `build/ios5-flow-settings-about.png`。
+SpringBoard、launchd 和「设置」分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。当前窗口接入了「设置」的启动和退出，主屏上的其他应用尚未接入。主屏图标从已挂载固件的应用资源读入临时图标缓存，由原版 SpringBoard 显示。上图是离屏绘图探针的实际输出。本地截图在 `build/ios5-lock-screen.png`、`build/ios5-home-screen.png` 和 `build/ios5-about-from-home.png`。
 
 来宾通过进程内 Unix 域套接字查询固件标识。对 iOS 数据卷的写入保存在临时目录中，进程退出后清理。固件保持只读。
 

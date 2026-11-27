@@ -12,6 +12,11 @@ class GuestInstallation:
         self.filesystem = filesystem
         self.applications = None
 
+    def system_applications(self):
+        if self.applications is None:
+            self.applications = self.read_system_applications()
+        return self.applications
+
     def read_system_applications(self):
         applications = {}
         for name, _ in self.filesystem.directory_entries('/Applications'):
@@ -46,18 +51,17 @@ class GuestInstallation:
             return {'Status': 'Complete'}
         if command != 'Lookup':
             return {'Error': 'UnsupportedCommand'}
-        if self.applications is None:
-            self.applications = self.read_system_applications()
+        applications = self.system_applications()
         options = request.get('ClientOptions', {})
         if not isinstance(options, dict):
             return {'Error': 'InvalidArgument'}
         fields = options.get('ReturnAttributes')
         if fields is None:
-            result = self.applications
+            result = applications
         elif not isinstance(fields, list) or not all(isinstance(field, str) for field in fields):
             return {'Error': 'InvalidArgument'}
         else:
             result = {identifier: {field: record[field] for field in fields if field in record}
-                      for identifier, record in self.applications.items()}
+                      for identifier, record in applications.items()}
         trace(f'MobileInstallation found {len(result)} firmware applications')
         return {'Status': 'Complete', 'LookupResult': result}
