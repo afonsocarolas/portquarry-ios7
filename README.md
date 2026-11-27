@@ -12,6 +12,7 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | 原版「设置」 | 接收 SpringBoard 发出的应用启动请求，读取来宾设备能力数据，以 UIKit 的独立运行模式启动固件内的 `Preferences`。实测点开「通用 → 关于本机」，显示 `5.0 (9A334)` |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 | Apple SimpleURLConnections 1.2（2012） | 从 Apple 原始源码重建 ARMv7 应用。在原版 UIKit 中点按 Get，由 iOS 5 的 NSURLConnection 和 CFNetwork 发起 HTTP 请求，下载并显示测试图像 |
+| iNetHack 1.3（2009） | 从作者公开的原始源码重建 ARMv7 应用。触屏选角色、进入地牢并移动一步，回合从 T:1 变成 T:2 |
 | Touch & Go LITE 1.2（2009） | 从作者授权存档导入原版 ARMv6 IPA，执行到 UIKit 加载资源、创建显示表面。固件的 IOAcceleratorES 无可用设备，游戏区域显示白屏 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
@@ -45,7 +46,7 @@ Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以�
 
 ## 导入早期 iOS 应用
 
-传入首个部署目标不高于 iOS 5.0 的未加密 ARMv6／ARMv7 设备应用，支持本地 `.ipa` 或 `.app`。每次启动使用临时应用容器。`make simulator APP=…` 将应用加入 SpringBoard 的库存，`make app-simulator APP=…` 直接打开该应用。在 `window.py` 重复指定 `--app PATH` 可以加入多个应用。
+可以导入最低系统版本为 iOS 5.0 或更早的未加密 ARMv6／ARMv7 设备应用，支持本地 `.ipa` 或 `.app`。每次启动使用临时应用容器。`make simulator APP=…` 将应用加入 SpringBoard，`make app-simulator APP=…` 直接打开该应用。在 `window.py` 重复指定 `--app PATH` 可以加入多个应用。
 
 ```sh
 make app-first-frame FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.ipa
@@ -66,6 +67,14 @@ uv run --script window.py --root /path/to/9A334 --frame build/urlconnect.png \
 ```
 
 Touch & Go LITE 原版 IPA 可从 touchHLE 的应用归档下载。 [作者授权存档](https://touchhle.org/app-archive/)
+
+如本机已有 iPhoneOS 5.0 SDK，也可重新编译原版 iNetHack 1.3。脚本从作者仓库读取 2009 年 12 月的固定提交。 [iNetHack 1.3 上游](https://github.com/dirkz/iNetHack/tree/b4b99f22c7cd65315b3d88df8748996e21382f48)
+
+```sh
+mkdir -p build
+tools/build-inethack.py /path/to/iPhoneOS5.0.sdk build/iNetHack.app
+make app-simulator FIRMWARE_ROOT=/path/to/9A334 APP=build/iNetHack.app
+```
 
 ## 来宾联网
 

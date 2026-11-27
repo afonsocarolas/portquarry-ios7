@@ -9,6 +9,7 @@ fi
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/portquarry-urlconnect.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT
+tools_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 source="$scratch/SimpleURLConnections"
 out="$scratch/URLConnect.app"
@@ -27,28 +28,8 @@ for source_file in "$source"/*.m "$source/Ancillary Code"/*.m; do
         -marm -fobjc-arc -c "$source_file" -o "$scratch/objects/$object.o"
 done
 
-# iOS 5 dyld enters LC_UNIXTHREAD with argc, argv, envp and the Apple vector on the stack.
-cat > "$scratch/start.s" <<'ASM'
-.syntax unified
-.text
-.arm
-.p2align 2
-.globl _start
-_start:
-    ldr r0, [sp]
-    add r1, sp, #4
-    add r2, r1, r0, lsl #2
-    add r2, r2, #4
-    bic sp, sp, #7
-    mov r3, r2
-1:
-    ldr r4, [r3], #4
-    cmp r4, #0
-    bne 1b
-    bl _main
-    bl _exit
-ASM
-xcrun clang -target armv7-apple-ios5.0 -isysroot / -c "$scratch/start.s" -o "$scratch/objects/start.o"
+xcrun clang -target armv7-apple-ios5.0 -isysroot / -c "$tools_dir/ios5-app-start.s" \
+    -o "$scratch/objects/start.o"
 
 # Xcode's current SDK provides the headers but its dylib stubs omit 32-bit iOS.
 # These are link-time symbol lists. dyld loads the real guest libraries at runtime.
@@ -104,70 +85,14 @@ xcrun ld -arch armv7 -ios_version_min 5.0 -bind_at_load -e _start \
 
 xcrun ibtool --compile "$scratch/MainWindow.nib" --minimum-deployment-target 5.0 \
     --target-device iphone "$source/MainWindow.xib"
-python3 - "$scratch/MainWindow.nib" "$source/Resources/Info.plist" "$out" <<'PY'
+python3 "$tools_dir/legacy_nib.py" "$scratch/MainWindow.nib"
+cp "$scratch/MainWindow.nib" "$out/"
+python3 - "$source/Resources/Info.plist" "$out" <<'PYTHON'
 from pathlib import Path
 import plistlib
-import struct
 import sys
 
-nib, info, bundle = map(Path, sys.argv[1:])
-data = nib.read_bytes()
-if not data.startswith(b"NIBArchive"):
-    raise SystemExit("expected a compiled Interface Builder NIBArchive")
-major, coder, objects, offset, _, _, _, _, classes, class_offset = struct.unpack_from("<10I", data, 10)
-if major != 1 or coder not in (9, 10):
-    raise SystemExit(f"unexpected NIBArchive version {major}.{coder}")
-
-def read_varint(position):
-    value = 0
-    for shift in range(0, 35, 7):
-        digit = data[position]
-        position += 1
-        value |= (digit & 0x7f) << shift
-        if digit & 0x80:
-            return value, position
-    raise SystemExit("invalid NIBArchive encoded integer")
-
-object_classes = set()
-for _ in range(objects):
-    class_index, offset = read_varint(offset)
-    object_classes.add(class_index)
-    _, offset = read_varint(offset)
-    _, offset = read_varint(offset)
-
-position = class_offset
-entries = []
-for _ in range(classes):
-    length, position = read_varint(position)
-    fallback_count, position = read_varint(position)
-    fallback_indices = struct.unpack_from(f"<{fallback_count}I", data, position)
-    position += 4 * fallback_count
-    name = data[position:position + length]
-    position += length
-    entries.append((name, fallback_indices))
-
-# The modern compiler adds fallback references from UIColor and UIFont to the
-# unused, later entries NSColor and NSFont. iOS 5 requires previously declared
-# fallbacks. The two UIKit classes are available directly on the guest.
-fallback_names = {b"UIColor\0": b"NSColor\0", b"UIFont\0": b"NSFont\0"}
-names = tuple(name for name, _ in entries)
-legacy = list(entries)
-while legacy and legacy[-1][0] in fallback_names.values() and len(legacy) - 1 not in object_classes:
-    legacy.pop()
-
-converted = bytearray(data[:class_offset])
-struct.pack_into("<I", converted, 14, 9)
-struct.pack_into("<I", converted, 42, len(legacy))
-for i, (name, fallback) in enumerate(legacy):
-    if fallback and name in fallback_names and tuple(names[index] for index in fallback) == (fallback_names[name],):
-        fallback = ()
-    if len(name) >= 128 or len(fallback) >= 128 or any(index >= i for index in fallback):
-        raise SystemExit(f"unexpected NIBArchive class entry for {name!r}")
-    converted += bytes((0x80 | len(name), 0x80 | len(fallback)))
-    converted += struct.pack(f"<{len(fallback)}I", *fallback)
-    converted += name
-(bundle / "MainWindow.nib").write_bytes(converted)
-
+info, bundle = map(Path, sys.argv[1:])
 plist = plistlib.loads(info.read_bytes())
 plist.update(
     CFBundleDisplayName="URLConnect",
@@ -179,7 +104,7 @@ plist.update(
     CFBundleSupportedPlatforms=["iPhoneOS"],
 )
 (bundle / "Info.plist").write_bytes(plistlib.dumps(plist, sort_keys=False))
-PY
+PYTHON
 cp "$source/Resources/"*.png "$out/"
 codesign --sign - --identifier com.apple.dts.URLConnect "$out"
 ditto "$out" "$1"
