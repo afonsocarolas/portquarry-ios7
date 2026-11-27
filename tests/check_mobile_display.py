@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from guest_surfaces import BGRA, Surface
 from mobile_display import IO_BAD_ARGUMENT, IO_NOT_SUPPORTED, NDR, MobileDisplay
 
 
@@ -41,5 +42,15 @@ assert not presented
 struct.pack_into('<I', swap, 0, 1)
 assert display.call(call(5, 0, swap), trace) == NDR + bytes(20)
 assert presented == [(12, 16)]
+
+surface = Surface(9, 0x50507000, 2457600, 640, 960, 2560, 4, BGRA, 0x50760000)
+old = surface.client_info()
+assert len(old) == 0x540 and struct.unpack_from('<3I', old, 0) == (surface.address, 0, 9)
+wide = surface.client_info(wide_addresses=True)
+assert len(wide) == 0x548
+assert struct.unpack_from('<2Q7I', wide, 0) == (
+    surface.address, surface.shared_info, 9, 2457600, 640, 960, 2560, 0, BGRA,
+)
+assert struct.unpack_from('<H2B', wide, 0x38) == (4, 1, 1)
 
 print('PASS: iPhone 4 display queries and frame swaps use the ARMv7 IOKit ABI')

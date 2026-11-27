@@ -2517,6 +2517,7 @@ class Emulator:
         self.surfaces = GuestSurfaces(
             lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),
             self.cpu.mem_write,
+            wide_addresses=self.firmware == IOS6,
         )
         self.display = MobileDisplay(self.default_layer_id, self.present_display)
         self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})

@@ -1,4 +1,4 @@
-"""Pixel storage for the 9A334 IOSurface and display interfaces."""
+"""Pixel storage for the iPhone 4 IOSurface and display interfaces."""
 import plistlib
 import struct
 from dataclasses import dataclass
@@ -23,8 +23,14 @@ class Surface:
     shared_info: int
     seed: int = 0
 
-    def client_info(self):
-        # The 9A334 client reads these fields from a 0x540-byte lookup reply.
+    def client_info(self, *, wide_addresses=False):
+        if wide_addresses:
+            # 10A403 stores both pointer fields as uint64_t before the metadata.
+            data = bytearray(0x548)
+            struct.pack_into('<2Q7I', data, 0, self.address, self.shared_info, self.identifier, self.size,
+                             self.width, self.height, self.stride, 0, self.pixel_format)
+            struct.pack_into('<H2B', data, 0x38, self.bytes_per_element, 1, 1)
+            return bytes(data)
         data = bytearray(0x540)
         struct.pack_into('<9I', data, 0, self.address, 0, self.identifier, self.size,
                          self.width, self.height, self.stride, 0, self.pixel_format)
@@ -34,9 +40,10 @@ class Surface:
 
 
 class GuestSurfaces:
-    def __init__(self, allocate, write):
+    def __init__(self, allocate, write, *, wide_addresses=False):
         self.allocate = allocate
         self.write = write
+        self.wide_addresses = wide_addresses
         self.surfaces = {}
         self.next_id = 1
 
@@ -83,24 +90,25 @@ class GuestSurfaces:
         if request is None:
             return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
         trace(f'IOSurface method {request.selector}, args={request.scalars}, output={request.bytes_out}')
-        if request.selector == 0 and not request.scalars and request.bytes_out >= 0x540:
+        client_info_size = 0x548 if self.wide_addresses else 0x540
+        if request.selector == 0 and not request.scalars and request.bytes_out >= client_info_size:
             try:
                 surface = self.create_with_properties(request.data)
             except OSError:
                 return NDR + struct.pack('<I', 0xe00002bd)  # kIOReturnNoMemory
             if surface is not None:
                 trace(f'IOSurface created {surface.identifier}: {surface.width}x{surface.height}, stride={surface.stride}')
-                return request.reply(data=surface.client_info())
+                return request.reply(data=surface.client_info(wide_addresses=self.wide_addresses))
             return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
         if request.selector == 6 and len(request.scalars) == 1 and not request.data:
             surface = self.surfaces.get(request.scalars[0])
             if surface is not None:
-                return request.reply(data=surface.client_info())
+                return request.reply(data=surface.client_info(wide_addresses=self.wide_addresses))
         if request.selector in (2, 3) and not request.scalars and len(request.data) == 12:
             identifier, options, _ = struct.unpack('<3I', request.data)
             surface = self.surfaces.get(identifier)
             if surface is not None and request.selector == 2:
-                return request.reply(data=surface.client_info())
+                return request.reply(data=surface.client_info(wide_addresses=self.wide_addresses))
             if surface is not None and request.bytes_out >= 4:
                 if not options & 1:  # kIOSurfaceLockReadOnly
                     surface.seed = (surface.seed + 1) & 0xffffffff
