@@ -123,3 +123,15 @@ build/network-probe.o: guest/network-probe.c | build
 
 build/network-traps.o: guest/network-traps.s | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@
+
+DNS_HOST ?= example.com
+.PHONY: firmware-dns-test
+firmware-dns-test: build/dns-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
+	uv run --with unicorn==2.1.4 python tests/check_firmware_dns.py "$(FIRMWARE_ROOT)" "$<" "$(DNS_HOST)"
+
+build/dns-probe: build/dns-probe.o build/network-traps.o guest/link/libSystem-dns.tbd
+	xcrun ld -arch armv7 -ios_version_min 5.0 -bind_at_load -e _start $^ -o $@
+
+build/dns-probe.o: guest/dns-probe.c | build
+	xcrun clang -target armv7-apple-ios5.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@

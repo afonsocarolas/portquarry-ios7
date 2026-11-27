@@ -41,6 +41,17 @@ make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT
 
 Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
 
+## 来宾联网
+
+为 `emulate.py` 加上 `--network`，来宾即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。HTTPS 协议和证书由原版 iOS 5 框架处理，能否连接取决于目标站点的 TLS 版本及证书兼容性。当前未实现 Bonjour 服务发现、蜂窝网络和 Wi-Fi 管理。
+
+```sh
+make network-test
+make firmware-dns-test FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
+```
+
+第一个测试让自编译 ARMv7 客体通过回环网络向宿主发 HTTP 请求并收发 UDP 数据报。第二个测试使用原版 iOS 5 的 `getaddrinfo` 解析 `example.com`。可以用 `DNS_HOST` 指定其他可解析到 IPv4 地址的域名。
+
 ## 准备固件
 
 使用已挂载的 iPhone3,1 9A334 文件系统，或从 Apple 下载该机型的 9A334 零售恢复包。准备工具会验证该发行包的 SHA-1。解出根镜像时，交互输入公开资料中 `Root Filesystem` 一栏的 key。
@@ -82,3 +93,4 @@ REA 静态证据 `ev_056ea5746fdc214b207cb200a1ee947a213d5bdd8a9701ee98dfdb2c691
 - `IODeviceTree` 的机型属性取自同一 9A334 恢复包内的 `DeviceTree.n90ap.img3`。 [9A334 DeviceTree 条目](https://theapplewiki.com/wiki/Keys:Telluride_9A334_(iPhone3,1)#DeviceTree)
 - touchHLE 的公开目标是运行早期 iOS 应用。另一个项目 a32rt 同样提供 ARM32 Mach-O 执行和原版 `dyld` 启动路径，具备后续参考价值。 [touchHLE](https://github.com/touchHLE/touchHLE) · [a32rt](https://github.com/zw3rk/a32rt)
 - 根镜像格式参考了公开实现的 FileVault v2 头和分块布局。 [libdmg-hfsplus](https://github.com/planetbeing/libdmg-hfsplus/blob/master/dmg/filevault.c)
+- DNS 请求和回调的消息结构取自同期 Apple 开源实现。 [Libinfo 查询模块](https://github.com/apple-oss-distributions/Libinfo/blob/Libinfo-406.17/lookup.subproj/mdns_module.c) · [mDNSResponder 协议](https://github.com/apple-oss-distributions/mDNSResponder/blob/mDNSResponder-320.10/mDNSShared/dnssd_ipc.h)

@@ -4,6 +4,7 @@
 # ///
 """Run ARMv7 Mach-O code with a partial iOS 5 user-mode ABI."""
 import argparse
+import array
 import base64
 import errno
 import fcntl
@@ -46,7 +47,8 @@ from guest_launch import LAUNCH_SOCKET
 from guest_memory import FileView, SharedDescriptor, SharedMemory
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
-from guest_socket import (AF_INET, AF_INET6, MSG_DONTWAIT, NONBLOCK, LocalSocket, NetworkSocket,
+from guest_dns import DNS_PATH, open_resolver
+from guest_socket import (AF_INET, AF_INET6, AF_LOCAL, MSG_DONTWAIT, NONBLOCK, LocalSocket, NetworkSocket,
                           SocketWait, guest_message_flags, host_message_flags, pack_address, socket_address)
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
@@ -1152,6 +1154,8 @@ class Emulator:
                     return errno.ENOTSOCK, True
                 file.shutdown(args[1])
                 return 0, False
+            case 135:  # socketpair
+                return self.socket_pair(*args[:4])
             case 136:  # mkdir
                 name = self.cstring(args[0])
                 self.log(f'BSD mkdir({name!r})')
@@ -1687,7 +1691,7 @@ class Emulator:
             return
         if capacity is None:
             capacity, = struct.unpack('<I', self.cpu.mem_read(length, 4))
-        data = pack_address(address)
+        data = b'\x02\x01' if isinstance(address, (bytes, str)) else pack_address(address)
         if capacity and data:
             self.cpu.mem_write(pointer, data[:capacity])
         self.cpu.mem_write(length, struct.pack('<I', len(data)))
@@ -1697,6 +1701,8 @@ class Emulator:
         if file is None:
             return errno.EBADF, True
         if isinstance(file, NetworkSocket):
+            if file.family == AF_LOCAL:
+                return errno.EISCONN, True
             peer = self.read_socket_address(address, length, file.family)
             result = file.backend.connect_ex(peer)
             if result != errno.EINPROGRESS:
@@ -1720,9 +1726,56 @@ class Emulator:
             return errno.EAFNOSUPPORT, True
         path = sock_addr[2:].partition(b'\0')[0]
         self.log(f'BSD connect(fd={fd}, path={path!r})')
+        if self.network and path == DNS_PATH:
+            if file.service is not None:
+                return errno.EISCONN, True
+            if file.socket_type != 1:
+                return errno.EPROTONOSUPPORT, True
+            resolver = NetworkSocket(AF_LOCAL, 1, backend=open_resolver())
+            resolver.dns = True
+            resolver.no_sigpipe = file.no_sigpipe
+            for descriptor, target in self.files.items():
+                if target is file:
+                    self.files[descriptor] = resolver
+            file.close()
+            return 0, False
         launch = self.handle_launch_request if self.device_info is not None else None
         file.connect(path, self.device_info, self.log, launch)
         return 0, False
+
+    def socket_pair(self, family, kind, protocol, address):
+        if not self.network or family != AF_LOCAL:
+            return errno.EAFNOSUPPORT, True
+        if kind != 1 or protocol:
+            return errno.EPROTONOSUPPORT, True
+        descriptors = [fd for fd in range(FD_LIMIT) if fd not in self.files][:2]
+        if len(descriptors) != 2:
+            return errno.EMFILE, True
+        left, right = socket.socketpair()
+        try:
+            files = NetworkSocket(family, kind, backend=left), NetworkSocket(family, kind, backend=right)
+            self.cpu.mem_write(address, struct.pack('<2I', *descriptors))
+        except (OSError, UcError):
+            left.close()
+            right.close()
+            raise
+        for fd, file in zip(descriptors, files):
+            self.files[fd] = file
+            self.file_status[fd] = 2
+        return 0, False
+
+    def dns_status_descriptor(self, file, address, size):
+        if not size:
+            return None
+        if not file.dns or size != 16:
+            raise OSError(errno.EOPNOTSUPP, 'unsupported guest socket control data')
+        length, level, kind, descriptor = struct.unpack('<4I', self.cpu.mem_read(address, size))
+        if (length, level, kind) != (16, 0xffff, 1):
+            raise OSError(errno.EOPNOTSUPP, 'unsupported guest socket control message')
+        target = self.files.get(descriptor)
+        if not isinstance(target, NetworkSocket) or target.family != AF_LOCAL or target.dns:
+            raise OSError(errno.EBADF, 'invalid guest DNS status descriptor')
+        return descriptor, target
 
     def socket_accept(self, fd, address, length):
         file = self.network_descriptor(fd)
@@ -1874,11 +1927,9 @@ class Emulator:
             return errno.EBADF, True
         if not isinstance(file, (LocalSocket, NetworkSocket)):
             return errno.ENOTSOCK, True
-        name, name_size, vector, count, _, control_size, _ = struct.unpack('<7I', self.cpu.mem_read(address, 28))
+        name, name_size, vector, count, control, control_size, _ = struct.unpack('<7I', self.cpu.mem_read(address, 28))
         buffers, size = self.socket_buffers(vector, count)
         if isinstance(file, NetworkSocket):
-            if control_size and not receive:
-                return errno.ENOTSUP, True
             host_flags = host_message_flags(flags)
             if receive:
 
@@ -1893,10 +1944,21 @@ class Emulator:
                     return 0, False
                 return self.socket_io(fd, file, 0, read_message, flags)
             parts = tuple(bytes(self.cpu.mem_read(pointer, length)) for pointer, length in buffers if length)
-            if name:
-                peer = self.read_socket_address(name, name_size, file.family)
-                return self.socket_io(fd, file, 1, lambda: file.backend.sendmsg(parts, [], host_flags, peer), flags)
-            return self.socket_io(fd, file, 1, lambda: file.backend.sendmsg(parts, [], host_flags), flags)
+            status_descriptor = self.dns_status_descriptor(file, control, control_size)
+            peer = self.read_socket_address(name, name_size, file.family) if name else None
+
+            def send_message():
+                ancillary = []
+                if status_descriptor is not None:
+                    descriptor, target = status_descriptor
+                    if self.files.get(descriptor) is not target:
+                        raise OSError(errno.EBADF, 'closed guest DNS status descriptor')
+                    ancillary = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [target.fileno()]))]
+                if peer is not None:
+                    return file.backend.sendmsg(parts, ancillary, host_flags, peer)
+                return file.backend.sendmsg(parts, ancillary, host_flags)
+
+            return self.socket_io(fd, file, 1, send_message, flags)
         if flags & ~MSG_DONTWAIT or name or name_size or (control_size and not receive):
             return errno.ENOTSUP, True
         if not receive:

@@ -122,6 +122,7 @@ class Lockdown:
 
 # The firmware uses Darwin's sockaddr layout even when the host's socket
 # constants differ. Host sockets always stay nonblocking for the guest scheduler.
+AF_LOCAL = 1
 AF_INET = 2
 AF_INET6 = 30
 ADDRESS_SIZES = {AF_INET: 16, AF_INET6: 28}
@@ -205,7 +206,7 @@ class SocketWait:
 
 class NetworkSocket:
     def __init__(self, family, kind, protocol=0, *, backend=None):
-        if family not in HOST_FAMILIES:
+        if family not in HOST_FAMILIES and (family != AF_LOCAL or backend is None):
             raise OSError(errno.EAFNOSUPPORT, 'unsupported network socket family')
         if kind not in (1, 2):
             raise OSError(errno.ESOCKTNOSUPPORT, 'unsupported network socket type')
@@ -213,6 +214,7 @@ class NetworkSocket:
             raise OSError(errno.EPROTONOSUPPORT, 'unsupported network socket protocol')
         self.family = family
         self.kind = kind
+        self.dns = False
         self.backend = backend if backend is not None else socket.socket(
             HOST_FAMILIES[family], socket.SOCK_STREAM if kind == 1 else socket.SOCK_DGRAM, protocol
         )
