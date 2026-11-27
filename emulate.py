@@ -40,7 +40,10 @@ from display_frame import DisplayFrame
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
 from firmware_profile import BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_files import GuestDirectory, GuestFiles
-from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
+from guest_installation import (
+    INSTALL_MESSAGE, INSTALL_SERVICE, INSTALL_XPC_CONNECT, INSTALL_XPC_MESSAGE, GuestInstallation,
+    installation_xpc_data, installation_xpc_message,
+)
 from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM_EVENT_SERVICE, GuestInput
 from guest_icons import seed_icon_cache
 from guest_key_store import KEY_STORE_PATH, GuestKeyStore
@@ -49,6 +52,7 @@ from guest_memory import (
     FileView, MachMemoryEntry, RemapBacking, SharedDescriptor, SharedMemory, mappings_after_unmap,
 )
 from guest_notify import GuestNotify, NOTIFY_SERVICE
+from guest_plist15 import dumps as dumps_plist15, loads as loads_plist15
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
 from guest_render import prepare_ios6_renderer
 from guest_dns import DNS_PATH, open_resolver
@@ -2761,7 +2765,7 @@ class Emulator:
         elif name in self.receive_rights:
             self.move_port_member(name, 0)
             backup = self.port_notifications.pop((name, MACH_NOTIFY_PORT_DESTROYED), None)
-            if backup is not None and backup[0] not in self.transferred_receivers:
+            if backup is not None and backup[0] in self.receive_rights and backup[0] not in self.transferred_receivers:
                 recipient = backup[0]
                 self.transferred_receivers[name] = recipient
                 body = struct.pack('<IIIHBB', 1, name, 0, 0, 16, 0)
@@ -2770,6 +2774,8 @@ class Emulator:
                 self.enqueue_mach_message(self.receive_rights[recipient], header + body, kernel=True)
                 return 0
             del self.receive_rights[name]
+            if self.installation is not None:
+                self.installation.channels.pop(name, None)
             self.mach_timers.pop(name, None)
             self.send_once = {alias: port for alias, port in self.send_once.items() if port != name}
             self.notifications.remove_port(name)
@@ -3297,9 +3303,17 @@ class Emulator:
         self.log(f'Mach mach_msg(id={message_id}, remote=0x{remote:x}, local=0x{local:x}, '
                  f'bits=0x{bits:x}, size={len(data)})')
         if remote == self.install_port and self.send_rights[remote]:
+            if self.firmware == IOS6 and bits == 0x80000013 and not local and message_id == INSTALL_XPC_CONNECT:
+                return self.open_installation_xpc_channel(data[MSG_HEADER.size:])
             if bits != 0x80000013 or local or message_id != INSTALL_MESSAGE:
                 return MACH_SEND_INVALID_DATA
             return self.installation_request(data[MSG_HEADER.size:])
+        if self.installation is not None and remote in self.installation.channels:
+            if not self.send_rights[remote]:
+                return MACH_SEND_INVALID_DEST
+            if bits != 0x13 or local or message_id != INSTALL_XPC_MESSAGE:
+                return MACH_SEND_INVALID_DATA
+            return self.installation_xpc_request(remote, data[MSG_HEADER.size:])
         if remote == self.security_port and self.send_rights[remote]:
             if bits != 0x80000013 or message_id != TRUST_REQUEST or local:
                 return MACH_SEND_INVALID_DATA
@@ -3391,6 +3405,41 @@ class Emulator:
         header = MSG_HEADER.pack(0x80001200, MSG_HEADER.size + len(body), 0, reply_port, 0, TRUST_REPLY)
         self.enqueue_mach_message(port, header + body, kernel=True)
         self.log(f'guest securityd reply {status}, {len(data)} bytes')
+
+    def open_installation_xpc_channel(self, data):
+        if len(data) != 28:
+            return MACH_SEND_INVALID_DATA
+        (count, server, _, _, server_right, server_kind, receiver, _, _, receiver_right,
+         receiver_kind) = struct.unpack('<IIIHBBIIHBB', data)
+        if (count != 2 or server_kind or receiver_kind or server_right != 16 or receiver_right != 20
+                or server == receiver or not self.send_rights[server]
+                or server not in self.receive_rights or receiver not in self.receive_rights
+                or server in self.transferred_receivers or receiver in self.transferred_receivers):
+            return MACH_SEND_INVALID_DATA
+        self.move_port_member(server, 0)
+        self.transferred_receivers[server] = receiver
+        self.receive_rights[receiver].make_send_count += 1
+        self.installation.channels[server] = receiver
+        return 0
+
+    def installation_xpc_request(self, server, data):
+        receiver = self.installation.channels[server]
+        port = self.receive_rights.get(receiver)
+        if port is None:
+            return MACH_SEND_INVALID_DEST
+        if len(port.messages) >= port.queue_limit:
+            return MACH_SEND_TIMED_OUT
+        try:
+            request = loads_plist15(installation_xpc_data(data))
+            if not isinstance(request, dict):
+                return MACH_SEND_INVALID_DATA
+            response = self.installation.reply(request, self.log, xpc=True)
+            encoded = installation_xpc_message(dumps_plist15(response))
+        except ValueError:
+            return MACH_SEND_INVALID_DATA
+        header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(encoded), 0, receiver, 0, INSTALL_XPC_MESSAGE)
+        self.enqueue_mach_message(port, header + encoded)
+        return 0
 
     def installation_request(self, data):
         if len(data) != 40:

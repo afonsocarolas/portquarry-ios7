@@ -1,10 +1,45 @@
-"""Application inventory for the original iOS 5 installation client."""
+"""Application inventory for the original MobileInstallation clients."""
 import plistlib
+import struct
 from pathlib import PurePosixPath
 
 
 INSTALL_SERVICE = b'com.apple.mobile.installd'
 INSTALL_MESSAGE = 0xac7450
+INSTALL_XPC_CONNECT = 0x77303074  # 'w00t' in the guest's XPC connection code
+INSTALL_XPC_MESSAGE = 0x10000000
+XPC_OBJECT_HEADER = struct.Struct('<5I')
+XPC_DATA_HEADER = struct.Struct('<2I')
+XPC_MAGIC = 0x58504321
+XPC_VERSION = 3
+XPC_DICTIONARY = 0xF000
+XPC_DATA = 0x8000
+XPC_PROPERTY_LIST = b'ECF19A18-7AA6-4141-B4DC-A2E5123B2B5C' + bytes(4)
+XPC_MAX_PLIST = 65_536
+
+
+def installation_xpc_data(message):
+    offset = XPC_OBJECT_HEADER.size
+    minimum = offset + len(XPC_PROPERTY_LIST) + XPC_DATA_HEADER.size
+    if not minimum <= len(message) <= minimum + XPC_MAX_PLIST:
+        raise ValueError('invalid installation XPC message size')
+    magic, version, obj, length, count = XPC_OBJECT_HEADER.unpack_from(message)
+    if (magic, version, obj, length, count) != (XPC_MAGIC, XPC_VERSION, XPC_DICTIONARY, len(message) - 16, 1):
+        raise ValueError('invalid installation XPC dictionary')
+    if message[offset:offset + len(XPC_PROPERTY_LIST)] != XPC_PROPERTY_LIST:
+        raise ValueError('unexpected installation XPC property')
+    kind, size = XPC_DATA_HEADER.unpack_from(message, offset + len(XPC_PROPERTY_LIST))
+    if kind != XPC_DATA or not size or minimum + ((size + 3) & -4) != len(message):
+        raise ValueError('invalid installation XPC data')
+    return message[minimum:minimum + size]
+
+
+def installation_xpc_message(data):
+    if not 0 < len(data) <= XPC_MAX_PLIST:
+        raise ValueError('installation XPC property list is out of range')
+    payload = XPC_PROPERTY_LIST + XPC_DATA_HEADER.pack(XPC_DATA, len(data))
+    payload += data + bytes(-len(data) % 4)
+    return XPC_OBJECT_HEADER.pack(XPC_MAGIC, XPC_VERSION, XPC_DICTIONARY, len(payload) + 4, 1) + payload
 
 
 class GuestInstallation:
@@ -12,12 +47,15 @@ class GuestInstallation:
         self.filesystem = filesystem
         self.applications = None
         self.user_applications = {}
+        self.channels = {}
 
     def install(self, app):
         if app.identifier in self.user_applications or app.identifier in self.system_applications():
             raise ValueError(f'duplicate app identifier {app.identifier}')
         container, bundle = self.filesystem.install_app(app)
         record = dict(app.info, Path=bundle, Container=container, ApplicationType='User')
+        if (app.path / 'Settings.bundle').is_dir():
+            record['HasSettingsBundle'] = True
         self.user_applications[app.identifier] = record
 
     def all_applications(self):
@@ -62,7 +100,7 @@ class GuestInstallation:
             applications[identifier] = record
         return applications
 
-    def reply(self, request, trace):
+    def reply(self, request, trace, *, xpc=False):
         command = request.get('Command')
         trace(f'MobileInstallation {command!r}')
         if command == 'SetCapabilities' and isinstance(request.get('Capabilities'), dict):
@@ -73,6 +111,16 @@ class GuestInstallation:
         options = request.get('ClientOptions', {})
         if not isinstance(options, dict):
             return {'Error': 'InvalidArgument'}
+        if xpc:
+            kind, attribute = options.get('ApplicationType'), options.get('Attribute')
+            if ((kind is not None and not isinstance(kind, str))
+                    or (attribute is not None and not isinstance(attribute, str))):
+                return {'Error': 'InvalidArgument'}
+            applications = {
+                identifier: record for identifier, record in applications.items()
+                if (kind in (None, 'Any', record['ApplicationType'])
+                    and (attribute is None or record.get(attribute)))
+            }
         fields = options.get('ReturnAttributes')
         if fields is None:
             result = applications
