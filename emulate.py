@@ -99,6 +99,8 @@ PTHREAD_RW_OVERLAP = 0x40
 PTHREAD_RW_SAVED_WAITERS = 0x1c
 CV_CLEARED = 0x01
 CV_PREPOSTED = 0x02
+KERN_INVALID_VALUE = 18
+KERN_OPERATION_TIMED_OUT = 49
 NDR = b'\0\0\0\0\1\0\0\0'
 MSG_HEADER = struct.Struct('<5Ii')
 HOST_PORT = 0x103
@@ -212,6 +214,7 @@ class GuestThread:
     entry: int = 0
     semaphore: int = 0
     semaphore_deadline: float | None = None
+    semaphore_mach_timeout: bool = False
     mutex: int = 0
     returned: bool = False
     signal_mask: int = 0
@@ -799,8 +802,12 @@ class Emulator:
         for thread in tuple(self.timed_semaphores):
             if thread.semaphore_deadline <= now:
                 self.semaphores[thread.semaphore].waiters.remove(thread)
+                mach_timeout = thread.semaphore_mach_timeout
                 self.resume_semaphore(thread)
-                self.write_bsd_result(thread.context, errno.ETIMEDOUT, True)
+                if mach_timeout:
+                    thread.context.reg_write(UC_ARM_REG_R0, KERN_OPERATION_TIMED_OUT)
+                else:
+                    self.write_bsd_result(thread.context, errno.ETIMEDOUT, True)
 
     def expire_conditions(self):
         now = time.monotonic()
@@ -3093,6 +3100,18 @@ class Emulator:
             return self.thread_switch(*args[:3])
         if trap in (-33, -36):
             return self.semaphore_trap(trap, args[0])
+        if trap == -38:  # semaphore_timedwait
+            port, seconds, nanos = args[:3]
+            if nanos >= 1_000_000_000:
+                return KERN_INVALID_VALUE
+            if port not in self.semaphores and not self.send_rights[port]:
+                known = (port in self.receive_rights or port in self.send_once
+                         or port in self.port_sets or self.dead_names[port])
+                return 17 if known else 15  # KERN_INVALID_RIGHT or KERN_INVALID_NAME
+            deadline = None
+            if seconds or nanos:
+                deadline = time.monotonic() + seconds + nanos / 1_000_000_000
+            return self.semaphore_trap(trap, port, deadline=deadline)
         registers = ', '.join(f'0x{value:x}' for value in args[:4])
         raise ValueError(f'{self.location(self.trap_pc)}: unsupported Mach trap {trap} ({registers})')
 
@@ -3326,17 +3345,24 @@ class Emulator:
         self.cpu.emu_stop()
         return 0
 
-    def semaphore_trap(self, trap, port):
+    def semaphore_trap(self, trap, port, *, deadline=None):
         semaphore = self.semaphores.get(port)
         if semaphore is None:
             return 4  # KERN_INVALID_ARGUMENT
-        if trap == -36:  # semaphore_wait
+        if trap in (-36, -38):
             if semaphore.count:
                 semaphore.count -= 1
+            elif trap == -38 and deadline is None:
+                return KERN_OPERATION_TIMED_OUT
             else:
                 self.thread.semaphore = port
                 semaphore.waiters.append(self.thread)
-                self.log(f'Mach semaphore_wait(0x{port:x}) blocked thread {self.thread.tid}')
+                if deadline is not None:
+                    self.thread.semaphore_deadline = deadline
+                    self.thread.semaphore_mach_timeout = trap == -38
+                    self.timed_semaphores.append(self.thread)
+                name = 'semaphore_timedwait' if trap == -38 else 'semaphore_wait'
+                self.log(f'Mach {name}(0x{port:x}) blocked thread {self.thread.tid}')
                 self.cpu.emu_stop()
         elif semaphore.waiters:  # semaphore_signal with a queued waiter
             thread = semaphore.waiters.popleft()
@@ -3350,6 +3376,7 @@ class Emulator:
         thread.semaphore = 0
         if thread.semaphore_deadline is not None:
             thread.semaphore_deadline = None
+            thread.semaphore_mach_timeout = False
             self.timed_semaphores.remove(thread)
         self.ready.append(thread)
 
@@ -3367,11 +3394,7 @@ class Emulator:
             self.semaphore_trap(-33, signal)
         if deadline is not None and deadline <= now and self.semaphores[port].count == 0:
             return errno.ETIMEDOUT, True
-        self.semaphore_trap(-36, port)
-        if self.thread.semaphore and deadline is not None:
-            self.thread.semaphore_deadline = deadline
-            self.timed_semaphores.append(self.thread)
-        return 0, False
+        return self.semaphore_trap(-36, port, deadline=deadline), False
 
     def mach_timer(self, trap, name, low, high):
         if trap == -91:  # mk_timer_create

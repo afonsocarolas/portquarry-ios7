@@ -270,7 +270,7 @@ static void child(u32 argument) {
     expect(CALL(301, ADDR(&mutex), 0x203, 0, main_port, 0, 0) == 0x203, 45);
     stage = 3;
     expect(CALL(304, ADDR(&condition), 0x100, 1, 0, 0, 0, 0) == 0x101, 46);
-    expect(CALL(-36, deliver) == 0, 55);
+    expect(CALL(-38, deliver, 4, 0) == 0, 55);
     u32 message[7] = {19, sizeof message, receiver, 0, 0, 4242, 0x1234};
     expect(CALL(-31, ADDR(message), 1, sizeof message, 0, 0, 0, 0) == 0, 56);
     expect(CALL(-36, unlock) == 0, 60);
@@ -293,6 +293,11 @@ static void semaphore_roundtrip(void) {
     unlock = create_semaphore(0);
     deliver = create_semaphore(0);
     done = create_semaphore(0);
+    expect(CALL(-38, done, 0, 0) == 49, 162);
+    expect(CALL(-38, done, 0, 2000000) == 49, 163);
+    expect(CALL(-38, done, 0, 1000000000) == 18, 164);
+    expect(CALL(-33, done) == 0 && CALL(-38, done, 0, 0) == 0, 165);
+    expect(CALL(-38, 0, 0, 0) == 15 && CALL(-38, CALL(-28, 0), 0, 0) == 4, 166);
     receiver = CALL(-26, 0);
     expect(receiver && receiver != (u32)CALL(-26, 0), 50);
     expect(CALL(-21, CALL(-28, 0), receiver, receiver, 20) == 0, 51);
