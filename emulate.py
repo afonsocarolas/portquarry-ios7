@@ -308,6 +308,7 @@ class Emulator:
         self.file_status = {0: 0, 1: 1, 2: 1}
         self.close_on_exec = set()
         self.guarded_fds = {}
+        self.creation_mask = 0o022
         self.file_locks = {}
         self.fd_locks = {}
         self.cache_base = None
@@ -990,7 +991,7 @@ class Emulator:
                             self.check_file_resize(path.stat(), 0)
                         except FileNotFoundError:
                             pass
-                    self.files[fd] = self.filesystem.open_writable(name, flags, creation_mode)
+                    self.files[fd] = self.filesystem.open_writable(name, flags, creation_mode & ~self.creation_mask)
                 elif not directory and name in ('/dev/random', '/dev/urandom'):
                     self.files[fd] = RandomDevice()
                 else:
@@ -1129,6 +1130,11 @@ class Emulator:
                         return 0, False
                 self.log(f'BSD ioctl(fd={fd}, request=0x{request:08x}) -> ENOTTY')
                 return errno.ENOTTY, True
+            case 60:  # umask
+                previous = self.creation_mask
+                self.creation_mask = args[0] & 0o7777
+                self.log(f'BSD umask(0o{self.creation_mask:o}) -> 0o{previous:o}')
+                return previous, False
             case 65 | 405:  # msync / msync_nocancel
                 address, length, flags = args[:3]
                 if address % PAGE or not length or address + length > 2**32 or flags not in (0, 1, 0x10):
@@ -1273,7 +1279,7 @@ class Emulator:
             case 136:  # mkdir
                 name = self.cstring(args[0])
                 self.log(f'BSD mkdir({name!r})')
-                self.filesystem.mkdir(name, args[1])
+                self.filesystem.mkdir(name, args[1] & ~self.creation_mask)
                 return 0, False
             case 137:  # rmdir
                 name = self.cstring(args[0])

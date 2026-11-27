@@ -364,6 +364,8 @@ void start(void) {
     expect(CALL(116, ADDR(timeval), 0) > 1000000000 && !timeval[0] && !timeval[1], 96);
     expect(CALL(-61, 0, 1, 1) == 0, 89);
     expect(CALL(-61, 0, 2, 1) == 0, 90);
+    expect(CALL(60, 010027) == 022, 146);
+    expect(CALL(60, 022) == 027, 147);
     guarded_file_roundtrip();
     event_roundtrip();
     vm_and_timer_roundtrip();

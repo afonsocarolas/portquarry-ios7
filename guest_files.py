@@ -120,7 +120,9 @@ class GuestFiles:
         if os.path.lexists(self.path(name, follow_final=False)):
             raise OSError(errno.EEXIST, 'guest directory already exists')
         base, change = self.writable_path(name)
-        change.mkdir(mode=mode & 0o777)
+        mode &= 0o777
+        change.mkdir(mode=mode)
+        change.chmod(mode)
         self.removed.discard(base.relative_to(self.root))
 
     def unlink(self, name):
@@ -204,7 +206,16 @@ class GuestFiles:
                 change.touch(mode=base.stat().st_mode & 0o777)
             else:
                 shutil.copyfile(base, change)
-        fd = os.open(change, flags, mode & 0o777)
+        # Guest creation modes must not inherit the host process's umask.
+        created = flags & os.O_CREAT and not change.exists()
+        mode &= 0o777
+        fd = os.open(change, flags, mode)
+        if created:
+            try:
+                os.fchmod(fd, mode)
+            except OSError:
+                os.close(fd)
+                raise
         self.removed.discard(relative)
         access = flags & os.O_ACCMODE
         return os.fdopen(fd, ('rb', 'wb', 'r+b')[access], buffering=0)

@@ -29,8 +29,9 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
         assert original.read_bytes() == b'firmware'
         fs.chown('/var/mobile/example', 501, 501)
         assert fs.owner(fs.path('/var/mobile/example').stat()) == (501, 501)
-        fs.mkdir('/var/mobile/cache', 0o700)
+        fs.mkdir('/var/mobile/cache', 0o770)
         assert fs.path('/private/var/mobile/cache').is_dir()
+        assert fs.path('/private/var/mobile/cache').stat().st_mode & 0o777 == 0o770
         assert not (data / 'cache').exists()
         try:
             fs.mkdir('/var', 0o700)
@@ -80,8 +81,9 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
         fs.unlink('/var/mobile/example')
         assert not fs.path('/var/mobile/example').exists()
         assert original.read_bytes() == b'firmware'
-        with fs.open_writable('/var/mobile/example', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600) as file:
+        with fs.open_writable('/var/mobile/example', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o660) as file:
             file.write(b'replacement')
+            assert os.fstat(file.fileno()).st_mode & 0o777 == 0o660
         assert fs.path('/private/var/mobile/example').read_bytes() == b'replacement'
         fs.rename('/var/mobile/example', '/var/mobile/final')
         assert fs.path('/var/mobile/final').read_bytes() == b'replacement'
