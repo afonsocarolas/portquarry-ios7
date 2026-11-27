@@ -2633,6 +2633,9 @@ class Emulator:
         return 0
 
     def mach(self, trap, args):
+        if trap == -10:  # _kernelrpc_mach_vm_allocate_trap
+            task, pointer, low, high, flags = args[:5]
+            return self.vm_allocate(task, pointer, low | high << 32, flags, wide=True)
         if trap == -11:  # _kernelrpc_vm_allocate_trap
             return self.vm_allocate(*args[:4])
         if trap in (-12, -13):  # mach_vm_deallocate / vm_deallocate
@@ -2849,18 +2852,19 @@ class Emulator:
         self.log(f'Mach vm_copy(size=0x{length:x})')
         return 0
 
-    def vm_allocate(self, task, pointer, length, flags):
+    def vm_allocate(self, task, pointer, length, flags, *, wide=False):
         flags &= 0x00ffffff  # The upper byte is a Darwin VM allocation tag.
         if task != TASK_PORT or flags & ~0x13:  # VM_FLAGS_ANYWHERE, PURGABLE, NO_CACHE
             return 4
         if length > MEMORY_SIZE:
             return 3
+        address_word = struct.Struct('<Q' if wide else '<I')
         try:
-            requested, = struct.unpack('<I', self.cpu.mem_read(pointer, 4))
+            requested, = address_word.unpack(self.cpu.mem_read(pointer, address_word.size))
         except UcError:
             return 1  # KERN_INVALID_ADDRESS
         if not length:
-            self.cpu.mem_write(pointer, bytes(4))
+            self.cpu.mem_write(pointer, bytes(address_word.size))
             return 0
         protection = UC_PROT_READ | UC_PROT_WRITE
         try:
@@ -2875,7 +2879,7 @@ class Emulator:
                 self.cpu.mem_map(address, end - address, protection)
         except (OSError, UcError):
             return 3  # KERN_NO_SPACE
-        self.cpu.mem_write(pointer, struct.pack('<I', address))
+        self.cpu.mem_write(pointer, address_word.pack(address))
         if flags & 2:
             self.purgeable_memory[address] = end, 0  # VM_PURGABLE_NONVOLATILE
         self.log(f'Mach vm_allocate(size=0x{length:x}) -> 0x{address:x}')
