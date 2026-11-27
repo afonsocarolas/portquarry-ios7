@@ -286,7 +286,7 @@ class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
-                 app_home=None, pid=42, timeout=5, network=False, trust_anchors=()):
+                 app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=()):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -295,6 +295,7 @@ class Emulator:
         self.filesystem = GuestFiles(root)
         self.installed_apps = installed_apps
         self.app_home = app_home
+        self.guest_environment = tuple(guest_environment)
         if app_home is not None:
             self.filesystem.cwd = app_home
         self.shared_memory = SharedMemory()
@@ -333,6 +334,7 @@ class Emulator:
         self.firmware = None
         self.configured = configured
         self.network = network
+        self.wifi = None
         self.trust_anchors = trust_anchors
         self.security_port = None
         self.backboard_check_in_port = None
@@ -499,12 +501,13 @@ class Emulator:
                 pointers.append(cursor)
             return pointers
 
-        environment = []
+        environment = {}
         if self.app_home is not None:
-            environment = [f'HOME={self.app_home}', f'CFFIXED_USER_HOME={self.app_home}',
-                           f'TMPDIR={self.app_home}/tmp/', 'USER=mobile', 'LOGNAME=mobile']
+            environment.update(HOME=self.app_home, CFFIXED_USER_HOME=self.app_home,
+                               TMPDIR=f'{self.app_home}/tmp/', USER='mobile', LOGNAME='mobile')
+        environment.update(self.guest_environment)
         args = write_strings(argv)
-        env = write_strings(environment)
+        env = write_strings(f'{key}={value}' for key, value in environment.items())
         # The legacy apple vector contains the executable path.
         words = words + [len(args), *args, 0, *env, 0, args[0], 0]
         data = struct.pack(f'<{len(words)}I', *words)
@@ -1214,6 +1217,8 @@ class Emulator:
                         return errno.EPROTONOSUPPORT, True
                     file = LocalSocket(kind)
                 elif self.network and family in (AF_INET, AF_INET6):
+                    if not self.network_online:
+                        return errno.ENETDOWN, True
                     file = NetworkSocket(family, kind, protocol)
                 else:
                     return errno.EAFNOSUPPORT, True
@@ -1860,6 +1865,15 @@ class Emulator:
             raise OSError(errno.ENOTSOCK, 'descriptor is not a network socket')
         return file
 
+    @property
+    def network_online(self):
+        return self.network and (self.wifi is None or self.wifi.powered)
+
+    def disconnect_guest_network(self):
+        for fd, file in tuple(self.files.items()):
+            if isinstance(file, NetworkSocket) and (file.family in (AF_INET, AF_INET6) or file.dns):
+                self.close_fd(fd)
+
     def read_socket_address(self, pointer, length, family):
         if not 2 <= length <= 255:
             raise OSError(errno.EINVAL, 'invalid guest socket address length')
@@ -1909,6 +1923,8 @@ class Emulator:
         path = sock_addr[2:].partition(b'\0')[0]
         self.log(f'BSD connect(fd={fd}, path={path!r})')
         if self.network and path == DNS_PATH:
+            if not self.network_online:
+                return errno.ENETDOWN, True
             if file.service is not None:
                 return errno.EISCONN, True
             if file.socket_type != 1:

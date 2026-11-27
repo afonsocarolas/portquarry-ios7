@@ -17,7 +17,7 @@ from tkinter import ttk
 from firmware_profile import SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
-from system_app import SETTINGS, SPRINGBOARD
+from system_app import SETTINGS, SPRINGBOARD, guest_env_assignment
 
 
 def main():
@@ -31,14 +31,16 @@ def main():
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
                         help='add a PEM or DER trust anchor to guest apps (repeatable)')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the standalone app')
+    parser.add_argument('--guest-env', action='append', default=[], type=guest_env_assignment, metavar='NAME=VALUE',
+                        help='set an environment variable only in the standalone iOS process')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--settings', action='store_true', help='run Settings in UIKit’s standalone mode')
     mode.add_argument('--run-app', type=Path, metavar='PATH', help='launch a local IPA or app bundle directly')
     mode.add_argument('--app', type=Path, action='append', default=[], metavar='PATH',
                       help='add a local IPA or app bundle to the SpringBoard home screen (repeatable)')
     args = parser.parse_args()
-    if args.guest_arg and not (args.run_app or args.settings):
-        parser.error('--guest-arg requires --run-app or --settings')
+    if (args.guest_arg or args.guest_env) and not (args.run_app or args.settings):
+        parser.error('--guest-arg and --guest-env require --run-app or --settings')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
 
@@ -92,6 +94,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
         if direct is not None:
             command.extend(['--app', str(direct.path)])
         command.extend(f'--guest-arg={argument}' for argument in args.guest_arg)
+        command.extend(f'--guest-env={assignment}' for assignment in args.guest_env)
         command.extend(network_args)
     else:
         command = [sys.executable, str(Path(__file__).with_name('emulate.py')), *common_args,
