@@ -23,6 +23,7 @@ class Launcher:
         self.guest_option = tk.StringVar()
         self.mode = tk.StringVar(value='Settings')
         self.network = tk.BooleanVar()
+        self.host_gles1 = tk.BooleanVar()
         self.status = tk.StringVar(value='Choose iPhone 4 GSM firmware.')
         self.log = None
         self.process = None
@@ -59,6 +60,8 @@ class Launcher:
             row=1, column=1, sticky='e')
         ttk.Label(self.app_fields, text='Guest environment (optional)').grid(row=2, column=0, sticky='w', pady=(7, 0))
         ttk.Entry(self.app_fields, textvariable=self.guest_option, width=54).grid(row=3, columnspan=2, sticky='ew')
+        ttk.Checkbutton(self.app_fields, text='Experimental iOS 6 OpenGL ES 1', variable=self.host_gles1).grid(
+            row=4, column=0, columnspan=2, sticky='w', pady=(7, 0))
         self.app_fields.grid(row=5, column=0, columnspan=3, sticky='ew', pady=(6, 0))
         self.show_app()
 
@@ -159,6 +162,8 @@ class Launcher:
                     self.status.set('Enter the guest environment option as NAME=VALUE.')
                     return
                 options.append(f'--guest-env={assignment}')
+            if self.host_gles1.get():
+                options.append('--host-gles1')
         if self.network.get():
             options.append('--network')
 

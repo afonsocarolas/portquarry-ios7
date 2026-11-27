@@ -11,7 +11,7 @@ make settings-wifi-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 
 原版「设置」的 Wi-Fi 开关实测开启、关闭、恢复开启。`NETWORK=1` 授权当前来宾使用 Mac 的网络，新启动的授权会话默认开启。关闭开关会断开来宾路由使用的 TCP、UDP 和 DNS 套接字。Wi-Fi 状态属于当前来宾会话，独立启动的应用有自己的网络授权和状态。物理 Wi-Fi 选网尚未实现。
 
-使用 Apple 2012 年的 SimpleURLConnections 示例，在 10A403 中用原版 NSURLConnection 从公网下载并显示图片。固件内置根证书用于验证连接。用相同固件的 Security.framework 检查了有效证书、不可信 CA 和主机名不匹配三种情形。原版 Safari 浏览器仍卡在 WebBookmarks 服务的启动路径。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
+使用 Apple 2012 年的 SimpleURLConnections 示例，在 10A403 中用原版 NSURLConnection 从公网下载并显示图片。固件内置根证书用于验证连接。用相同固件的 Security.framework 检查了有效证书、不可信 CA 和主机名不匹配三种情形。原版 Safari 可通过 `system_app.py --system-app com.apple.mobilesafari --network --open-url URL` 打开本地 HTTP 测试页，测试确认 WebKit 加载页面并触发 JavaScript 回调。WebKit 已画出网页内容，完整浏览器窗口仍未合成。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
 
 构建该示例并启动后，按窗口内的 Get 即可复跑公网取图。
 
@@ -29,7 +29,7 @@ uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-https.
 | --- | --- |
 | Lights Off（2008，作者公开原版移植源码） | 构建 ARMv7 应用，用两次实际触摸解开第一关并进入第二关。 [作者发布页](https://furbo.org/2008/09/19/lights-off/) |
 | iNetHack 1.3（2009，上游源码重建） | 完成角色选择，进入地牢并移动。用原版 `NETHACKOPTIONS=!legacy` 跳过不可见的开场弹窗后，实测 `T:1` 推进至 `T:3`。 [历史上游源码](https://github.com/dirkz/iNetHack/tree/b4b99f22c7cd65315b3d88df8748996e21382f48) |
-| Touch & Go 1.1（2009，发布商授权存档） | 原版 ARMv6 IPA 可导入和启动。来宾没有 OpenGL ES 加速设备，实测游戏区域仍是白屏。 [授权存档](https://touchhle.org/app-archive/) |
+| Touch & Go 1.1（2009，发布商授权存档） | 启用 `--host-gles1` 后，原版 ARMv6 游戏用 Mac 的 CGL 进行 OpenGL ES 1 固定功能绘制。实测可点按新游戏、进入第 1 关并继续触摸操作。声音尚不可用。 [授权存档](https://touchhle.org/app-archive/) |
 | Flappy Bird 1.2（董阮原版） | 苹果历史页面确认最低要求 iOS 6.0。作者确认下架后未重发原版。当前缺少可验证来源、可导入的原版 iOS 安装包，运行与可玩性均未验证。 [苹果 App Store 历史页面](https://web.archive.org/web/20140208222610/https://itunes.apple.com/us/app/flappy-bird/id642099621?mt=8) · [发行方说明](https://dotgears.com/faq.html) |
 
 ```sh
@@ -40,6 +40,10 @@ make app-simulator FIRMWARE_ROOT=/path/to/10A403/mount APP=build/LightsOffTouch.
 tools/build-inethack.py /path/to/iPhoneOS5.0.sdk build/iNetHack.app
 uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-inethack.png \
   --run-app build/iNetHack.app --guest-env='NETHACKOPTIONS=!legacy'
+
+uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-touch-and-go.png \
+  --run-app /path/to/TouchAndGo.ipa --host-gles1
+make firmware-gles1-test FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
 Flypaper 名称有歧义。Andrea Pace 的 2011 年版是让苍蝇躲障碍的游戏。LU3G 的纸飞机版《FlyPaper! Throw! Fly! Win!》是 2014 年作品，最低要求 iOS 6.1。此次没有找到可验证来源的合适安装包，未实测这两款。 [2011 年版同期报道](https://www.iphoneitalia.com/254981/flypaper-un-simpatico-gioco-gratuito-per-iphone-ed-ipod-touch) · [纸飞机版作者资料](https://it.linkedin.com/in/giordano-vinci-63817970) · [LU3G 演示](https://vimeo.com/84308549)

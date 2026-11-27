@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from tkinter import ttk
 
-from firmware_profile import SYSTEM_VERSION, read_firmware_profile
+from firmware_profile import IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
 from host_firmware import open_firmware
@@ -30,6 +30,7 @@ def main():
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     parser.add_argument('--network', action='store_true', help='let guest apps use host TCP and UDP')
+    parser.add_argument('--host-gles1', action='store_true', help='use experimental OpenGL ES 1 translation for local iOS 6 apps')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
                         help='add a PEM or DER trust anchor to guest apps (repeatable)')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the standalone app')
@@ -43,6 +44,8 @@ def main():
     args = parser.parse_args()
     if (args.guest_arg or args.guest_env) and not (args.run_app or args.settings):
         parser.error('--guest-arg and --guest-env require --run-app or --settings')
+    if args.host_gles1 and not (args.run_app or args.app):
+        parser.error('--host-gles1 requires a local app')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
 
@@ -50,6 +53,8 @@ def main():
         with ExitStack() as stack:
             firmware = stack.enter_context(open_firmware(args.root))
             profile = read_firmware_profile(firmware / SYSTEM_VERSION.lstrip('/'))
+            if args.host_gles1 and profile != IOS6:
+                raise ValueError('--host-gles1 requires iPhone3,1 iOS 6.0 firmware (10A403)')
             bundles = [stack.enter_context(prepare_app(path, ios_version=profile.version)) for path in args.app]
             direct = (stack.enter_context(prepare_app(args.run_app, ios_version=profile.version))
                       if args.run_app else None)
@@ -91,10 +96,11 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     common_args = ['--root', str(firmware), '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout)]
     standalone = args.settings or direct is not None
     network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []
+    graphics_args = ['--host-gles1'] if args.host_gles1 else []
     if standalone:
         command = portquarry_command('system-app', *common_args)
         if direct is not None:
-            command.extend(['--app', str(direct.path)])
+            command.extend(['--app', str(direct.path), *graphics_args])
         command.extend(f'--guest-arg={argument}' for argument in args.guest_arg)
         command.extend(f'--guest-env={assignment}' for assignment in args.guest_env)
         command.extend(network_args)
@@ -140,7 +146,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 '--guest-pid', str(pid), '--input-stdin', '--timeout', str(args.timeout),
             )
             if target[2] is not None:
-                app_command.extend(['--app', str(target[2])])
+                app_command.extend(['--app', str(target[2]), *graphics_args])
             app_command.extend(network_args)
             if args.trace:
                 app_command.append('--trace')

@@ -17,4 +17,6 @@ make macos-package-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 3. 选择 `Settings`、`Home Screen` 或 `Local App`，点按 `Launch`。iOS 5 主屏已验证，iOS 6 主屏仍在适配。选择 `Local App` 时使用可导入的 ARMv6／ARMv7 `.ipa` 或 `.app`。运行重建的 iNetHack 时可将 `NETHACKOPTIONS=!legacy` 填入 `Guest environment`。
 4. 来宾需要联网时，勾选使用 Mac 网络的选项。原版 iOS 6 设置的 Wi-Fi 开关可控制当前来宾的虚拟网络。 [iOS 6 联网实测](ios6-network-games.md)
 
+在 10A403 上运行原版 Touch & Go 1.1 时，在 `Local App` 下勾选 `Experimental iOS 6 OpenGL ES 1`。 [iOS 6 游戏实测](ios6-network-games.md)
+
 固件、固件 key 和 iOS 应用均由测试者自行提供。程序临时挂载的根镜像只读，关掉模拟器窗口后自动卸载。会话日志位于 `~/Library/Logs/PortQuarry`，可在启动器中点按 `Show Log` 打开。
