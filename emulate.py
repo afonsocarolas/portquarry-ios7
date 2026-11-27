@@ -1107,7 +1107,7 @@ class Emulator:
                 return 0, False
             case 106:  # listen
                 fd, backlog = args[:2]
-                self.network_descriptor(fd).backend.listen(min(backlog, 128))
+                self.network_descriptor(fd).listen(backlog)
                 return 0, False
             case 105 | 118:
                 return self.socket_option(*args[:5], read=syscall == 118)

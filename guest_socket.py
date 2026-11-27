@@ -127,6 +127,7 @@ AF_INET = 2
 AF_INET6 = 30
 ADDRESS_SIZES = {AF_INET: 16, AF_INET6: 28}
 HOST_FAMILIES = {AF_INET: socket.AF_INET, AF_INET6: socket.AF_INET6}
+LOOPBACK = {AF_INET: ('127.0.0.1', 0), AF_INET6: ('::1', 0, 0, 0)}
 NONBLOCK = 4
 MSG_DONTWAIT = 0x80
 SOL_SOCKET = 0xffff
@@ -169,6 +170,8 @@ def socket_address(raw):
     if family == AF_INET:
         return socket.inet_ntop(socket.AF_INET, raw[4:8]), port
     flow, = struct.unpack_from('>I', raw, 4)
+    if flow > 0xfffff:
+        raise OSError(errno.EINVAL, 'invalid IPv6 flow ID')
     scope, = struct.unpack_from('<I', raw, 24)
     return socket.inet_ntop(socket.AF_INET6, raw[8:24]), port, flow, scope
 
@@ -242,11 +245,16 @@ class NetworkSocket:
     def bind(self, address):
         host = ipaddress.ip_address(address[0])
         if host.is_unspecified:
-            loopback = '127.0.0.1' if self.family == AF_INET else '::1'
-            address = (loopback, *address[1:])
+            address = (LOOPBACK[self.family][0], *address[1:])
         elif not host.is_loopback:
             raise OSError(errno.EADDRNOTAVAIL, 'guest listeners bind to host loopback')
         self.backend.bind(address)
+
+    def listen(self, backlog):
+        if self.family in LOOPBACK and self.kind == 1 and not self.backend.getsockname()[1]:
+            # An implicit host bind would otherwise listen on every interface.
+            self.backend.bind(LOOPBACK[self.family])
+        self.backend.listen(min(backlog, socket.SOMAXCONN))
 
     def accept(self):
         conn, address = self.backend.accept()
