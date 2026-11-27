@@ -82,6 +82,33 @@ class MachMemoryEntry(SharedObject):
         self.ranges = mappings_after_unmap(self.ranges, first, end)
 
 
+class RemapBacking(SharedObject):
+    """Host storage shared by a set of virtual aliases in one task."""
+
+    def __init__(self, data):
+        super().__init__()
+        try:
+            self.truncate(len(data), len(data))
+            self.buffer[:len(data)] = data
+        except OSError:
+            self.close()
+            raise
+        self.mappings = {}
+
+    def offset_at(self, first, end):
+        for (low, high), offset in self.mappings.items():
+            if low <= first and end <= high:
+                return offset + first - low
+        return None
+
+    def remove(self, first, end):
+        self.mappings = {
+            (start, stop): offset + start - low
+            for (low, high), offset in self.mappings.items()
+            for start, stop in mappings_after_unmap([(low, high)], first, end)
+        }
+
+
 class SharedDescriptor(io.RawIOBase):
     def __init__(self, backing, writable):
         super().__init__()

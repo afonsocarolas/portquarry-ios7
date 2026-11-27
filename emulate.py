@@ -45,7 +45,9 @@ from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM
 from guest_icons import seed_icon_cache
 from guest_key_store import KEY_STORE_PATH, GuestKeyStore
 from guest_launch import LAUNCH_SOCKET
-from guest_memory import FileView, MachMemoryEntry, SharedDescriptor, SharedMemory
+from guest_memory import (
+    FileView, MachMemoryEntry, RemapBacking, SharedDescriptor, SharedMemory, mappings_after_unmap,
+)
 from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
 from guest_render import prepare_ios6_renderer
@@ -287,6 +289,8 @@ class Emulator:
         self.shared_memory = SharedMemory()
         self.memory_entries = {}
         self.memory_entry_bytes = 0
+        self.remap_backings = []
+        self.shared_vm_ranges = []
         self.file_views = []
         self.root = self.filesystem.root
         self.files = {0: ConsoleDevice(), 1: ConsoleDevice(sys.stdout.buffer), 2: ConsoleDevice(sys.stderr.buffer)}
@@ -550,6 +554,10 @@ class Emulator:
                     self.cpu.mem_unmap(start, end - start)
                 view.buffer.close()
             self.shared_memory.close()
+            for backing in self.remap_backings:
+                for start, end in backing.mappings:
+                    self.cpu.mem_unmap(start, end - start)
+                backing.close()
             for entry in self.memory_entries.values():
                 entry.close()
             self.filesystem.close()
@@ -2463,6 +2471,7 @@ class Emulator:
         if protection & UC_PROT_WRITE and not file.allow_write:
             return errno.EACCES, True
         address = self.map_anonymous(length, protection, shared_pointer=backing.pointer(offset))
+        self.shared_vm_ranges.append((address, address + ((length + PAGE - 1) & -PAGE)))
         self.log(f'BSD mmap(shared memory, size=0x{length:x}) -> 0x{address:x}')
         return address, False
 
@@ -2953,6 +2962,13 @@ class Emulator:
                     self.next_mapping = min(self.next_mapping, max(MAPPING_START, first))
                 for page in range(first, last, PAGE):
                     self.vm_max_protection.pop(page, None)
+        self.shared_vm_ranges = mappings_after_unmap(self.shared_vm_ranges, low, high)
+        for backing in tuple(self.remap_backings):
+            backing.remove(low, high)
+            if not backing.mappings:
+                self.remap_backings.remove(backing)
+                self.memory_entry_bytes -= backing.length
+                backing.close()
         for view in tuple(self.file_views):
             view.remove(low, high)
             if not view.ranges:
@@ -2992,6 +3008,75 @@ class Emulator:
         if maximum:
             self.vm_max_protection.update(dict.fromkeys(pages, protection))
         return 0
+
+    def remap_guest_vm(self, source, address, length, mask, flags, copy):
+        rounded = (length + PAGE - 1) & -PAGE
+        end = source + rounded
+        if not rounded or source % PAGE or end > 2**32:
+            return 1, 0, 0, 0  # KERN_INVALID_ADDRESS
+        if rounded > MEMORY_SIZE:
+            return 3, 0, 0, 0  # KERN_NO_SPACE
+        regions = self.vm_regions(source, rounded)
+        if regions is None or len(regions) != 1:
+            return 1, 0, 0, 0
+        _, _, protection = regions[0]
+        maximum = UC_PROT_ALL
+        for page in range(source, end, PAGE):
+            maximum &= self.vm_max_protection.get(page, UC_PROT_ALL)
+
+        if copy:
+            status, address = self.map_guest_vm(address, length, mask, flags, protection, maximum)
+            if not status:
+                for offset in range(0, rounded, MAX_IO):
+                    count = min(rounded - offset, MAX_IO)
+                    self.cpu.mem_write(address + offset, bytes(self.cpu.mem_read(source + offset, count)))
+            return status, address, protection, maximum
+
+        for backing in self.remap_backings:
+            offset = backing.offset_at(source, end)
+            if offset is not None:
+                status, address = self.map_guest_vm(address, length, mask, flags, protection, maximum,
+                                                     shared_pointer=backing.pointer(offset))
+                if not status:
+                    backing.mappings[address, address + rounded] = offset
+                return status, address, protection, maximum
+
+        # Existing file and shared-memory mappings retain their original owner.
+        external = (self.shared_vm_ranges,
+                    *(view.ranges for view in self.file_views),
+                    *(entry.ranges for entry in self.memory_entries.values()),
+                    *(backing.mappings for backing in self.remap_backings))
+        if any(low < end and source < high for ranges in external for low, high in ranges):
+            return 4, 0, 0, 0
+        if rounded > MEMORY_SIZE - self.memory_entry_bytes:
+            return 3, 0, 0, 0
+        try:
+            original = bytes(self.cpu.mem_read(source, rounded))
+            backing = RemapBacking(original)
+        except (OSError, UcError):
+            return 3, 0, 0, 0
+        status, address = self.map_guest_vm(address, length, mask, flags, protection, maximum,
+                                            shared_pointer=backing.pointer(0))
+        if status:
+            backing.close()
+            return status, 0, 0, 0
+        try:
+            self.cpu.mem_unmap(source, rounded)
+            try:
+                self.cpu.mem_map_ptr(source, rounded, protection, backing.pointer(0))
+            except UcError:
+                self.cpu.mem_map(source, rounded, protection)
+                self.cpu.mem_write(source, original)
+                raise
+        except UcError:
+            self.deallocate_memory(address, rounded)
+            backing.close()
+            return 3, 0, 0, 0
+        backing.mappings[source, end] = 0
+        backing.mappings[address, address + rounded] = 0
+        self.remap_backings.append(backing)
+        self.memory_entry_bytes += rounded
+        return 0, address, protection, maximum
 
     def vm_copy(self, source, length, target):
         if not length:
@@ -3228,7 +3313,8 @@ class Emulator:
                 return MACH_SEND_INVALID_DEST
         complex_request = ((remote, message_id) in ((BOOTSTRAP_PORT, 403), (TASK_PORT, SEMAPHORE_DESTROY),
                                                    (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION), (TASK_PORT, 3812),
-                                                   (TASK_PORT, 3825), (TASK_PORT, 3826), (TASK_PORT, 4811))
+                                                   (TASK_PORT, 3825), (TASK_PORT, 3826), (TASK_PORT, 4811),
+                                                   (TASK_PORT, 4813))
                            or (message_id == 2862 and remote in self.io_services)
                            or (message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT))
                            or (remote == NOTIFY_PORT and bits & 0x80000000))
@@ -3909,6 +3995,21 @@ class Emulator:
                     reply_bits |= 0x80000000
                     payload = (struct.pack('<IIIHBB', 1, 0, 0, 0, 17, 0) + NDR
                                + struct.pack('<3I', low, high - low + 1, len(basic) // 4) + basic)
+        elif route == (TASK_PORT, 4813):  # mach_vm_remap
+            layout = '<IIIHBB8s3QIQ2I'
+            if len(data) != struct.calcsize(layout):
+                return None
+            (descriptors, source_task, _, _, disposition, kind, ndr, address, length, mask, flags,
+             source, copy, inheritance) = struct.unpack(layout, data)
+            if descriptors != 1 or kind or disposition != 19 or ndr != NDR:
+                return None
+            if source_task != TASK_PORT or copy not in (0, 1) or inheritance not in (0, 1, 2):
+                payload = NDR + struct.pack('<I', 4)
+            else:
+                status, address, protection, maximum = self.remap_guest_vm(source, address, length, mask, flags, copy)
+                payload = NDR + struct.pack('<I', status)
+                if not status:
+                    payload += struct.pack('<Q2I', address, protection, maximum)
         elif route == (TASK_PORT, 3808):  # vm_copy
             if len(data) != 20:
                 return None
