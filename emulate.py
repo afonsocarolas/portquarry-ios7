@@ -38,7 +38,7 @@ from unicorn.arm_const import (
 
 from display_frame import DisplayFrame
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
-from firmware_profile import IOS5, SYSTEM_VERSION, read_firmware_profile
+from firmware_profile import IOS5, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_files import GuestDirectory, GuestFiles
 from guest_installation import INSTALL_MESSAGE, INSTALL_SERVICE, GuestInstallation
 from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_EVENT_SERVICE, GuestInput
@@ -119,6 +119,9 @@ MACH_RCV_INVALID_TRAILER = 0x1000400F
 MACH_TRAILER_SIZES = {0: 2, 1: 3, 2: 5, 3: 13, 4: 15, 7: 17, 8: 17}
 CACHE_PATH = '/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
 CACHE_MAPPING = struct.Struct('<3Q2I')
+BACKBOARD_CHECK_IN = b'com.apple.backboard.checkin'
+SYSTEM_APP_IS_WAITING = 6003000
+SYSTEM_APP_CAN_START = 6003001
 HOST_INFO = 200
 HOST_GET_IO_MASTER = 205
 HOST_GET_CLOCK_SERVICE = 206
@@ -310,6 +313,7 @@ class Emulator:
         self.network = network
         self.trust_anchors = trust_anchors
         self.security_port = None
+        self.backboard_check_in_port = None
         self.trust_service = None
         self.installation = None
         self.install_port = None
@@ -2507,6 +2511,10 @@ class Emulator:
         )
         self.display = MobileDisplay(self.default_layer_id, self.present_display)
         self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
+        if self.firmware == IOS6 and self.process_name == b'SpringBoard':
+            self.backboard_check_in_port = self.allocate_port()
+            self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
+            self.bootstrap_services[b'com.apple.CARenderServer'] = 0
 
     def load_trust_service(self):
         try:
@@ -3091,6 +3099,10 @@ class Emulator:
             if bits != 0x80000013 or message_id != TRUST_REQUEST or local:
                 return MACH_SEND_INVALID_DATA
             return self.trust_mach_request(data[MSG_HEADER.size:])
+        if remote == self.backboard_check_in_port and self.send_rights[remote]:
+            if bits != 0x80000013 or local or message_id != SYSTEM_APP_IS_WAITING:
+                return MACH_SEND_INVALID_DATA
+            return self.backboard_check_in(data[MSG_HEADER.size:])
         if remote in self.receive_rights or remote in self.send_once:
             return self.send_local_mach(data, bits, remote, local, message_id, options)
 
@@ -3111,6 +3123,18 @@ class Emulator:
         if reply is None:
             return MACH_SEND_INVALID_DATA
         self.enqueue_mach_message(self.receive_rights[local], reply, kernel=True)
+        return 0
+
+    def backboard_check_in(self, body):
+        if len(body) != 16:
+            return MACH_SEND_INVALID_DATA
+        count, port, _, _, disposition, kind = struct.unpack('<IIIHBB', body)
+        if count != 1 or kind or disposition != 20 or port not in self.receive_rights:
+            return MACH_SEND_INVALID_DATA
+        # BKSSystemAppCheckIn waits for this one-way message on its own receive port.
+        ready = MSG_HEADER.pack(17 << 8, MSG_HEADER.size, 0, port, 0, SYSTEM_APP_CAN_START)
+        self.enqueue_mach_message(self.receive_rights[port], ready, kernel=False)
+        self.log('BackBoard display is ready for SpringBoard')
         return 0
 
     def trust_mach_request(self, body):
