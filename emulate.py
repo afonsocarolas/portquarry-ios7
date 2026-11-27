@@ -1744,14 +1744,14 @@ class Emulator:
         return 0, False
 
     def socket_pair(self, family, kind, protocol, address):
-        if not self.network or family != AF_LOCAL:
+        if family != AF_LOCAL:
             return errno.EAFNOSUPPORT, True
-        if kind != 1 or protocol:
+        if kind not in (1, 2) or protocol:
             return errno.EPROTONOSUPPORT, True
         descriptors = [fd for fd in range(FD_LIMIT) if fd not in self.files][:2]
         if len(descriptors) != 2:
             return errno.EMFILE, True
-        left, right = socket.socketpair()
+        left, right = socket.socketpair(type=socket.SOCK_STREAM if kind == 1 else socket.SOCK_DGRAM)
         try:
             files = NetworkSocket(family, kind, backend=left), NetworkSocket(family, kind, backend=right)
             self.cpu.mem_write(address, struct.pack('<2I', *descriptors))
@@ -1773,7 +1773,7 @@ class Emulator:
         if (length, level, kind) != (16, 0xffff, 1):
             raise OSError(errno.EOPNOTSUPP, 'unsupported guest socket control message')
         target = self.files.get(descriptor)
-        if not isinstance(target, NetworkSocket) or target.family != AF_LOCAL or target.dns:
+        if not isinstance(target, NetworkSocket) or target.family != AF_LOCAL or target.kind != 1 or target.dns:
             raise OSError(errno.EBADF, 'invalid guest DNS status descriptor')
         return descriptor, target
 
