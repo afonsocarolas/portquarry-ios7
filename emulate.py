@@ -3938,7 +3938,8 @@ class Emulator:
             if message_id == BACKBOARD_DISPLAY_START:
                 payload = NDR + struct.pack('<2I', 0, 1)
             else:
-                payload = NDR + struct.pack('<3IfI', 0, self.display.width, self.display.height, self.display.scale, 0)
+                # BackBoard passes pixel dimensions and scale to GSSetMainScreenInfo as floats.
+                payload = NDR + struct.pack('<I3fI', 0, self.display.width, self.display.height, self.display.scale, 0)
         elif remote == IO_MASTER_PORT and message_id in (2809, 2873 if self.firmware == IOS6 else 2872):
             matching = self.mig_string(data, 512)
             if matching is None:
