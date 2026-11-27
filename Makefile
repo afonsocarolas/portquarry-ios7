@@ -2,16 +2,21 @@ PYTHON = uv run --script emulate.py
 GUEST = build/abi-probe
 ENTRY_FLAG ?= --stop-at-entry
 GUEST_TIMEOUT ?= 20
+FRAME_TIMEOUT ?= 90
+FRAME ?= build/springboard.png
 
-.PHONY: demo launchd springboard springboard-render-smoke
+.PHONY: demo launchd springboard springboard-render-smoke springboard-first-frame
 demo: $(GUEST)
 	$(PYTHON) --trace $(GUEST)
 
 launchd: GUEST_PATH = /sbin/launchd
-springboard springboard-render-smoke: GUEST_PATH = /System/Library/CoreServices/SpringBoard.app/SpringBoard
+springboard springboard-render-smoke springboard-first-frame: GUEST_PATH = /System/Library/CoreServices/SpringBoard.app/SpringBoard
 springboard-render-smoke: ENTRY_FLAG = --stop-on-receive 40001 com.apple.CoreAnimation.render-server
+springboard-first-frame: ENTRY_FLAG = --stop-on-frame --frame "$(FRAME)"
+springboard-first-frame: GUEST_TIMEOUT = $(FRAME_TIMEOUT)
+springboard-first-frame: | build
 
-launchd springboard springboard-render-smoke:
+launchd springboard springboard-render-smoke springboard-first-frame:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
 	$(PYTHON) --trace --limit 120000000 --timeout $(GUEST_TIMEOUT) $(ENTRY_FLAG) --root "$(FIRMWARE_ROOT)" \
 		--argv0 "$(GUEST_PATH)" --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" "$(FIRMWARE_ROOT)$(GUEST_PATH)"
@@ -26,7 +31,7 @@ $(GUEST): build/abi-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@
 
 .PHONY: firmware-smoke render
-firmware-smoke: launchd springboard springboard-render-smoke render
+firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame
 
 render: build/graphics-probe
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }

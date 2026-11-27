@@ -49,8 +49,12 @@ class MobileDisplay:
     width = 640
     height = 960
 
-    def __init__(self):
+    def __init__(self, default_surface=None, present=None):
         self.connections = set()
+        self.default_surface = default_surface
+        self.present = present
+        self.swap_id = 0
+        self.completed_swap = 0
 
     @staticmethod
     def matches(xml):
@@ -73,8 +77,25 @@ class MobileDisplay:
             return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
         trace(f'IOMobileFramebuffer method {request.selector}')
         if not request.scalars and not request.data:
+            if request.selector == 3 and self.default_surface is not None:  # default layer surface
+                return request.reply((self.default_surface(),))
             if request.selector == 7:  # display ID
                 return request.reply((self.connection_id,))
             if request.selector == 8:  # display size
                 return request.reply((self.width, self.height))
+            if request.selector == 4 and self.present is not None and request.scalars_out:
+                self.swap_id = self.swap_id % 0xffffffff + 1
+                return request.reply((self.swap_id,))
+        if request.selector == 5 and self.present is not None and not request.scalars and len(request.data) == 0xd8:
+            swap_id, *layers = struct.unpack_from('<4I', request.data)
+            updated, = struct.unpack_from('<I', request.data, 0xb8)
+            layer_ids = tuple(identifier for index, identifier in enumerate(layers)
+                              if updated & (1 << index) and identifier)
+            if self.swap_id and swap_id == self.swap_id and self.present(layer_ids):
+                self.completed_swap = swap_id
+                return request.reply()
+        if request.selector == 6 and len(request.scalars) == 3 and not request.data:
+            swap_id = request.scalars[0]
+            if 0 < swap_id <= self.completed_swap:
+                return request.reply()
         return NDR + struct.pack('<I', IO_NOT_SUPPORTED)

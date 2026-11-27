@@ -1,0 +1,110 @@
+"""Pixel storage for the 9A334 IOSurface and display interfaces."""
+import plistlib
+import struct
+from dataclasses import dataclass
+
+from mobile_display import IO_BAD_ARGUMENT, IO_NOT_SUPPORTED, NDR, IOCall
+
+
+SURFACE_CLASS = b'IOCoreSurfaceRoot'
+BGRA = int.from_bytes(b'BGRA', 'big')
+
+
+@dataclass
+class Surface:
+    identifier: int
+    address: int
+    size: int
+    width: int
+    height: int
+    stride: int
+    bytes_per_element: int
+    pixel_format: int
+    shared_info: int
+    seed: int = 0
+
+    def client_info(self):
+        # The 9A334 client reads these fields from a 0x540-byte lookup reply.
+        data = bytearray(0x540)
+        struct.pack_into('<9I', data, 0, self.address, 0, self.identifier, self.size,
+                         self.width, self.height, self.stride, 0, self.pixel_format)
+        struct.pack_into('<H', data, 0x30, self.bytes_per_element)
+        struct.pack_into('<2I', data, 0x34, self.seed, self.shared_info)
+        return bytes(data)
+
+
+class GuestSurfaces:
+    def __init__(self, allocate, write):
+        self.allocate = allocate
+        self.write = write
+        self.connections = set()
+        self.surfaces = {}
+        self.next_id = 1
+
+    @staticmethod
+    def matches(xml):
+        try:
+            return plistlib.loads(xml, fmt=plistlib.FMT_XML) == {'IONameMatch': SURFACE_CLASS.decode()}
+        except (ValueError, plistlib.InvalidFileException):
+            return False
+
+    def create(self, width, height, stride, bytes_per_element, pixel_format, size=None):
+        size = height * stride if size is None else size
+        surface = Surface(self.next_id, self.allocate(size), size, width, height,
+                          stride, bytes_per_element, pixel_format, self.allocate(4096))
+        self.surfaces[surface.identifier] = surface
+        self.next_id += 1
+        return surface
+
+    def create_with_properties(self, data):
+        try:
+            properties = plistlib.loads(data.rstrip(b'\0'), fmt=plistlib.FMT_XML)
+        except (ValueError, plistlib.InvalidFileException):
+            return None
+        if not isinstance(properties, dict) or 'IOSurfacePlaneInfo' in properties:
+            return None
+        width = properties.get('IOSurfaceWidth', 0)
+        height = properties.get('IOSurfaceHeight', 0)
+        element = properties.get('IOSurfaceBytesPerElement', 1)
+        pixel_format = properties.get('IOSurfacePixelFormat', 0)
+        if not all(type(value) is int for value in (width, height, element, pixel_format)):
+            return None
+        stride = properties.get('IOSurfaceBytesPerRow', width * element)
+        if type(stride) is not int:
+            return None
+        size = properties.get('IOSurfaceAllocSize', stride * height)
+        if (type(size) is not int or not 0 < width <= 8192 or not 0 < height <= 8192
+                or not 0 < element <= 16 or not 0 <= pixel_format <= 0xffffffff
+                or not width * element <= stride or not stride * height <= size <= 64 * 1024 * 1024):
+            return None
+        return self.create(width, height, stride, element, pixel_format, size)
+
+    def call(self, body, trace):
+        request = IOCall.parse(body)
+        if request is None:
+            return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+        trace(f'IOSurface method {request.selector}, args={request.scalars}, output={request.bytes_out}')
+        if request.selector == 0 and not request.scalars and request.bytes_out >= 0x540:
+            try:
+                surface = self.create_with_properties(request.data)
+            except OSError:
+                return NDR + struct.pack('<I', 0xe00002bd)  # kIOReturnNoMemory
+            if surface is not None:
+                trace(f'IOSurface created {surface.identifier}: {surface.width}x{surface.height}, stride={surface.stride}')
+                return request.reply(data=surface.client_info())
+            return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+        if request.selector == 6 and len(request.scalars) == 1 and not request.data:
+            surface = self.surfaces.get(request.scalars[0])
+            if surface is not None:
+                return request.reply(data=surface.client_info())
+        if request.selector in (2, 3) and not request.scalars and len(request.data) == 12:
+            identifier, options, _ = struct.unpack('<3I', request.data)
+            surface = self.surfaces.get(identifier)
+            if surface is not None and request.selector == 2:
+                return request.reply(data=surface.client_info())
+            if surface is not None and request.bytes_out >= 4:
+                if not options & 1:  # kIOSurfaceLockReadOnly
+                    surface.seed = (surface.seed + 1) & 0xffffffff
+                    self.write(surface.shared_info + 8, struct.pack('<I', surface.seed))
+                return request.reply(data=struct.pack('<I', surface.seed))
+        return NDR + struct.pack('<I', IO_NOT_SUPPORTED)
