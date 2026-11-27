@@ -15,8 +15,10 @@ class DisplayFrame:
         self.last_pixels = None
 
     def capture(self, surface, read):
-        width, height, stride = surface.width, surface.height, surface.stride
-        pixels = bytes(read(surface.address, stride * height))
+        return self.capture_bgra(surface.address, surface.width, surface.height, surface.stride, read)
+
+    def capture_bgra(self, address, width, height, stride, read):
+        pixels = bytes(read(address, stride * height))
         if pixels == self.last_pixels:
             return None
         row_size = width * 3 + 1

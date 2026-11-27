@@ -60,6 +60,7 @@ from guest_notify import GuestNotify, NOTIFY_SERVICE
 from guest_plist15 import dumps as dumps_plist15, loads as loads_plist15
 from guest_power import ADD_INTEREST, POWER_ROOT, THERMAL_PROFILE, GuestPower
 from guest_render import prepare_ios6_renderer
+from guest_safari_window import install_safari_window_capture
 from guest_dns import DNS_PATH, open_resolver
 from guest_trust import (ERR_SEC_NOT_AVAILABLE, ERR_SEC_UNIMPLEMENTED, MAX_TRUST_BYTES, SECURITY_SERVICE,
                          TRUST_EVALUATE, TRUST_REPLY, TRUST_REQUEST, TrustService, firmware_anchors, read_trust_anchor)
@@ -403,6 +404,7 @@ class Emulator:
         self.stop_at_entry = stop_at_entry
         self.stop_on_receive = stop_on_receive
         self.frame = DisplayFrame(frame_path) if frame_path else None
+        self.safari_window_capture = False
         self.stop_on_frame = stop_on_frame
         self.stop_on_notify = stop_on_notify
         self.on_notification = on_notification
@@ -585,6 +587,8 @@ class Emulator:
                                    or self.stop_on_notify == b'com.apple.springboard.bootedcleanly'))
             if start_renderer:
                 prepare_ios6_renderer(self, self.guest_path(CACHE_PATH), main.entry)
+                if self.frame is not None:
+                    self.safari_window_capture = install_safari_window_capture(self, main.path)
             if self.host_gles1:
                 if self.firmware != IOS6 or not dyld:
                     raise ValueError('--host-gles1 requires a dynamic iPhone3,1 iOS 6.0 guest')
@@ -2872,7 +2876,7 @@ class Emulator:
     def present_display(self, layer_ids, *, from_gles=False):
         if any(identifier not in self.surfaces.surfaces for identifier in layer_ids):
             return False
-        if self.frame is not None and len(layer_ids) == 1:
+        if self.frame is not None and not self.safari_window_capture and len(layer_ids) == 1:
             surface = self.surfaces.surfaces[layer_ids[0]]
             if ((surface.width, surface.height) == (self.display.width, self.display.height)
                     and surface.bytes_per_element == 4 and surface.pixel_format == BGRA):
