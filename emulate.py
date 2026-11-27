@@ -1139,6 +1139,13 @@ class Emulator:
                 return fd, False
             case 98 | 409:  # connect / connect_nocancel
                 return self.socket_connect(*args[:3])
+            case 100:  # getpriority
+                which, who = args[:2]
+                if which != 4:  # PRIO_DARWIN_PROCESS
+                    return errno.ENOTSUP, True
+                if who not in (0, self.pid) and self.guest_processes.get(who, -1) is not None:
+                    return errno.ESRCH, True
+                return 0, False  # All live guest processes are initially foreground.
             case 104:  # bind
                 fd, address, length = args[:3]
                 file = self.network_descriptor(fd)
