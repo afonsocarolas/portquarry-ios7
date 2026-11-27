@@ -2706,7 +2706,7 @@ class Emulator:
         self.install_port = self.allocate_port()
         self.bootstrap_services[INSTALL_SERVICE] = self.install_port
         if self.firmware == IOS6 and self.network:
-            self.wifi = GuestWiFi(self, lambda: self.disconnect_guest_network())
+            self.wifi = GuestWiFi(self, self.disconnect_guest_network)
             self.bootstrap_services[WIFI_SERVICE] = self.wifi.port
         self.surfaces = GuestSurfaces(
             lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),

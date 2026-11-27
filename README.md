@@ -46,7 +46,7 @@ Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以�
 
 ## 导入早期 iOS 应用
 
-可以导入最低系统版本为 iOS 5.0 或更早的未加密 ARMv6／ARMv7 设备应用，支持本地 `.ipa` 或 `.app`。每次启动使用临时应用容器。`make simulator APP=…` 将应用加入 SpringBoard，`make app-simulator APP=…` 直接打开该应用。在 `window.py` 重复指定 `--app PATH` 可以加入多个应用。
+可以导入最低系统版本不高于当前来宾的未加密 ARMv6／ARMv7 设备应用，支持本地 `.ipa` 或 `.app`。每次启动使用临时应用容器。`make simulator APP=…` 将应用加入 SpringBoard，`make app-simulator APP=…` 直接打开该应用。在 `window.py` 重复指定 `--app PATH` 可以加入多个应用。
 
 ```sh
 make app-first-frame FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.ipa
@@ -78,9 +78,11 @@ make app-simulator FIRMWARE_ROOT=/path/to/9A334 APP=build/iNetHack.app
 
 ## 来宾联网
 
-为 `emulate.py`、`system_app.py` 或 `window.py` 加上 `--network`，来宾应用即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。使用 Make 启动应用时可传 `NETWORK=1`。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。当前未实现 Bonjour 服务发现、蜂窝网络和 Wi-Fi 管理。
+为 `emulate.py`、`system_app.py` 或 `window.py` 加上 `--network`，来宾应用即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。使用 Make 启动应用时可传 `NETWORK=1`。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。
 
-HTTPS 握手由原版 iOS 5 Secure Transport 处理。来宾通过模拟的 securityd 使用固件内置的根证书校验证书链与主机名。`--trust-anchor CA.pem` 可以为当前来宾额外指定测试 CA。站点需要支持原版客户端提供的 TLS 版本和加密套件。实测历史 Apple 示例可用 TLS 1.0 从本地测试服务器取得 HTTPS 200。
+iOS 6 用 `NETWORK=1` 启动时，原版「设置」中的 Wi-Fi 开关控制当前来宾会话的虚拟网络。关闭时断开已建立的来宾 TCP、UDP 和 DNS 套接字。实际流量由 Mac 的现有连接转发。物理 Wi-Fi 扫描和入网、蜂窝网络及 Bonjour 服务发现尚未实现。
+
+HTTPS 握手由原版 iOS 5／6 Secure Transport 处理。来宾通过模拟的 securityd 使用相应固件内置的根证书校验证书链与主机名。`--trust-anchor CA.pem` 可以为当前来宾额外指定测试 CA。站点需要支持原版客户端提供的 TLS 版本和加密套件。已用原版 iOS 6 的 NSURLConnection 从公网下载并显示 HTTPS 图片。详见 [iOS 6 联网与游戏实测](docs/ios6-network-games.md)。
 
 ```sh
 make network-test
@@ -123,7 +125,7 @@ make firmware-ios6-smoke FIRMWARE_ROOT="$ios6_dir/mount"
 make settings-simulator FIRMWARE_ROOT="$ios6_dir/mount" SETTINGS_FRAME=build/ios6-settings-window.png
 ```
 
-`firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知、CoreGraphics 像素、原版 libSystem DNS 和「设置」的完整画面，并保存 `build/ios6-settings.png`。它还运行 `settings-interaction-smoke`，给原版「设置」发送触摸，并从客体画面验证「勿扰模式」完成关闭、开启、恢复关闭的切换。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。
+`firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知、CoreGraphics 像素、原版 libSystem DNS 与 Security.framework，以及「设置」的完整画面。它还给原版「设置」发送触摸并验证「勿扰模式」和 Wi-Fi 开关可往返切换。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。
 
 手动验证的页面、开关和仍缺失的系统服务记录在 [iOS 6 设置实测](docs/ios6-settings.md)。
 

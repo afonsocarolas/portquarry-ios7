@@ -1,0 +1,44 @@
+# iOS 6 联网与游戏实测
+
+使用 iPhone 4 GSM 原版固件 6.0（10A403）。以下命令都在 PortQuarry 仓库运行。
+
+## 联网
+
+```sh
+make settings-simulator FIRMWARE_ROOT=/path/to/10A403/mount NETWORK=1
+make settings-wifi-smoke FIRMWARE_ROOT=/path/to/10A403/mount
+```
+
+原版「设置」的 Wi-Fi 开关实测开启、关闭、恢复开启。`NETWORK=1` 授权当前来宾使用 Mac 的网络，新启动的授权会话默认开启。关闭开关会断开来宾路由使用的 TCP、UDP 和 DNS 套接字。Wi-Fi 状态属于当前来宾会话，独立启动的应用有自己的网络授权和状态。物理 Wi-Fi 选网尚未实现。
+
+使用 Apple 2012 年的 SimpleURLConnections 示例，在 10A403 中用原版 NSURLConnection 从公网下载并显示图片。固件内置根证书用于验证连接。用相同固件的 Security.framework 检查了有效证书、不可信 CA 和主机名不匹配三种情形。原版 Safari 浏览器仍卡在 WebBookmarks 服务的启动路径。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
+
+构建该示例并启动后，按窗口内的 Get 即可复跑公网取图。
+
+```sh
+mkdir -p build
+tools/build-urlconnect.sh build/URLConnect-iOS6.app
+uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-https.png \
+  --run-app build/URLConnect-iOS6.app --network --guest-arg=-GetURLText \
+  --guest-arg=https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png
+```
+
+## 游戏
+
+| 游戏 | iOS 6.0 结果 |
+| --- | --- |
+| Lights Off（2008，作者公开原版移植源码） | 构建 ARMv7 应用，用两次实际触摸解开第一关并进入第二关。 [作者发布页](https://furbo.org/2008/09/19/lights-off/) |
+| iNetHack 1.3（2009，上游源码重建） | 完成角色选择，进入地牢并移动。用原版 `NETHACKOPTIONS=!legacy` 跳过不可见的开场弹窗后，实测 `T:1` 推进至 `T:3`。 [历史上游源码](https://github.com/dirkz/iNetHack/tree/b4b99f22c7cd65315b3d88df8748996e21382f48) |
+| Touch & Go 1.1（2009，发布商授权存档） | 原版 ARMv6 IPA 可导入和启动。来宾没有 OpenGL ES 加速设备，实测游戏区域仍是白屏。 [授权存档](https://touchhle.org/app-archive/) |
+
+```sh
+mkdir -p build
+tools/build-lights-off.py /path/to/iPhoneOS5.0.sdk build/LightsOffTouch.app
+make app-simulator FIRMWARE_ROOT=/path/to/10A403/mount APP=build/LightsOffTouch.app
+
+tools/build-inethack.py /path/to/iPhoneOS5.0.sdk build/iNetHack.app
+uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-inethack.png \
+  --run-app build/iNetHack.app --guest-env='NETHACKOPTIONS=!legacy'
+```
+
+Flypaper 名称有歧义。Andrea Pace 的 2011 年版是让苍蝇躲障碍的游戏。LU3G 的纸飞机版《FlyPaper! Throw! Fly! Win!》是 2014 年作品，最低要求 iOS 6.1。此次没有找到可验证来源的合适安装包，未实测这两款。 [2011 年版同期报道](https://www.iphoneitalia.com/254981/flypaper-un-simpatico-gioco-gratuito-per-iphone-ed-ipod-touch) · [纸飞机版作者资料](https://it.linkedin.com/in/giordano-vinci-63817970) · [LU3G 演示](https://vimeo.com/84308549)

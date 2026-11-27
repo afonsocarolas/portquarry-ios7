@@ -7,6 +7,7 @@ FRAME ?= build/springboard.png
 LOCK_FRAME ?= build/ios5-lock-screen.png
 SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
+SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
 SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
@@ -48,10 +49,10 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-smoke firmware-ios6-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
-firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke
 	uv run python tests/check_settings_frame.py "$(SETTINGS_FRAME)"
 
-.PHONY: settings-first-frame settings-simulator settings-interaction-smoke
+.PHONY: settings-first-frame settings-simulator settings-interaction-smoke settings-wifi-smoke
 settings-first-frame: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
@@ -64,6 +65,10 @@ settings-simulator: | build
 settings-interaction-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	uv run --script tests/check_settings_interactions.py --root "$(FIRMWARE_ROOT)" --output "$(SETTINGS_INTERACTION_OUTPUT)"
+
+settings-wifi-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	uv run --script tests/check_settings_wifi.py --root "$(FIRMWARE_ROOT)" --output "$(SETTINGS_WIFI_OUTPUT)"
 
 .PHONY: app-first-frame app-simulator check-app-input
 check-app-input:
