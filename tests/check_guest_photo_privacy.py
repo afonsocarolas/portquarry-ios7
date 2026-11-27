@@ -1,7 +1,10 @@
-"""Check the original iOS 6 Photos XPC preflight and its synchronous reply."""
+"""Check the original iOS 6 Photos preflight and scoped database write query."""
+import errno
 import struct
 import sys
 from pathlib import Path
+
+from unicorn import UC_PROT_ALL, UC_PROT_READ
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emulate import Emulator, MACH_SEND, MACH_SEND_INVALID_DATA, MSG_HEADER
@@ -45,3 +48,50 @@ assert send(0x1513, channel, reply_port, XPC_MESSAGE, REQUEST[:-4]) == MACH_SEND
 assert not port.messages
 assert all(not entitled_to_guest_photos(path, b'changed executable') for path in PHOTOS_EXECUTABLES)
 print('PASS: only the scoped Photos preflight receives a positive synchronous XPC reply')
+
+cpu = runtime.cpu
+cpu.mem_map(0x1000, 0x1000, UC_PROT_ALL)
+cpu.mem_map(0x2000, 0x1000, UC_PROT_ALL)
+cpu.mem_write(0x2000, b'\x99' * 8)
+cpu.mem_protect(0x2000, 0x1000, UC_PROT_READ)
+policy, operation, database = 0x1100, 0x1200, 0x1300
+request, decision = 0x1400, 0x1430
+cpu.mem_write(policy, b'Sandbox\0')
+cpu.mem_write(operation, b'file-write-data\0')
+path = b'/var/mobile/Media/PhotoData/Photos.sqlite'
+cpu.mem_write(database, path + b'\0')
+native_arguments = (decision, runtime.pid, operation, 1, database, 1)
+
+
+def check_write(fields, *, address=request, operation_number=2):
+    cpu.mem_write(address, struct.pack('<Qq4Q', *fields))
+    return runtime.bsd(381, [policy, operation_number, address])
+
+
+cpu.mem_write(decision, b'\xff' * 8)
+assert check_write(native_arguments) == (errno.ENOSYS, True)  # Photos preflight capacity alone is insufficient.
+runtime.photo_privacy = GuestPhotoPrivacy(service, assetsd=True)
+for malformed in (
+    (decision, runtime.pid + 1, operation, 1, database, 1),
+    (decision, runtime.pid, operation, 0, database, 1),
+    (decision, runtime.pid, operation, 1, database, 2),
+    (decision + 8, runtime.pid, operation, 1, database, 1),
+    (decision, runtime.pid, 1 << 32, 1, database, 1),
+    (decision, runtime.pid, operation, 1, 0x3000, 1),
+):
+    assert check_write(malformed) == (errno.ENOSYS, True)
+assert runtime.bsd(381, [policy, 2, 0x3000]) == (errno.ENOSYS, True)
+assert check_write(native_arguments, operation_number=1) == (errno.ENOSYS, True)
+for unrelated in (path + b'-wal', path + b'.aside', b'/private' + path, b'/AppleInternal'):
+    cpu.mem_write(database, unrelated + b'\0')
+    assert check_write(native_arguments) == (errno.ENOSYS, True)
+cpu.mem_write(database, path + b'\0')
+cpu.mem_write(operation, b'file-read-data\0')
+assert check_write(native_arguments) == (errno.ENOSYS, True)
+cpu.mem_write(operation, b'file-write-data\0')
+assert cpu.mem_read(decision, 8) == b'\xff' * 8
+assert check_write((0x2000, *native_arguments[1:]), address=0x1fd0) == (errno.EFAULT, True)
+assert cpu.mem_read(0x2000, 8) == b'\x99' * 8
+assert check_write(native_arguments) == (0, False)
+assert cpu.mem_read(decision, 8) == bytes(8)
+print('PASS: only the verified stock assetsd query allows its isolated Photos database write')

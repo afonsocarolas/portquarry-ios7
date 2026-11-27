@@ -1,4 +1,4 @@
-"""Serve stock iOS 6 Photos preflight inside the isolated guest."""
+"""Serve stock iOS 6 photo library permission checks inside the isolated guest."""
 import hashlib
 import struct
 
@@ -10,6 +10,10 @@ XPC_REPLY = 0x20000000
 XPC_NULL = 0x1000
 XPC_BOOL = 0x2000
 XPC_STRING = 0x9000
+ASSETSD_PATH = '/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd'
+ASSETSD_PROCESS = ASSETSD_PATH.encode('ascii') + b'\0'
+PHOTOS_DATABASE = '/var/mobile/Media/PhotoData/Photos.sqlite'
+SANDBOX_CHECK = struct.Struct('<Qq4Q')
 PHOTO_PREFLIGHT = {
     b'function': b'TCCAccessRequest',
     b'preflight': True,
@@ -20,14 +24,24 @@ PHOTO_PREFLIGHT = {
 PHOTOS_EXECUTABLES = {
     b'/Applications/MobileSlideShow.app/MobileSlideShow\0':
         '0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f',
-    b'/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd\0':
-        'fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d',
+    ASSETSD_PROCESS: 'fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d',
 }
 
 
 def entitled_to_guest_photos(path, image):
     expected = PHOTOS_EXECUTABLES.get(path)
     return expected is not None and hashlib.sha256(image).hexdigest() == expected
+
+
+def assetsd_write_result(request, address, pid, cstring):
+    result, actor, operation, filter_type, argument, options = SANDBOX_CHECK.unpack(request)
+    # The original ARM32 _sandbox_check places its 64-bit result right after the request.
+    if (actor != pid or (filter_type, options) != (1, 1) or result != address + SANDBOX_CHECK.size
+            or result % 8 or result + 8 > 2**32 or not 0 < operation < 2**32 or not 0 < argument < 2**32):
+        return None
+    if cstring(operation) == 'file-write-data' and cstring(argument) == PHOTOS_DATABASE:
+        return result
+    return None
 
 
 def read_preflight(message):
@@ -70,9 +84,10 @@ def read_preflight(message):
 
 
 class GuestPhotoPrivacy:
-    def __init__(self, port):
+    def __init__(self, port, *, assetsd=False):
         self.port = port
         self.channels = {}
+        self.assetsd = assetsd
 
     @staticmethod
     def reply(message, trace):

@@ -64,7 +64,8 @@ from guest_power import (
     Battery, GuestPower, add_battery_arguments,
 )
 from guest_openal import GuestOpenAL
-from guest_photo_privacy import TCC_SERVICE, XPC_REPLY, GuestPhotoPrivacy, entitled_to_guest_photos
+from guest_photo_privacy import (ASSETSD_PATH, ASSETSD_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
+                                 GuestPhotoPrivacy, assetsd_write_result, entitled_to_guest_photos)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_uikit_window import install_uikit_window_capture
 from guest_dns import DNS_PATH, open_resolver
@@ -575,8 +576,15 @@ class Emulator:
         self.process_path = os.fsencode(argv[0]) + b'\0'
         self.load_bootstrap_services(argv[0])
         self.load_device_info()
+        self.photo_privacy = None
         if self.firmware == IOS6 and entitled_to_guest_photos(self.process_path, main.data):
-            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port())
+            assetsd = False
+            if self.process_path == ASSETSD_PROCESS:
+                try:
+                    assetsd = main.path.resolve() == self.guest_path(ASSETSD_PATH).resolve()
+                except OSError:
+                    pass
+            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port(), assetsd=assetsd)
             self.bootstrap_services[TCC_SERVICE] = self.photo_privacy.port
         for application in self.installed_apps:
             if self.installation is None:
@@ -1737,8 +1745,22 @@ class Emulator:
             case 372:  # thread_selfid (64-bit result)
                 self.cpu.reg_write(UC_ARM_REG_R1, 0)
                 return self.thread.tid, False
-            case 381:
-                self.log(f'BSD __mac_syscall({self.cstring(args[0])!r}, op={args[1]}) -> ENOSYS')
+            case 381:  # __mac_syscall
+                policy, operation, request = self.cstring(args[0]), args[1], args[2]
+                if (policy == 'Sandbox' and operation == 2 and request
+                        and self.photo_privacy is not None and self.photo_privacy.assetsd):
+                    try:
+                        data = self.cpu.mem_read(request, SANDBOX_CHECK.size)
+                        result = assetsd_write_result(data, request, self.pid, self.cstring)
+                    except (OSError, UcError):
+                        result = None
+                    if result is not None:
+                        if not self.guest_output_is_writable(result, 8):
+                            return errno.EFAULT, True
+                        self.cpu.mem_write(result, bytes(8))
+                        self.log('Sandbox approved the stock assetsd virtual Photos database write check')
+                        return 0, False
+                self.log(f'BSD __mac_syscall({policy!r}, op={operation}) -> ENOSYS')
                 return errno.ENOSYS, True
             case 428:  # audit_session_self, no guest audit session
                 return 0, False
