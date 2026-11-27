@@ -90,6 +90,7 @@ WORKER_STACK_SIZE = 512 * 1024
 MAX_WORKERS = 512
 THREAD_QUANTUM = 250_000
 FD_LIMIT = 256
+STAT64_SIZE = 108
 DIRTY_TRACKED = 0x1
 DIRTY_ALLOWS_IDLE_EXIT = 0x2
 DIRTY_IS_DIRTY = 0x4
@@ -510,7 +511,7 @@ class Emulator:
 
     def write_stat64(self, address, info, *, file_size=None):
         # armv7 Darwin aligns the 64-bit fields of this 108-byte struct to 4.
-        data = bytearray(108)
+        data = bytearray(STAT64_SIZE)
         user, group = self.filesystem.owner(info)
         struct.pack_into('<IHHQIII', data, 0, info.st_dev & 0xffffffff, info.st_mode, info.st_nlink,
                          info.st_ino, user, group, info.st_rdev & 0xffffffff)
@@ -521,6 +522,22 @@ class Emulator:
         struct.pack_into('<qqIII', data, 60, info.st_size if file_size is None else file_size, info.st_blocks,
                          info.st_blksize, info.st_flags, info.st_gen)
         self.cpu.mem_write(address, bytes(data))
+
+    def write_descriptor_stat64(self, file, address):
+        if isinstance(file, EventQueue):
+            data = bytearray(STAT64_SIZE)
+            struct.pack_into('<H', data, 4, stat.S_IFIFO)
+            struct.pack_into('<q', data, 60, file.pending_count())
+            struct.pack_into('<I', data, 76, (file.layout or KEVENT32).size)
+            self.cpu.mem_write(address, bytes(data))
+        elif isinstance(file, ConsoleDevice):
+            self.write_stat64(address, os.stat(os.devnull))
+        elif isinstance(file, SharedDescriptor):
+            info = os.fstat(file.backing.file.fileno())
+            self.write_stat64(address, info, file_size=file.backing.length)
+        else:
+            info = file.path.stat() if isinstance(file, GuestDirectory) else os.fstat(file.fileno())
+            self.write_stat64(address, info)
 
     def stack(self, words, argv):
         self.cpu.mem_map(STACK_TOP - STACK_SIZE, STACK_SIZE, UC_PROT_READ | UC_PROT_WRITE)
@@ -1607,25 +1624,23 @@ class Emulator:
                 path = self.guest_path(name, follow_final=follow_final)
                 self.write_stat64(args[1], path.stat() if follow_final else path.lstat())
                 return 0, False
-            case 339:
-                file = self.files.get(args[0])
+            case 339 | 343:  # fstat64 / fstat64_extended
+                fd, output = args[:2]
+                file = self.files.get(fd)
                 if not file or isinstance(file, (LocalSocket, RandomDevice)):
                     return errno.EBADF, True
-                if isinstance(file, EventQueue):
-                    data = bytearray(108)
-                    struct.pack_into('<H', data, 4, stat.S_IFIFO)
-                    struct.pack_into('<q', data, 60, file.pending_count())
-                    struct.pack_into('<I', data, 76, (file.layout or KEVENT32).size)
-                    self.cpu.mem_write(args[1], bytes(data))
-                elif isinstance(file, ConsoleDevice):
-                    self.write_stat64(args[1], os.stat(os.devnull))
-                elif isinstance(file, SharedDescriptor):
-                    info = os.fstat(file.backing.file.fileno())
-                    self.write_stat64(args[1], info, file_size=file.backing.length)
-                else:
-                    info = file.path.stat() if isinstance(file, GuestDirectory) else os.fstat(file.fileno())
-                    self.write_stat64(args[1], info)
-                return 0, False
+                extended = syscall == 343
+                stat_writable = not extended or self.guest_output_is_writable(output, STAT64_SIZE)
+                if stat_writable:
+                    self.write_descriptor_stat64(file, output)
+                if extended:
+                    security, size = args[2:4]
+                    if security:
+                        if not self.guest_output_is_writable(size, 4):
+                            return errno.EFAULT, True
+                        # The guest has no extended file security records. XNU still copies out size_t.
+                        self.cpu.mem_write(size, bytes(4))
+                return (0, False) if stat_writable else (errno.EFAULT, True)
             case 345:  # statfs64
                 name = self.cstring(args[0])
                 path = self.guest_path(name)
@@ -3253,6 +3268,10 @@ class Emulator:
                 if address == end:
                     return regions
         return None
+
+    def guest_output_is_writable(self, address, length):
+        regions = self.vm_regions(address, length)
+        return bool(address and regions and all(flags & UC_PROT_WRITE for _, _, flags in regions))
 
     def vm_protect(self, address, length, maximum, protection):
         if protection & ~UC_PROT_ALL or address + length > 2**32:
