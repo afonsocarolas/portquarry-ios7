@@ -3915,12 +3915,20 @@ class Emulator:
                 return None
             ndr, name, flavor, count = struct.unpack_from('<8s3I', data)
             port = self.receive_rights.get(name)
-            limit = struct.unpack_from('<I', data, 20)[0] if len(data) == 24 else 0
-            if ndr == NDR and port is not None and flavor == 1 and count == 1 and len(data) == 24 and limit <= 1024:
-                port.queue_limit = limit
-                payload = NDR + struct.pack('<i', 0)
-            else:
-                payload = NDR + struct.pack('<i', 4)
+            if len(data) != 20 + count * 4:
+                return None
+            status = 4  # KERN_INVALID_ARGUMENT
+            if ndr == NDR and port is not None and flavor == 1 and count:
+                # MACH_PORT_LIMITS_INFO uses the first word even if the client passes more.
+                limit, = struct.unpack_from('<I', data, 20)
+                if limit <= 1024:
+                    port.queue_limit = limit
+                    status = 0
+            elif ndr == NDR and port is not None and flavor == 4 and not count and self.firmware == IOS6:
+                # MACH_PORT_TEMPOWNER concerns priority donation to another task.
+                # All receive rights here belong to one emulated task.
+                status = 0
+            payload = NDR + struct.pack('<i', status)
         elif remote == BOOTSTRAP_PORT and message_id in (402, 403, 404):
             registered_port = None
             disposition = None
