@@ -33,6 +33,8 @@ from unicorn.arm_const import (
 )
 
 from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
+from guest_files import GuestDirectory, GuestFiles
+from guest_socket import LocalSocket
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 
 REG_ARGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
@@ -193,7 +195,8 @@ class Emulator:
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
         self.cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.cpu.reg_write(UC_ARM_REG_CPSR, 0x10)  # user mode, ARM state
-        self.root = root.resolve(strict=True) if root is not None else None
+        self.filesystem = GuestFiles(root)
+        self.root = self.filesystem.root
         self.files = {}
         self.file_status = {0: 0, 1: 1, 2: 1}
         self.close_on_exec = set()
@@ -205,6 +208,7 @@ class Emulator:
         self.mach_timers = {}
         self.bootstrap_services = {}
         self.io_registry = {}
+        self.device_info = None
         kernel_ports = (TASK_PORT, HOST_PORT, THREAD_PORT, BOOTSTRAP_PORT, IO_MASTER_PORT)
         self.send_rights = Counter({port: 1 for port in kernel_ports})
         self.semaphores = {}
@@ -265,16 +269,7 @@ class Emulator:
         self.log(f'mapped {image.path.name} @ 0x{image.header_address:08x}')
 
     def guest_path(self, name, *, follow_final=True):
-        if self.root is None:
-            raise OSError(errno.ENOENT, 'no guest root')
-        path = self.root / name.lstrip('/')
-        if follow_final or path == self.root or path.name == '..':
-            path = path.resolve()
-        else:
-            path = path.parent.resolve() / path.name
-        if not path.is_relative_to(self.root):
-            raise OSError(errno.ENOENT, 'outside guest root')
-        return path
+        return self.filesystem.path(name, follow_final=follow_final)
 
     def cstring(self, address):
         name = bytearray()
@@ -321,8 +316,9 @@ class Emulator:
     def write_stat64(self, address, info):
         # armv7 Darwin aligns the 64-bit fields of this 108-byte struct to 4.
         data = bytearray(108)
+        user, group = self.filesystem.owner(info)
         struct.pack_into('<IHHQIII', data, 0, info.st_dev, info.st_mode, info.st_nlink,
-                         info.st_ino, info.st_uid, info.st_gid, info.st_rdev)
+                         info.st_ino, user, group, info.st_rdev)
         times = (info.st_atime_ns, info.st_mtime_ns, info.st_ctime_ns, int(info.st_birthtime * 1_000_000_000))
         for offset, timestamp in zip(range(28, 60, 8), times):
             struct.pack_into('<2I', data, offset, *divmod(timestamp, 1_000_000_000))
@@ -349,6 +345,7 @@ class Emulator:
     def run(self, main, dyld, argv, limit):
         self.process_name = main.path.name.encode()[:15]
         self.load_bootstrap_services(argv[0])
+        self.load_device_info()
         self.map_image(main)
         start_image = main
         stack_prefix = []
@@ -376,6 +373,7 @@ class Emulator:
         finally:
             for file in self.files.values():
                 file.close()
+            self.filesystem.close()
         if (self.stop_at_entry and self.reached_entry) or self.reached_receive:
             return 0
         if self.stop_on_receive:
@@ -669,10 +667,14 @@ class Emulator:
             case 4 | 397:
                 fd, address, count = args[:3]
                 self.log(f'BSD write(fd={fd}, len={count})')
-                if fd not in (1, 2):
-                    return errno.EBADF, True
                 if count > MAX_IO:
                     return errno.EINVAL, True
+                file = self.files.get(fd)
+                if isinstance(file, LocalSocket) or (file is not None and self.file_status[fd] & 3
+                                                       and not isinstance(file, (EventQueue, GuestDirectory))):
+                    return file.write(bytes(self.cpu.mem_read(address, count))), False
+                if fd not in (1, 2):
+                    return errno.EBADF, True
                 stream = sys.stdout.buffer if fd == 1 else sys.stderr.buffer
                 stream.write(self.cpu.mem_read(address, count))
                 stream.flush()
@@ -680,19 +682,26 @@ class Emulator:
             case 5 | 398:
                 name, flags = self.cstring(args[0]), args[1]
                 self.log(f'BSD open({name!r}, 0x{flags:x})')
-                if flags & ~0x01000004:  # O_CLOEXEC | O_NONBLOCK
-                    return errno.EROFS, True
+                supported = 0x01000000 | 0x0e0f  # O_CLOEXEC | O_{EXCL,TRUNC,CREAT,APPEND,NONBLOCK,ACCMODE}
+                if flags & ~supported or flags & 3 == 3:
+                    return errno.ENOTSUP, True
                 fd = self.free_fd()
                 if fd is None:
                     return errno.EMFILE, True
-                if name in ('/dev/random', '/dev/urandom'):
+                if flags & 0xe0b:
+                    self.files[fd] = self.filesystem.open_writable(name, flags, args[2])
+                elif name in ('/dev/random', '/dev/urandom'):
                     self.files[fd] = RandomDevice()
                 else:
                     path = self.guest_path(name)
-                    if not stat.S_ISREG(path.stat().st_mode):
+                    mode = path.stat().st_mode
+                    if stat.S_ISDIR(mode):
+                        self.files[fd] = GuestDirectory(self.filesystem, name, path)
+                    elif stat.S_ISREG(mode):
+                        self.files[fd] = path.open('rb')
+                    else:
                         return errno.ENOENT, True
-                    self.files[fd] = path.open('rb')
-                self.file_status[fd] = flags & 4  # O_NONBLOCK
+                self.file_status[fd] = flags & 0xf
                 if flags & 0x01000000:
                     self.close_on_exec.add(fd)
                 return fd, False
@@ -704,11 +713,27 @@ class Emulator:
                 self.file_status.pop(fd, None)
                 self.close_on_exec.discard(fd)
                 return 0, False
+            case 10:  # unlink
+                name = self.cstring(args[0])
+                self.log(f'BSD unlink({name!r})')
+                self.filesystem.unlink(name)
+                return 0, False
+            case 15:  # chmod
+                name = self.cstring(args[0])
+                self.filesystem.chmod(name, args[1])
+                return 0, False
+            case 16:  # chown
+                name = self.cstring(args[0])
+                self.filesystem.chown(name, *args[1:3])
+                self.log(f'BSD chown({name!r})')
+                return 0, False
             case 20:
                 self.log('BSD getpid() -> 42')
                 return 42, False
             case 24 | 25 | 43 | 47:
                 return 501, False
+            case 29 | 403:  # recvfrom
+                return self.socket_transfer(*args[:6], receive=True)
             case 33:  # access
                 name, mode = self.cstring(args[0]), args[1]
                 if mode & ~7:
@@ -763,6 +788,44 @@ class Emulator:
                 return (0, False) if args[2] in (1, 5) else (errno.EINVAL, True)
             case 92 | 406:
                 return self.fcntl(*args[:3])
+            case 95 | 408:  # fsync
+                fd = args[0]
+                file = self.files.get(fd)
+                if file is None or isinstance(file, (EventQueue, GuestDirectory, LocalSocket, RandomDevice)):
+                    return errno.EBADF, True
+                if self.file_status[fd] & 3:
+                    os.fsync(file.fileno())
+                return 0, False
+            case 97:  # socket
+                family, kind, protocol = args[:3]
+                if family != 1:  # AF_LOCAL
+                    return errno.EAFNOSUPPORT, True
+                if kind not in (1, 2) or protocol:
+                    return errno.EPROTONOSUPPORT, True
+                fd = self.free_fd()
+                if fd is None:
+                    return errno.EMFILE, True
+                self.files[fd] = LocalSocket(kind)
+                self.file_status[fd] = 2  # O_RDWR
+                self.log(f'BSD socket(AF_LOCAL, {kind}) -> {fd}')
+                return fd, False
+            case 98 | 409:  # connect / connect_nocancel
+                fd, address, length = args[:3]
+                if fd not in self.file_status:
+                    return errno.EBADF, True
+                if not isinstance(self.files.get(fd), LocalSocket):
+                    return errno.ENOTSOCK, True
+                if not 3 <= length <= 255:
+                    return errno.EINVAL, True
+                sock_addr = bytes(self.cpu.mem_read(address, min(length, 106)))
+                if sock_addr[1] != 1:
+                    return errno.EAFNOSUPPORT, True
+                path = sock_addr[2:].partition(b'\0')[0]
+                self.log(f'BSD connect(fd={fd}, path={path!r})')
+                self.files[fd].connect(path, self.device_info, self.log)
+                return 0, False
+            case 105 | 118:
+                return self.socket_option(*args[:5], read=syscall == 118)
             case 116:
                 seconds, nanoseconds = divmod(time.time_ns(), 1_000_000_000)
                 timeval, timezone = args[:2]
@@ -771,6 +834,18 @@ class Emulator:
                 if timezone:
                     self.cpu.mem_write(timezone, bytes(8))
                 self.log('BSD gettimeofday()')
+                return 0, False
+            case 128:  # rename
+                source, target = (self.cstring(arg) for arg in args[:2])
+                self.log(f'BSD rename({source!r}, {target!r})')
+                self.filesystem.rename(source, target)
+                return 0, False
+            case 133 | 413:  # sendto
+                return self.socket_transfer(*args[:6], receive=False)
+            case 136:  # mkdir
+                name = self.cstring(args[0])
+                self.log(f'BSD mkdir({name!r})')
+                self.filesystem.mkdir(name, args[1])
                 return 0, False
             case 194:
                 resource, address = args[:2]
@@ -781,6 +856,19 @@ class Emulator:
                 self.cpu.mem_write(address, struct.pack('<2Q', *values))
                 self.log(f'BSD getrlimit(resource={resource & ~0x1000})')
                 return 0, False
+            case 196 | 344:  # getdirentries / getdirentries64
+                fd, buffer, capacity, offset = args[:4]
+                file = self.files.get(fd)
+                if file is None:
+                    return errno.EBADF, True
+                if not isinstance(file, GuestDirectory):
+                    return errno.ENOTDIR, True
+                wide = syscall == 344
+                data, position = file.read_entries(min(capacity, MAX_IO), wide)
+                self.cpu.mem_write(buffer, data)
+                self.cpu.mem_write(offset, struct.pack('<Q' if wide else '<I', position))
+                self.log(f'BSD getdirentries(fd={fd}) -> {len(data)}')
+                return len(data), False
             case 197:
                 start, size, protection, flags = args[:4]
                 if start or not size or protection & ~UC_PROT_ALL or flags not in (1, 2, 0x1002):
@@ -797,7 +885,7 @@ class Emulator:
                     file = self.files.get(handle)
                     if file is None:
                         return errno.EBADF, True
-                    if isinstance(file, (EventQueue, RandomDevice)):
+                    if isinstance(file, (EventQueue, GuestDirectory, LocalSocket, RandomDevice)):
                         return errno.ENODEV, True
                     address = self.map_file(file, offset, size, protection)
                     self.log(f'BSD mmap(fd={handle}, offset=0x{offset:x}, size=0x{size:x}) -> 0x{address:x}')
@@ -811,6 +899,9 @@ class Emulator:
                 name, flags = self.cstring(args[0]), args[1]
                 self.log(f'BSD shm_open({name!r}, 0x{flags:x})')
                 return (errno.ENOSYS if flags & 0x0200 else errno.ENOENT), True
+            case 267:  # shm_unlink
+                self.log(f'BSD shm_unlink({self.cstring(args[0])!r})')
+                return errno.ENOENT, True
             case 294:
                 return self.shared_region(args[0])
             case 301 | 302:
@@ -862,9 +953,10 @@ class Emulator:
                 return 0, False
             case 339:
                 file = self.files.get(args[0])
-                if not file or isinstance(file, RandomDevice):
+                if not file or isinstance(file, (EventQueue, LocalSocket, RandomDevice)):
                     return errno.EBADF, True
-                self.write_stat64(args[1], os.fstat(file.fileno()))
+                info = file.path.stat() if isinstance(file, GuestDirectory) else os.fstat(file.fileno())
+                self.write_stat64(args[1], info)
                 return 0, False
             case 357:  # getaudit_addr, a default unaudited ARMv7 session
                 address, length = args[:2]
@@ -955,6 +1047,42 @@ class Emulator:
             self.file_status[fd] = self.file_status[fd] & ~mutable_flags | arg & mutable_flags
             return 0, False
         return errno.ENOTSUP, True
+
+    def socket_option(self, fd, level, name, address, size, *, read):
+        if fd not in self.file_status:
+            return errno.EBADF, True
+        socket = self.files.get(fd)
+        if not isinstance(socket, LocalSocket):
+            return errno.ENOTSOCK, True
+        if (level, name) != (0xffff, 0x1022):  # SOL_SOCKET / SO_NOSIGPIPE
+            return errno.ENOPROTOOPT, True
+        if read:
+            capacity, = struct.unpack('<I', self.cpu.mem_read(size, 4))
+            if capacity < 4:
+                return errno.EINVAL, True
+            self.cpu.mem_write(address, struct.pack('<I', int(socket.no_sigpipe)))
+            self.cpu.mem_write(size, struct.pack('<I', 4))
+        else:
+            if size != 4:
+                return errno.EINVAL, True
+            socket.no_sigpipe = any(self.cpu.mem_read(address, 4))
+        return 0, False
+
+    def socket_transfer(self, fd, address, size, flags, peer, _, *, receive):
+        if fd not in self.file_status:
+            return errno.EBADF, True
+        socket = self.files.get(fd)
+        if not isinstance(socket, LocalSocket):
+            return errno.ENOTSOCK, True
+        if flags & ~0x80 or peer:  # MSG_DONTWAIT on a connected stream
+            return errno.ENOTSUP, True
+        if size > MAX_IO:
+            return errno.EINVAL, True
+        if receive:
+            data = socket.read(size)
+            self.cpu.mem_write(address, data)
+            return len(data), False
+        return socket.write(bytes(self.cpu.mem_read(address, size))), False
 
     def psynch_mutex(self, syscall, addr, lock, unlock, _, __, flags):
         if not addr or addr % 4:
@@ -1240,6 +1368,21 @@ class Emulator:
             except (OSError, plistlib.InvalidFileException):
                 continue
 
+    def load_device_info(self):
+        if self.root is None:
+            return
+        try:
+            path = self.guest_path('/System/Library/CoreServices/SystemVersion.plist')
+            with path.open('rb') as source:
+                version = plistlib.load(source)
+            if version.get('ProductBuildVersion') == '9A334':
+                self.device_info = {
+                    'ProductType': 'iPhone3,1', 'HardwareModel': 'N90AP', 'DeviceClass': 'iPhone',
+                    'ProductVersion': version['ProductVersion'], 'BuildVersion': version['ProductBuildVersion'],
+                }
+        except (OSError, plistlib.InvalidFileException):
+            pass
+
     def move_port_member(self, member, group):
         if member not in self.receive_rights or (group and group not in self.port_sets):
             return 4  # KERN_INVALID_ARGUMENT
@@ -1294,6 +1437,8 @@ class Emulator:
         return 0
 
     def mach(self, trap, args):
+        if trap == -11:  # _kernelrpc_vm_allocate_trap
+            return self.vm_allocate(*args[:4])
         if trap == -13:  # _kernelrpc_vm_deallocate_trap
             task, address, length = args[:3]
             if task != TASK_PORT or address + length > 2**32:
@@ -1371,6 +1516,11 @@ class Emulator:
             return self.mach_timer(trap, *args[:3])
         if trap == -31:
             return self.mach_msg(*args[:6])
+        if trap in (-59, -60):  # swtch_pri / swtch
+            if self.ready or (self.workqueue and any(self.workqueue.pending)):
+                self.thread_switch(0, 0, 0)
+                return 1
+            return 0
         if trap == -61:
             return self.thread_switch(*args[:3])
         if trap in (-33, -36):
@@ -1386,6 +1536,32 @@ class Emulator:
             last = min(high, end + 1)
             if first < last:
                 self.cpu.mem_unmap(first, last - first)
+
+    def vm_allocate(self, task, pointer, length, flags):
+        if task != TASK_PORT or flags not in (0, 1):  # VM_FLAGS_FIXED / VM_FLAGS_ANYWHERE
+            return 4
+        try:
+            requested, = struct.unpack('<I', self.cpu.mem_read(pointer, 4))
+        except UcError:
+            return 1  # KERN_INVALID_ADDRESS
+        if not length:
+            self.cpu.mem_write(pointer, bytes(4))
+            return 0
+        protection = UC_PROT_READ | UC_PROT_WRITE
+        try:
+            if flags:
+                address = self.map_anonymous(length, protection)
+            else:
+                address = requested & -PAGE
+                size = (requested + length + PAGE - 1) & -PAGE
+                if address < PAGE or size > 2**32:
+                    return 1
+                self.cpu.mem_map(address, size - address, protection)
+        except (OSError, UcError):
+            return 3  # KERN_NO_SPACE
+        self.cpu.mem_write(pointer, struct.pack('<I', address))
+        self.log(f'Mach vm_allocate(size=0x{length:x}) -> 0x{address:x}')
+        return 0
 
     def thread_switch(self, port, option, milliseconds):
         if option not in (0, 1, 2):
@@ -1655,6 +1831,12 @@ class Emulator:
             self.send_rights[IO_MASTER_PORT] += 1
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIHBB', 1, IO_MASTER_PORT, 0, 0, 17, 0)
+        elif message_id == 1000 and remote in (SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT):  # clock_get_time
+            if data:
+                return None
+            ticks = time.monotonic_ns() if remote == SYSTEM_CLOCK_PORT else time.time_ns()
+            seconds, nanoseconds = divmod(ticks, 1_000_000_000)
+            payload = NDR + struct.pack('<3I', 0, seconds & 0xffffffff, nanoseconds)
         elif remote == IO_MASTER_PORT and message_id in (2809, 2872):
             matching = self.mig_string(data, 512)
             if matching is None:
@@ -1739,11 +1921,13 @@ class Emulator:
                 return None
             port = self.bootstrap_services.get(name)
             self.log(f'MIG bootstrap {message_id} service={name!r}')
-            if message_id == 403 and port is not None:
+            if message_id == 403:
                 valid_right = (registered_port in self.receive_rights if disposition == 20
                                else self.send_rights[registered_port] > 0)
                 if valid_right and (not port or port == registered_port):
                     self.bootstrap_services[name] = registered_port
+                    if disposition == 17:
+                        self.send_rights[registered_port] -= 1
                     payload = NDR + struct.pack('<i', 0)
                 else:
                     payload = NDR + struct.pack('<i', 1103 if valid_right else 4)

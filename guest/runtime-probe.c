@@ -103,6 +103,16 @@ static void mach_timer_roundtrip(void) {
     expect(CALL(-92, port) == 0, 79);
 }
 
+static void allocate_roundtrip(void) {
+    u32 address = 0;
+    u32 task = CALL(-28, 0);
+    expect(CALL(-11, task, ADDR(&address), 4096, 1) == 0 && address, 96);
+    volatile u32 *page = (u32 *)address;
+    expect(!page[0] && !page[1023], 97);
+    page[1023] = 0xcafe;
+    expect(page[1023] == 0xcafe && CALL(-13, task, address, 4096) == 0, 98);
+}
+
 static u32 create_semaphore(u32 initial) {
     u32 reply = CALL(-26, 0);
     request[0] = 0x1513;         // Copy send right and make a send-once reply right.
@@ -227,6 +237,7 @@ void start(void) {
     event_roundtrip();
     vm_and_timer_roundtrip();
     mach_timer_roundtrip();
+    allocate_roundtrip();
     semaphore_roundtrip();
     static const char message[] = "PASS: Darwin event queues, Mach IPC, and ARM pthread synchronization\n";
     guest_write(1, message, sizeof message - 1);

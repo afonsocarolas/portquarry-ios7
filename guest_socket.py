@@ -1,0 +1,92 @@
+"""Isolated Unix sockets for services emulated inside the guest."""
+import errno
+import io
+import plistlib
+import struct
+
+
+LOCKDOWN_PATH = b'/var/run/lockdown.sock'
+PLIST_LENGTH = struct.Struct('>I')
+MAX_MESSAGE = 1024 * 1024
+
+
+class LocalSocket(io.RawIOBase):
+    def __init__(self, socket_type):
+        super().__init__()
+        self.socket_type = socket_type
+        self.service = None
+        self.no_sigpipe = False
+
+    def connect(self, path, device_info, trace):
+        if self.service is not None:
+            raise OSError(errno.EISCONN, 'guest socket is already connected')
+        if self.socket_type != 1 or path != LOCKDOWN_PATH or not device_info:
+            raise OSError(errno.ENOENT, 'guest socket path unavailable')
+        self.service = Lockdown(device_info, trace)
+
+    def read(self, size):
+        if self.service is None:
+            raise OSError(errno.ENOTCONN, 'unconnected guest socket')
+        return self.service.read(size)
+
+    def write(self, data):
+        if self.service is None:
+            raise OSError(errno.ENOTCONN, 'unconnected guest socket')
+        return self.service.write(data)
+
+
+class Lockdown:
+    def __init__(self, device_info, trace):
+        self.device_info = device_info
+        self.trace = trace
+        self.requests = bytearray()
+        self.responses = bytearray()
+
+    def read(self, size):
+        if size and not self.responses:
+            raise OSError(errno.EAGAIN, 'no pending lockdown reply')
+        data = bytes(self.responses[:size])
+        del self.responses[:size]
+        return data
+
+    def write(self, data):
+        if len(self.requests) + len(data) > MAX_MESSAGE + PLIST_LENGTH.size:
+            raise OSError(errno.EMSGSIZE, 'lockdown request too large')
+        self.requests.extend(data)
+        while len(self.requests) >= PLIST_LENGTH.size:
+            length, = PLIST_LENGTH.unpack_from(self.requests)
+            if not 0 < length <= MAX_MESSAGE:
+                raise OSError(errno.EPROTO, 'invalid lockdown message length')
+            end = PLIST_LENGTH.size + length
+            if len(self.requests) < end:
+                break
+            wire = bytes(self.requests[PLIST_LENGTH.size:end])
+            del self.requests[:end]
+            try:
+                request = plistlib.loads(wire)
+            except (ValueError, plistlib.InvalidFileException):
+                raise OSError(errno.EPROTO, 'invalid lockdown property list') from None
+            if not isinstance(request, dict):
+                raise OSError(errno.EPROTO, 'invalid lockdown request')
+            reply = plistlib.dumps(self.reply(request))
+            if len(self.responses) + len(reply) + PLIST_LENGTH.size > MAX_MESSAGE:
+                raise OSError(errno.ENOBUFS, 'too many pending lockdown replies')
+            self.responses.extend(PLIST_LENGTH.pack(len(reply)))
+            self.responses.extend(reply)
+        return len(data)
+
+    def reply(self, request):
+        operation = request.get('Request')
+        if not isinstance(operation, str):
+            return {'Error': 'InvalidArgument'}
+        domain, key = request.get('Domain'), request.get('Key')
+        self.trace(f'lockdown {operation}, domain={domain!r}, key={key!r}')
+        if operation == 'QueryType':
+            return {'Request': operation, 'Result': 'Success', 'Type': 'com.apple.mobile.lockdown'}
+        if operation != 'GetValue':
+            return {'Request': operation, 'Error': 'InvalidService'}
+        if domain is None and key is None:
+            return {'Request': operation, 'Result': 'Success', 'Value': self.device_info}
+        if domain is None and isinstance(key, str) and key in self.device_info:
+            return {'Request': operation, 'Result': 'Success', 'Value': self.device_info[key]}
+        return {'Request': operation, 'Error': 'MissingValue'}

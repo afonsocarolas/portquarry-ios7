@@ -1,0 +1,185 @@
+"""Read the firmware and keep guest writes in a temporary data volume."""
+import errno
+import io
+import os
+import shutil
+import stat
+import struct
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+class GuestFiles:
+    def __init__(self, root):
+        self.root = root.resolve(strict=True) if root is not None else None
+        self.overlay = None
+        self.owners = {}
+        self.removed = set()
+
+    def close(self):
+        if self.overlay is not None:
+            self.overlay.cleanup()
+
+    def base_path(self, name, *, follow_final):
+        if self.root is None:
+            raise OSError(errno.ENOENT, 'no guest root')
+        path = self.root / name.lstrip('/')
+        if follow_final or path == self.root or path.name == '..':
+            path = path.resolve()
+        else:
+            path = path.parent.resolve() / path.name
+        if not path.is_relative_to(self.root):
+            raise OSError(errno.ENOENT, 'outside guest root')
+        return path
+
+    def path(self, name, *, follow_final=True):
+        base = self.base_path(name, follow_final=follow_final)
+        if self.overlay is not None:
+            relative = base.relative_to(self.root)
+            change = Path(self.overlay.name) / relative
+            if change.exists() or relative in self.removed:
+                return change
+        return base
+
+    def directory_entries(self, name):
+        base = self.base_path(name, follow_final=True)
+        visible = self.path(name)
+        paths = {item.name: item for item in base.iterdir()
+                 if item.relative_to(self.root) not in self.removed} if base.is_dir() else {}
+        if visible != base:
+            paths.update((item.name, item) for item in visible.iterdir())
+        parent = self.path(str(Path(name).parent))
+        return [('.', visible.stat()), ('..', parent.stat())] + [
+            (name, item.lstat()) for name, item in sorted(paths.items())
+        ]
+
+    def writable_path(self, name, *, follow_final=True):
+        base = self.base_path(name, follow_final=follow_final)
+        relative = base.relative_to(self.root)
+        if len(relative.parts) <= 2 or relative.parts[:2] != ('private', 'var'):
+            raise OSError(errno.EROFS, 'outside the guest data volume')
+        if not self.path(str(Path(name).parent)).is_dir():
+            raise OSError(errno.ENOENT, 'missing guest directory')
+        if self.overlay is None:
+            self.overlay = TemporaryDirectory(prefix='portquarry-fs-')
+        change = Path(self.overlay.name) / relative
+        change.parent.mkdir(parents=True, exist_ok=True)
+        return base, change
+
+    def mkdir(self, name, mode):
+        if os.path.lexists(self.path(name, follow_final=False)):
+            raise OSError(errno.EEXIST, 'guest directory already exists')
+        base, change = self.writable_path(name)
+        change.mkdir(mode=mode & 0o777)
+        self.removed.discard(base.relative_to(self.root))
+
+    def unlink(self, name):
+        path = self.path(name, follow_final=False)
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            raise OSError(errno.EPERM, 'unlink does not remove a directory')
+        base, change = self.writable_path(name, follow_final=False)
+        if path == change:
+            change.unlink()
+        if os.path.lexists(base):
+            self.removed.add(base.relative_to(self.root))
+
+    def rename(self, old_name, new_name):
+        source = self.path(old_name, follow_final=False)
+        info = source.lstat()
+        old_base, old_change = self.writable_path(old_name, follow_final=False)
+        new_base, new_change = self.writable_path(new_name, follow_final=False)
+        if old_change == new_change:
+            return
+        if source.is_symlink() or (source.is_dir() and old_base.is_dir()):
+            raise OSError(errno.ENOTSUP, 'rename of this guest path is unsupported')
+        destination = self.path(new_name, follow_final=False)
+        if destination.exists() and destination.is_dir() != source.is_dir():
+            raise OSError(errno.ENOTDIR if source.is_dir() else errno.EISDIR, 'mismatched guest file types')
+        if source == old_base:
+            shutil.copyfile(source, old_change)
+            self.owners[old_change.stat().st_dev, old_change.stat().st_ino] = self.owner(info)
+        os.replace(old_change, new_change)
+        if old_base.exists():
+            self.removed.add(old_base.relative_to(self.root))
+        self.removed.discard(new_base.relative_to(self.root))
+
+    def owner(self, info):
+        return self.owners.get((info.st_dev, info.st_ino), (info.st_uid, info.st_gid))
+
+    def chown(self, name, user, group):
+        base, change = self.writable_path(name)
+        info = (change if change.exists() else base).stat()
+        if user not in (501, 0xffffffff) or group not in (501, 0xffffffff):
+            raise OSError(errno.EPERM, 'guest process only has mobile user credentials')
+        old_user, old_group = self.owner(info)
+        self.owners[info.st_dev, info.st_ino] = (old_user if user == 0xffffffff else user,
+                                                old_group if group == 0xffffffff else group)
+
+    def chmod(self, name, mode):
+        source = self.path(name)
+        info = source.stat()
+        base, change = self.writable_path(name)
+        if source == base:
+            if stat.S_ISDIR(info.st_mode):
+                change.mkdir()
+            else:
+                shutil.copyfile(source, change)
+            created = change.stat()
+            self.owners[created.st_dev, created.st_ino] = self.owner(info)
+        change.chmod(mode & 0o777)
+
+    def open_writable(self, name, flags, mode):
+        base, change = self.writable_path(name)
+        relative = base.relative_to(self.root)
+        has_base = relative not in self.removed
+        if (has_base and base.is_dir()) or change.is_dir():
+            raise OSError(errno.EISDIR, 'guest path is a directory')
+        if has_base and base.exists() and flags & os.O_CREAT and flags & os.O_EXCL:
+            raise OSError(errno.EEXIST, 'guest file already exists')
+        if has_base and base.is_file() and not change.exists():
+            if flags & os.O_TRUNC:
+                change.touch(mode=base.stat().st_mode & 0o777)
+            else:
+                shutil.copyfile(base, change)
+        fd = os.open(change, flags, mode & 0o777)
+        self.removed.discard(relative)
+        access = flags & os.O_ACCMODE
+        return os.fdopen(fd, ('rb', 'wb', 'r+b')[access], buffering=0)
+
+
+class GuestDirectory(io.RawIOBase):
+    def __init__(self, filesystem, name, path):
+        super().__init__()
+        self.filesystem = filesystem
+        self.name = name
+        self.path = path
+        self.entries = None
+        self.cursor = 0
+
+    def read(self, size):
+        raise OSError(errno.EISDIR, 'use getdirentries for guest directories')
+
+    def read_entries(self, capacity, wide):
+        if self.entries is None:
+            self.entries = self.filesystem.directory_entries(self.name)
+        position = self.cursor
+        data = bytearray()
+        header = struct.Struct('<QQHHB' if wide else '<IHBB')
+        while self.cursor < len(self.entries):
+            name, info = self.entries[self.cursor]
+            encoded = os.fsencode(name)
+            size = (header.size + len(encoded) + 1 + 3) & -4
+            if len(data) + size > capacity:
+                if not data:
+                    raise OSError(errno.EINVAL, 'directory entry buffer too small')
+                break
+            kind = stat.S_IFMT(info.st_mode) >> 12
+            if wide:
+                data.extend(header.pack(info.st_ino, self.cursor + 1, size, len(encoded), kind))
+            else:
+                data.extend(header.pack(info.st_ino & 0xffffffff, size, kind, len(encoded)))
+            data.extend(encoded)
+            data.extend(bytes(size - header.size - len(encoded)))
+            self.cursor += 1
+        return data, position

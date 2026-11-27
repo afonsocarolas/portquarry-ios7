@@ -8,12 +8,14 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | --- | --- |
 | 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、事件队列、pthread 同步、Mach 消息和端口集合，以及 ARM 工作线程复用 |
 | 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c`。继续执行后遇到 BSD 调用 41（`dup`） |
-| 原版 SpringBoard | 原版 CoreAnimation 渲染线程收到 Mach 消息 `40001`。UIKit 状态栏、输入和 watchdog 服务完成 check-in，SpringBoard 读取固件中的 `N90AP.plist`。继续运行遇到未实现的 Unix 域套接字调用 |
+| 原版 SpringBoard | 原版 CoreAnimation 渲染线程收到 Mach 消息 `40001`。UIKit 状态栏、输入和 watchdog 服务完成 check-in，SpringBoard 读取 `N90AP.plist` 和原版 UIKit artwork，创建来宾缓存与偏好文件，并注册 `SpringBoard` 服务 |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
 
 SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。显示主屏仍需要实现 IOKit 的显示服务、IOSurface 和窗口输出。上图是离屏绘图探针的实际输出。
+
+来宾通过进程内 Unix 域套接字查询固件标识。对 iOS 数据卷的写入保存在临时目录中，进程退出后清理。固件保持只读。
 
 ## 在这台 Mac 上复跑
 
