@@ -22,7 +22,7 @@ private final class LauncherModel: ObservableObject {
     @Published var guestEnvironment = ""
     @Published var webAddress = ""
     @Published var network = false
-    @Published var gles1 = false
+    @Published var gles = false
     @Published var openAL = false
     @Published var audioQueue = false
     @Published private(set) var status = "Choose iPhone 4 GSM firmware."
@@ -117,7 +117,7 @@ private final class LauncherModel: ObservableObject {
             arguments += ["--run-app", appPath]
             let option = guestEnvironment.trimmingCharacters(in: .whitespacesAndNewlines)
             if !option.isEmpty { arguments.append("--guest-env=\(option)") }
-            if gles1 { arguments.append("--host-gles1") }
+            if gles { arguments.append("--host-gles") }
             if openAL { arguments.append("--host-openal") }
             if audioQueue { arguments.append("--host-audioqueue") }
         }
@@ -232,7 +232,7 @@ private struct LauncherView: View {
                         Button("Choose App Bundle…") { model.chooseApp(bundle: true) }
                     }
                     TextField("Guest environment (NAME=VALUE)", text: $model.guestEnvironment)
-                    Toggle("Experimental iOS 6 OpenGL ES 1", isOn: $model.gles1)
+                    Toggle("Experimental iOS 6 OpenGL ES", isOn: $model.gles)
                     Toggle("Experimental iOS 6 OpenAL sound effects", isOn: $model.openAL)
                     Toggle("Experimental iOS 6 AudioQueue music", isOn: $model.audioQueue)
                 }

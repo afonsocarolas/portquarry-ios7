@@ -60,7 +60,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-smoke firmware-ios6-smoke springboard-ios6-home safari-http-smoke render
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
-firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test safari-http-smoke
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test firmware-gles2-test safari-http-smoke
 	uv run python tests/check_boot_logo.py "$(IOS6_BOOT_FRAME)"
 	uv run python tests/check_settings_frame.py "$(SETTINGS_FRAME)"
 
@@ -115,16 +115,18 @@ render: build/graphics-probe
 build/graphics-probe: build/graphics.o build/graphics-traps.o guest/link/CoreGraphics.tbd guest/link/libSystem.B.tbd
 	xcrun ld -arch armv7 -ios_version_min 5.0 -bind_at_load -e _start $^ -o $@
 
-.PHONY: firmware-gles1-test
+.PHONY: firmware-gles1-test firmware-gles2-test
 firmware-gles1-test: build/gles1-probe
+firmware-gles2-test: build/gles2-probe
+firmware-gles1-test firmware-gles2-test:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
-	$(PYTHON) --host-gles1 --timeout 20 --limit 120000000 --root "$(FIRMWARE_ROOT)" \
-		--argv0 /usr/bin/gles1-probe --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" $<
+	$(PYTHON) --host-gles --timeout 20 --limit 120000000 --root "$(FIRMWARE_ROOT)" \
+		--argv0 /usr/bin/$(notdir $<) --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" $<
 
-build/gles1-probe: build/gles1-probe.o build/graphics-traps.o guest/link/OpenGLES.tbd guest/link/libobjc.A.tbd guest/link/libSystem.B.tbd
+build/gles%-probe: build/gles%-probe.o build/graphics-traps.o guest/link/OpenGLES.tbd guest/link/libobjc.A.tbd guest/link/libSystem.B.tbd
 	xcrun ld -arch armv7 -ios_version_min 6.0 -bind_at_load -e _start $^ -o $@
 
-build/gles1-probe.o: guest/gles1-probe.m | build
+build/gles%-probe.o: guest/gles%-probe.m | build
 	xcrun clang -target armv7-apple-ios6.0 -isysroot / -marm -O2 -ffreestanding -fno-stack-protector -c $< -o $@
 
 build/graphics.o: guest/graphics.c | build

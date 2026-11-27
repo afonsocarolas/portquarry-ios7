@@ -9,5 +9,10 @@ exports:
                _glGenRenderbuffersOES, _glBindRenderbufferOES, _glRenderbufferStorageOES,
                _glFramebufferRenderbufferOES, _glCheckFramebufferStatusOES, _glViewport,
                _glClearColor, _glClear, _glEnableClientState, _glVertexPointer, _glColorPointer,
-               _glDrawArrays, _glReadPixels ]
+               _glDrawArrays, _glReadPixels, _glGenFramebuffers, _glBindFramebuffer,
+               _glGenTextures, _glBindTexture, _glTexParameteri, _glTexImage2D, _glFramebufferTexture2D,
+               _glCheckFramebufferStatus, _glCreateShader, _glShaderSource, _glCompileShader,
+               _glGetShaderiv, _glCreateProgram, _glAttachShader, _glLinkProgram, _glGetProgramiv,
+               _glUseProgram, _glGetAttribLocation, _glGetUniformLocation, _glUniformMatrix4fv,
+               _glEnableVertexAttribArray, _glVertexAttribPointer, _glDrawElements ]
 ...

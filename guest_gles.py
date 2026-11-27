@@ -1,6 +1,7 @@
-"""Translate a subset of the iOS 6 GLES 1 fixed-function API to macOS CGL."""
+"""Translate iOS 6 OpenGL ES drawing to macOS CGL."""
 
 import ctypes as ct
+import re
 import struct
 from dataclasses import dataclass, field
 
@@ -21,6 +22,7 @@ GL_PACK_ALIGNMENT, GL_UNPACK_ALIGNMENT = 0x0d05, 0x0cf5
 GL_TEXTURE_2D, GL_RGBA, GL_BGRA, GL_UNSIGNED_BYTE = 0x0de1, 0x1908, 0x80e1, 0x1401
 MAX_DIMENSION = 2048
 MAX_TRANSFER = 16 * 1024 * 1024
+MAX_SHADER_BYTES = 64 * 1024
 ARM_ARGUMENTS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
 NATIVE = object()
 
@@ -63,6 +65,20 @@ ARRAY_CALLS = (
     (0x36a60f1c, 0x8078, 'glTexCoordPointer'),
     (0x36a611d0, 0x8074, 'glVertexPointer'),
 )
+PROGRAMMABLE_CALLS = (
+    (0x36a612e0, 'glActiveTexture', (UINT,), None),
+    (0x36a6193c, 'glDeleteShader', (UINT,), None),
+    (0x36a61958, 'glDetachShader', (UINT, UINT), None),
+    (0x36a61974, 'glCreateShader', (UINT,), UINT),
+    (0x36a619c4, 'glCompileShader', (UINT,), None),
+    (0x36a619e0, 'glCreateProgram', (), UINT),
+    (0x36a61a00, 'glAttachShader', (UINT, UINT), None),
+    (0x36a61a1c, 'glLinkProgram', (UINT,), None),
+    (0x36a61a38, 'glUseProgram', (UINT,), None),
+    (0x36a61a54, 'glDeleteProgram', (UINT,), None),
+    (0x36a61b74, 'glUniform1i', (INT, INT), None),
+    (0x36a621c8, 'glFramebufferTexture2DEXT', (UINT, UINT, UINT, UINT, INT), None),
+)
 GL_INTEGER_COUNTS = {
     0x0ba2: 4,  # GL_VIEWPORT
     0x0d05: 1,  # GL_PACK_ALIGNMENT
@@ -80,25 +96,39 @@ GL_STRINGS = {
     0x1f02: b'OpenGL ES-CM 1.1 (PortQuarry fixed-function subset)',
     0x1f03: b'GL_OES_framebuffer_object',
 }
+GLES2_STRINGS = {**GL_STRINGS, 0x1f02: b'OpenGL ES 2.0 (PortQuarry)', 0x1f03: b'',
+                 0x8b8c: b'OpenGL ES GLSL ES 1.00 (PortQuarry)'}
 ARRAY_FORMATS = {
     0x8074: (range(2, 5), {0x1402: 2, 0x1406: 4}),  # vertex
     0x8076: (range(3, 5), {0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1406: 4}),  # color
     0x8078: (range(1, 5), {0x1402: 2, 0x1406: 4}),  # texture coordinates
 }
+ATTRIBUTE_SIZES = {0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1406: 4}
+INDEX_FORMATS = {0x1401: '<B', 0x1403: '<H'}
+
+
+def desktop_shader(source):
+    source = re.sub(rb'(?m)^[ \t]*#version[ \t]+100\b[^\n]*(?:\n|$)', b'', source, count=1)
+    source = re.sub(rb'\bprecision\s+(?:lowp|mediump|highp)\s+\w+\s*;', b'', source)
+    source = re.sub(rb'\b(?:lowp|mediump|highp)\b', b'', source)
+    return b'#version 120\n' + source
 
 
 @dataclass
 class Context:
     handle: POINTER
+    api: int
     pack: int = 4
     unpack: int = 4
     error: int = 0
     arrays: dict = field(default_factory=dict)
     enabled_arrays: set = field(default_factory=set)
+    attributes: dict = field(default_factory=dict)
+    enabled_attributes: set = field(default_factory=set)
     drawable_size: tuple[int, int] | None = None
 
 
-class GuestGLES1:
+class GuestGLES:
     def __init__(self, runtime):
         self.runtime = runtime
         self.cpu = runtime.cpu
@@ -165,6 +195,7 @@ class GuestGLES1:
             (0x36a60d6c, 7, self.read_pixels),
         ):
             self.gl_hook(address, count, function)
+        self.install_programmable_hooks()
         for address, count, function in (
             (0x36a63234, 3, self.initialize),  # -[EAGLContext initWithAPI:]
             (0x36a632f4, 4, self.initialize),  # -[EAGLContext initWithAPI:sharegroup:]
@@ -177,6 +208,33 @@ class GuestGLES1:
         ):
             self.hook(address, count, function)
 
+    def install_programmable_hooks(self):
+        for address, name, arguments, result in PROGRAMMABLE_CALLS:
+            self.gl_hook(address, len(arguments), self.bind(name, arguments, result))
+        self.bind('glShaderSource', (UINT, INT, ct.POINTER(ct.c_char_p), ct.POINTER(INT)))
+        self.bind('glUniformMatrix4fv', (INT, INT, ct.c_ubyte, POINTER))
+        self.bind('glVertexAttribPointer', (UINT, INT, UINT, ct.c_ubyte, INT, POINTER))
+        self.bind('glEnableVertexAttribArray', (UINT,))
+        self.bind('glDisableVertexAttribArray', (UINT,))
+        self.bind('glDrawElements', (UINT, INT, UINT, POINTER))
+        delete_buffers = self.bind('glDeleteBuffers', (INT, ct.POINTER(UINT)))
+        for address, name in ((0x36a61fc0, 'glGetAttribLocation'), (0x36a61e9c, 'glGetUniformLocation')):
+            find = self.bind(name, (UINT, ct.c_char_p), INT)
+            self.gl_hook(address, 2, lambda program, ptr, fn=find: fn(program, self.gl_string(ptr, 1024)))
+        for address, name in ((0x36a61dd8, 'glGetShaderiv'), (0x36a61df8, 'glGetProgramiv')):
+            query = self.bind(name, (UINT, UINT, ct.POINTER(INT)))
+            self.gl_hook(address, 3, lambda obj, token, output, fn=query: self.get_object_parameter(fn, obj, token, output))
+        for address, count, function in (
+            (0x36a615b4, 2, lambda count, ptr: self.objects(delete_buffers, False, count, ptr)),
+            (0x36a61998, 4, self.shader_source),
+            (0x36a61d64, 4, self.uniform_matrix4),
+            (0x36a61870, 6, self.attribute_pointer),
+            (0x36a618a4, 1, lambda index: self.enable_attribute(index, True)),
+            (0x36a618c0, 1, lambda index: self.enable_attribute(index, False)),
+            (0x36a60418, 4, self.draw_elements),
+        ):
+            self.gl_hook(address, count, function)
+
     def hook(self, address, count, function):
         def call(cpu, address, size, unused):
             words = [cpu.reg_read(reg) for reg in ARM_ARGUMENTS[:count]]
@@ -186,7 +244,7 @@ class GuestGLES1:
             result = function(*words)
             if result is NATIVE:
                 return
-            cpu.reg_write(UC_ARM_REG_R0, result or 0)
+            cpu.reg_write(UC_ARM_REG_R0, (result or 0) & 0xffffffff)
             cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
             self.runtime.thread.yielded = True
             cpu.emu_stop()
@@ -202,13 +260,13 @@ class GuestGLES1:
                 return self.reject(GL_INVALID_OPERATION)
             try:
                 return function(*words)
-            except UcError:
+            except (UcError, ValueError):
                 return self.reject(GL_INVALID_OPERATION)
 
         self.hook(address, count, call)
 
     def initialize(self, context, selector, api, sharegroup=0):
-        if api != 1 or sharegroup:
+        if api not in (1, 2) or sharegroup:
             return NATIVE
         if context in self.contexts:
             return context
@@ -225,8 +283,8 @@ class GuestGLES1:
                 return 0
         finally:
             self.gl.CGLDestroyPixelFormat(pixel_format)
-        self.contexts[context] = Context(handle)
-        self.runtime.log('created a host CGL context for original EAGL GLES 1')
+        self.contexts[context] = Context(handle, api)
+        self.runtime.log(f'created a host CGL context for original EAGL GLES {api}')
         return context
 
     def make_host_current(self, context):
@@ -252,7 +310,8 @@ class GuestGLES1:
         return self.current.get(self.runtime.thread.tid, 0)
 
     def get_api(self, context):
-        return 1 if context in self.contexts else NATIVE
+        translated = self.contexts.get(context)
+        return translated.api if translated is not None else NATIVE
 
     def deallocate(self, context):
         translation = self.contexts.pop(context, None)
@@ -287,15 +346,18 @@ class GuestGLES1:
         return error or self.gl.glGetError()
 
     def get_string(self, name):
-        if name not in GL_STRINGS:
+        context = self.contexts[self.current_object()]
+        strings = GLES2_STRINGS if context.api == 2 else GL_STRINGS
+        if name not in strings:
             return self.reject(GL_INVALID_ENUM)
-        if name not in self.strings:
-            data = GL_STRINGS[name] + b'\0'
+        key = context.api, name
+        if key not in self.strings:
+            data = strings[name] + b'\0'
             address = self.runtime.map_anonymous(len(data), UC_PROT_READ | UC_PROT_WRITE)
             self.cpu.mem_write(address, data)
             self.cpu.mem_protect(address, PAGE, UC_PROT_READ)
-            self.strings[name] = address
-        return self.strings[name]
+            self.strings[key] = address
+        return self.strings[key]
 
     def get_integer(self, token, output):
         count = GL_INTEGER_COUNTS.get(token)
@@ -305,9 +367,47 @@ class GuestGLES1:
         self.gl.glGetIntegerv(token, values)
         self.cpu.mem_write(output, bytes(values))
 
+    def gl_string(self, address, limit):
+        data = bytearray()
+        if address:
+            while len(data) < limit:
+                length = min(limit - len(data), PAGE - address % PAGE)
+                part, terminator, _ = self.cpu.mem_read(address, length).partition(b'\0')
+                data.extend(part)
+                if terminator:
+                    return bytes(data)
+                address += length
+        raise ValueError('invalid guest GL string')
+
+    def shader_source(self, shader, count, pointers, sizes):
+        if not 0 < count <= 128 or not pointers:
+            return self.reject(GL_INVALID_VALUE)
+        addresses = struct.unpack(f'<{count}I', self.cpu.mem_read(pointers, count * 4))
+        lengths = struct.unpack(f'<{count}i', self.cpu.mem_read(sizes, count * 4)) if sizes else (-1,) * count
+        source = bytearray()
+        for address, length in zip(addresses, lengths):
+            limit = MAX_SHADER_BYTES - len(source)
+            if length > limit or not address:
+                return self.reject(GL_INVALID_VALUE)
+            part = self.gl_string(address, limit) if length < 0 else self.cpu.mem_read(address, length)
+            source.extend(part)
+        translated = desktop_shader(source)
+        strings = (ct.c_char_p * 1)(translated)
+        self.gl.glShaderSource(shader, 1, strings, ct.byref(INT(len(translated))))
+
+    def uniform_matrix4(self, location, count, transpose, address):
+        if count > 4096 or transpose or (count and not address):
+            return self.reject(GL_INVALID_VALUE)
+        if count:
+            matrix = ct.create_string_buffer(bytes(self.cpu.mem_read(address, count * 64)))
+            self.gl.glUniformMatrix4fv(ct.c_int32(location).value, count, 0, matrix)
+
     def get_renderbuffer_parameter(self, target, token, output):
+        self.get_object_parameter(self.gl.glGetRenderbufferParameterivEXT, target, token, output)
+
+    def get_object_parameter(self, query, target, token, output):
         value = INT()
-        self.gl.glGetRenderbufferParameterivEXT(target, token, ct.byref(value))
+        query(target, token, ct.byref(value))
         self.cpu.mem_write(output, struct.pack('<i', value.value))
 
     def objects(self, function, create, count, address):
@@ -353,6 +453,13 @@ class GuestGLES1:
         if not count:
             return
         context = self.contexts[self.current_object()]
+        if context.api == 2:
+            buffers = self.copy_attributes(context, first, count - 1)
+            if buffers is not None:
+                for attribute in buffers:
+                    self.gl.glVertexAttribPointer(*attribute)
+                self.gl.glDrawArrays(mode, 0, count)
+            return
         buffers = []
         for kind in context.enabled_arrays:
             array = context.arrays.get(kind)
@@ -371,6 +478,64 @@ class GuestGLES1:
         for function, size, data_type, stride, buffer in buffers:
             function(size, data_type, stride, buffer)
         self.gl.glDrawArrays(mode, 0, count)
+
+    def attribute_pointer(self, index, size, data_type, normalized, stride, address):
+        units = ATTRIBUTE_SIZES.get(data_type)
+        if units is None:
+            return self.reject(GL_INVALID_ENUM)
+        if index >= 16 or not 1 <= size <= 4 or stride > 4096:
+            return self.reject(GL_INVALID_VALUE)
+        context = self.contexts[self.current_object()]
+        context.attributes[index] = (size, data_type, bool(normalized), stride, address, units)
+
+    def enable_attribute(self, index, enabled):
+        if index >= 16:
+            return self.reject(GL_INVALID_VALUE)
+        active = self.contexts[self.current_object()].enabled_attributes
+        if enabled:
+            active.add(index)
+            self.gl.glEnableVertexAttribArray(index)
+        else:
+            active.discard(index)
+            self.gl.glDisableVertexAttribArray(index)
+
+    def draw_elements(self, mode, count, index_type, index_address):
+        index_format = INDEX_FORMATS.get(index_type)
+        if index_format is None:
+            return self.reject(GL_INVALID_ENUM)
+        if count > 32768 or (count and not index_address):
+            return self.reject(GL_INVALID_VALUE)
+        if not count:
+            return
+        data = bytes(self.cpu.mem_read(index_address, count * struct.calcsize(index_format)))
+        last_index = max(index for index, in struct.iter_unpack(index_format, data))
+        context = self.contexts[self.current_object()]
+        buffers = self.copy_attributes(context, 0, last_index)
+        if buffers is not None:
+            for attribute in buffers:
+                self.gl.glVertexAttribPointer(*attribute)
+            self.gl.glDrawElements(mode, count, index_type, ct.create_string_buffer(data))
+
+    def copy_attributes(self, context, first, last_index):
+        # Keep host copies alive through the draw. Neither indices nor attributes contain host pointers.
+        buffers = []
+        total = 0
+        for index in context.enabled_attributes:
+            attribute = context.attributes.get(index)
+            if attribute is None:
+                self.reject(GL_INVALID_OPERATION)
+                return None
+            size, data_type, normalized, stride, address, units = attribute
+            element = size * units
+            step = stride or element
+            length = last_index * step + element
+            total += length
+            if not address or total > MAX_TRANSFER:
+                self.reject(GL_INVALID_VALUE)
+                return None
+            buffer = ct.create_string_buffer(bytes(self.cpu.mem_read(address + first * step, length)))
+            buffers.append((index, size, data_type, normalized, stride, buffer))
+        return buffers
 
     def texture_parameter(self, target, name, bits):
         self.gl.glTexParameterf(target, name, self.floats((bits,))[0])

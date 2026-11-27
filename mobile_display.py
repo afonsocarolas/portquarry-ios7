@@ -1,6 +1,7 @@
 """Guest IOKit ABI for the iPhone 4's built-in display."""
 import plistlib
 import struct
+import time
 from dataclasses import dataclass
 
 
@@ -8,6 +9,18 @@ DISPLAY_CLASS = b'AppleM2CLCD'
 NDR = b'\0\0\0\0\1\0\0\0'
 IO_NOT_SUPPORTED = 0xe00002c7
 IO_BAD_ARGUMENT = 0xe00002c2
+DISPLAY_NOTIFY_PORT = 2818
+IO_NOTIFICATION = 53
+IO_ASYNC_COMPLETION_32 = 150
+VSYNC_INTERVAL_NS = 1_000_000_000 // 60
+
+
+@dataclass
+class VSync:
+    port: int
+    callback: int = 0
+    refcon: int = 0
+    deadline: int | None = None
 
 
 @dataclass
@@ -50,12 +63,13 @@ class MobileDisplay:
     height = 960
     scale = 2.0
 
-    def __init__(self, default_surface=None, present=None):
+    def __init__(self, default_surface=None, present=None, *, vsync=False):
         self.default_surface = default_surface
         self.present = present
         self.swap_id = 0
         self.completed_swap = 0
         self.layers = (0, 0, 0)
+        self.vsync = {} if vsync else None
 
     @staticmethod
     def matches(xml):
@@ -74,11 +88,58 @@ class MobileDisplay:
             return struct.unpack_from('<I', body, 36)[0]
         return None
 
-    def call(self, body, trace):
+    def notification_port(self, connection, body, valid_port):
+        if self.vsync is None:
+            return NDR + struct.pack('<I', IO_NOT_SUPPORTED)
+        layout = '<IIIHBB8sII'
+        if len(body) != struct.calcsize(layout):
+            return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+        count, port, _, _, disposition, kind, ndr, event, refcon = struct.unpack(layout, body)
+        if (count != 1 or kind or disposition != 20 or ndr != NDR or event or refcon
+                or (port and not valid_port(port))):
+            return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+        if port:
+            self.vsync[connection] = VSync(port)
+        else:
+            self.vsync.pop(connection, None)
+        return NDR + bytes(4)
+
+    def close(self, connection):
+        if self.vsync is not None:
+            self.vsync.pop(connection, None)
+
+    def refresh_deadlines(self):
+        if self.vsync is not None:
+            for item in self.vsync.values():
+                if item.deadline is not None:
+                    yield item.deadline / 1_000_000_000
+
+    def refresh(self, now, post):
+        for connection, item in tuple(self.vsync.items()):
+            if item.deadline is None or item.deadline > now:
+                continue
+            timestamp = now - (now - item.deadline) % VSYNC_INTERVAL_NS
+            item.deadline = timestamp + VSYNC_INTERVAL_NS
+            # The stock 32-bit IOKit completion carries three split 64-bit values.
+            arguments = struct.pack('<3Q', timestamp // VSYNC_INTERVAL_NS, timestamp, VSYNC_INTERVAL_NS)
+            header = struct.pack('<5I', 4 + len(arguments), IO_ASYNC_COMPLETION_32, item.port,
+                                 item.callback, item.refcon) + bytes(24)
+            if not post(item.port, header + arguments):
+                self.close(connection)
+
+    def call(self, body, trace, *, connection=0):
         request = IOCall.parse(body)
         if request is None:
             return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
         trace(f'IOMobileFramebuffer method {request.selector}')
+        if request.selector == 9 and self.vsync is not None and not request.data and len(request.scalars) == 2:
+            callback, refcon = request.scalars
+            item = self.vsync.get(connection)
+            if item is None or not all(0 <= ref <= 0xffffffff for ref in request.scalars):
+                return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
+            item.callback, item.refcon = callback, refcon
+            item.deadline = time.monotonic_ns() + VSYNC_INTERVAL_NS if callback else None
+            return request.reply()
         if not request.scalars and not request.data:
             if request.selector == 3 and self.default_surface is not None:  # default layer surface
                 return request.reply((self.default_surface(),))

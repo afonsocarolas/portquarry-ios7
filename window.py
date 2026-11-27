@@ -31,7 +31,8 @@ def main():
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     parser.add_argument('--network', action='store_true', help='let guest apps use host TCP and UDP')
     parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')
-    parser.add_argument('--host-gles1', action='store_true', help='use experimental OpenGL ES 1 translation for local iOS 6 apps')
+    parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
+                        help='translate supported OpenGL ES calls for local iOS 6 apps')
     parser.add_argument('--host-openal', action='store_true', help='play supported local iOS 6 OpenAL sound effects')
     parser.add_argument('--host-audioqueue', action='store_true', help='stream supported local iOS 6 AudioQueue output')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[], metavar='CA',
@@ -105,7 +106,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []
     app_options = []
     if args.host_gles1:
-        app_options.append('--host-gles1')
+        app_options.append('--host-gles')
     if args.host_openal:
         app_options.append('--host-openal')
     if args.host_audioqueue:

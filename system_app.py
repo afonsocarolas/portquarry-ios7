@@ -99,7 +99,8 @@ def main():
     parser.add_argument('--guest-env', action='append', default=[], type=guest_env_assignment, metavar='NAME=VALUE',
                         help='set an environment variable only in the iOS process')
     parser.add_argument('--network', action='store_true', help='let the iOS app use host TCP and UDP')
-    parser.add_argument('--host-gles1', action='store_true', help='translate supported iOS 6 GLES 1 calls through macOS CGL')
+    parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
+                        help='translate supported iOS 6 OpenGL ES calls through macOS CGL')
     parser.add_argument('--host-openal', action='store_true', help='play supported iOS 6 OpenAL effects through macOS')
     parser.add_argument('--host-audioqueue', action='store_true', help='play supported iOS 6 AudioQueue buffers through macOS')
     parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')

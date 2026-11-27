@@ -45,7 +45,7 @@ from firmware_profile import (
 )
 from guest_audio_queue import GuestAudioQueue
 from guest_files import GuestDirectory, GuestFiles
-from guest_gles import GuestGLES1
+from guest_gles import GuestGLES
 from guest_installation import (
     INSTALL_MESSAGE, INSTALL_SERVICE, XPC_CONNECT, XPC_MESSAGE, GuestInstallation,
     installation_xpc_data, installation_xpc_message,
@@ -73,7 +73,7 @@ from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
 from guest_webbookmarks import BOOKMARKS_SERVICE, GuestWebBookmarks
 from guest_wifi import GuestWiFi, WIFI_SERVICE
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
-from mobile_display import DISPLAY_CLASS, IO_NOT_SUPPORTED, MobileDisplay
+from mobile_display import DISPLAY_CLASS, DISPLAY_NOTIFY_PORT, IO_NOTIFICATION, IO_NOT_SUPPORTED, MobileDisplay
 
 REG_ARGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
             UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6)
@@ -609,7 +609,7 @@ class Emulator:
                 if self.frame is not None:
                     install_uikit_window_capture(self, main.path)
             host_adapters = [option for enabled, option in (
-                (self.host_gles1, '--host-gles1'), (self.host_openal, '--host-openal'),
+                (self.host_gles1, '--host-gles'), (self.host_openal, '--host-openal'),
                 (self.host_audioqueue, '--host-audioqueue'),
             ) if enabled]
             if host_adapters:
@@ -618,7 +618,7 @@ class Emulator:
                 if not start_renderer:
                     verify_ios6_cache(self.guest_path(CACHE_PATH), ', '.join(host_adapters))
                 if self.host_gles1:
-                    gles = GuestGLES1(self)
+                    gles = GuestGLES(self)
                 if self.host_openal:
                     audio = GuestOpenAL(self)
                 if self.host_audioqueue:
@@ -677,6 +677,8 @@ class Emulator:
         self.ready.append(self.thread)
         while True:
             self.deliver_host_events()
+            if self.display is not None and self.display.vsync:
+                self.display.refresh(time.monotonic_ns(), self.post_display_tick)
             self.deliver_trust_replies()
             if self.audio_queue is not None:
                 self.audio_queue.deliver()
@@ -832,6 +834,8 @@ class Emulator:
         deadlines.extend(ticks / 1_000_000_000 for ticks in self.mach_timers.values() if ticks is not None)
         deadlines.extend(thread.switch_deadline for thread in self.sleeping)
         deadlines.extend(thread.semaphore_deadline for thread in self.timed_semaphores)
+        if self.display is not None:
+            deadlines.extend(self.display.refresh_deadlines())
         return deadlines
 
     def wake_sleeping_threads(self):
@@ -2842,7 +2846,8 @@ class Emulator:
             self.cpu.mem_write,
             wide_addresses=self.firmware == IOS6,
         )
-        self.display = MobileDisplay(self.default_layer_id, self.present_display)
+        self.display = MobileDisplay(self.default_layer_id, self.present_display,
+                                     vsync=self.firmware == IOS6 and self.host_gles1)
         self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
         if self.firmware == IOS6 and self.process_name == b'SpringBoard':
             self.backboard_check_in_port = self.allocate_port()
@@ -3635,6 +3640,7 @@ class Emulator:
                                                    (TASK_PORT, 3825), (TASK_PORT, 3826), (TASK_PORT, 4811),
                                                    (TASK_PORT, 4813))
                            or (message_id == 2862 and remote in self.io_services)
+                           or (message_id == DISPLAY_NOTIFY_PORT and self.is_display_connection(remote))
                            or (message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT))
                            or (remote == NOTIFY_PORT and bits & 0x80000000))
         expected_bits = 0x80001513 if complex_request else 0x1513
@@ -3925,6 +3931,14 @@ class Emulator:
     def enqueue_mach_message(self, port, message, *, kernel=False):
         port.messages.append((self.message_sequence, message, kernel))
         self.message_sequence += 1
+
+    def post_display_tick(self, name, payload):
+        port = self.receive_rights.get(name)
+        if port is None or name in self.transferred_receivers:
+            return False
+        if not port.messages:
+            self.post_mach_notification(name, IO_NOTIFICATION, payload)
+        return True
 
     def post_mach_notification(self, name, token, payload=b''):
         port = self.receive_rights.get(name)
@@ -4236,14 +4250,22 @@ class Emulator:
             self.log(f'IOKit registered system power notifications -> 0x{registration:x}')
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIHBB', 1, registration, 0, 0, 17, 0)
+        elif message_id == DISPLAY_NOTIFY_PORT and self.is_display_connection(remote):
+            payload = self.display.notification_port(remote, data, lambda name: (
+                name in self.receive_rights and name not in self.transferred_receivers))
         elif message_id == 2865 and remote in self.io_connections:
             client = self.io_connections[remote]
-            payload = (NDR + struct.pack('<I', IO_NOT_SUPPORTED) if client is self.power
-                       else client.call(data, self.log))
+            if client is self.power:
+                payload = NDR + struct.pack('<I', IO_NOT_SUPPORTED)
+            elif client is self.display:
+                payload = client.call(data, self.log, connection=remote)
+            else:
+                payload = client.call(data, self.log)
         elif message_id == 2816 and remote in self.io_connections:  # io_service_close
             if data:
                 return None
-            del self.io_connections[remote]
+            if self.io_connections.pop(remote) is self.display:
+                self.display.close(remote)
             payload = NDR + bytes(4)
         elif remote == NOTIFY_PORT:
             try:
@@ -4562,6 +4584,10 @@ class Emulator:
         self.log(f'MIG reply id={message_id + 100}, size={size}')
         return MSG_HEADER.pack(reply_bits, size, 0, local, 0, message_id + 100) + payload
 
+    def is_display_connection(self, name):
+        return (self.display is not None and self.display.vsync is not None
+                and self.io_connections.get(name) is self.display)
+
 
 def inspect(image):
     print(f'{image.path} ({"MH_DYLINKER" if image.file_type == MH_DYLINKER else "MH_EXECUTE"})')
@@ -4616,7 +4642,8 @@ def main():
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--network', action='store_true', help='enable guest TCP/UDP networking through the host')
-    parser.add_argument('--host-gles1', action='store_true', help='translate supported iOS 6 GLES 1 calls through macOS CGL')
+    parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
+                        help='translate supported iOS 6 OpenGL ES calls through macOS CGL')
     parser.add_argument('--host-openal', action='store_true', help='play supported iOS 6 OpenAL effects through macOS')
     parser.add_argument('--host-audioqueue', action='store_true', help='play supported iOS 6 AudioQueue buffers through macOS')
     parser.add_argument('--trust-anchor', type=Path, action='append', default=[],
