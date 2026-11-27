@@ -123,6 +123,8 @@ CACHE_MAPPING = struct.Struct('<3Q2I')
 BACKBOARD_CHECK_IN = b'com.apple.backboard.checkin'
 SYSTEM_APP_IS_WAITING = 6003000
 SYSTEM_APP_CAN_START = 6003001
+BACKBOARD_DISPLAY_START = 6001000
+BACKBOARD_MAIN_SCREEN = 6001003
 HOST_INFO = 200
 HOST_GET_IO_MASTER = 205
 HOST_GET_CLOCK_SERVICE = 206
@@ -317,6 +319,7 @@ class Emulator:
         self.trust_anchors = trust_anchors
         self.security_port = None
         self.backboard_check_in_port = None
+        self.backboard_display_port = None
         self.trust_service = None
         self.installation = None
         self.install_port = None
@@ -3218,7 +3221,7 @@ class Emulator:
         if remote in self.receive_rights or remote in self.send_once:
             return self.send_local_mach(data, bits, remote, local, message_id, options)
 
-        if remote not in (HOST_PORT, TASK_PORT, TASK_NAME_PORT, BOOTSTRAP_PORT,
+        if remote not in (HOST_PORT, TASK_PORT, TASK_NAME_PORT, BOOTSTRAP_PORT, self.backboard_display_port,
                           SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT, IO_MASTER_PORT, NOTIFY_PORT):
             if (remote not in self.threads and remote not in self.io_registry.values()
                     and remote not in self.io_connections):
@@ -3675,6 +3678,13 @@ class Emulator:
             ticks = time.monotonic_ns() if remote == SYSTEM_CLOCK_PORT else time.time_ns()
             seconds, nanoseconds = divmod(ticks, 1_000_000_000)
             payload = NDR + struct.pack('<3I', 0, seconds & 0xffffffff, nanoseconds)
+        elif remote == self.backboard_display_port and message_id in (BACKBOARD_DISPLAY_START, BACKBOARD_MAIN_SCREEN):
+            if data or not self.send_rights[remote]:
+                return None
+            if message_id == BACKBOARD_DISPLAY_START:
+                payload = NDR + struct.pack('<2I', 0, 1)
+            else:
+                payload = NDR + struct.pack('<3IfI', 0, self.display.width, self.display.height, self.display.scale, 0)
         elif remote == IO_MASTER_PORT and message_id in (2809, 2873 if self.firmware == IOS6 else 2872):
             matching = self.mig_string(data, 512)
             if matching is None:

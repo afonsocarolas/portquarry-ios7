@@ -48,6 +48,7 @@ class MobileDisplay:
     connection_id = 1
     width = 640
     height = 960
+    scale = 2.0
 
     def __init__(self, default_surface=None, present=None):
         self.default_surface = default_surface
