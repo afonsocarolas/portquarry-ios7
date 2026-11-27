@@ -16,6 +16,8 @@ class LocalSocket(io.RawIOBase):
         self.socket_type = socket_type
         self.service = None
         self.no_sigpipe = False
+        self.read_shutdown = False
+        self.write_shutdown = False
 
     def connect(self, path, device_info, trace):
         if self.service is not None:
@@ -27,12 +29,26 @@ class LocalSocket(io.RawIOBase):
     def read(self, size):
         if self.service is None:
             raise OSError(errno.ENOTCONN, 'unconnected guest socket')
+        if self.read_shutdown:
+            return b''
         return self.service.read(size)
 
     def write(self, data):
         if self.service is None:
             raise OSError(errno.ENOTCONN, 'unconnected guest socket')
+        if self.write_shutdown:
+            raise OSError(errno.EPIPE, 'guest socket write side is shut down')
         return self.service.write(data)
+
+    def shutdown(self, how):
+        if how not in (0, 1, 2):
+            raise OSError(errno.EINVAL, 'invalid guest socket shutdown mode')
+        if self.service is None:
+            raise OSError(errno.ENOTCONN, 'unconnected guest socket')
+        if how in (0, 2):
+            self.read_shutdown = True
+        if how in (1, 2):
+            self.write_shutdown = True
 
 
 class Lockdown:

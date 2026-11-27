@@ -17,6 +17,8 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
     (firmware / 'var').symlink_to('private/var')
     original = data / 'example'
     original.write_bytes(b'firmware')
+    original_directory = data / 'empty'
+    original_directory.mkdir()
     fs = GuestFiles(firmware)
     try:
         with fs.open_writable('/var/mobile/example', os.O_RDWR, 0o600) as file:
@@ -45,7 +47,12 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
                 _, _, length, name_length, _ = struct.unpack_from('<QQHHB', records, offset)
                 names.append(bytes(records[offset + 21:offset + 21 + name_length]))
                 offset += length
-            assert names == [b'.', b'..', b'cache', b'example']
+            assert names == [b'.', b'..', b'cache', b'empty', b'example']
+        fs.rmdir('/var/mobile/cache')
+        fs.rmdir('/var/mobile/empty')
+        assert not fs.path('/var/mobile/cache').exists()
+        assert not fs.path('/var/mobile/empty').exists()
+        assert original_directory.is_dir()
         fs.unlink('/var/mobile/example')
         assert not fs.path('/var/mobile/example').exists()
         assert original.read_bytes() == b'firmware'

@@ -20,10 +20,11 @@ class Subscription:
 
 
 class GuestNotify:
-    def __init__(self):
+    def __init__(self, on_post=None):
         self.next_id = 1
         self.subscriptions = {}
         self.states = {}
+        self.on_post = on_post
 
     def remove_port(self, port):
         self.subscriptions = {key: item for key, item in self.subscriptions.items() if item.port != port}
@@ -80,6 +81,8 @@ class GuestNotify:
                         item.changed = True
                         if item.port:
                             post(item.port, item.token)
+                if self.on_post is not None:
+                    self.on_post(name)
             return NDR + struct.pack('<2I', 0, status)
         client = 0
         if not status:

@@ -10,6 +10,7 @@ KEVENT64 = struct.Struct('<QhHIqQQQ')
 TIMESPEC32 = struct.Struct('<ii')
 EVFILT_TIMER = -7
 EVFILT_MACHPORT = -8
+EVFILT_FS = -9
 EVFILT_USER = -10
 EVFILT_VM = -12
 EV_ADD = 0x0001
@@ -62,6 +63,7 @@ class EventQueue:
         self.layout = None
         self.vm_notes = {}
         self.mach_notes = {}
+        self.fs_notes = set()
         self.port_sets = port_sets
         self.mach_event = mach_event
 
@@ -103,6 +105,17 @@ class EventQueue:
             return self.change_vm(ident, flags, fflags, udata)
         if filt == EVFILT_MACHPORT:
             return self.change_mach_port(ident, flags, fflags, udata)
+        if filt == EVFILT_FS:
+            # The guest's system and data mounts stay attached for its lifetime.
+            if flags & EV_DELETE:
+                if ident not in self.fs_notes:
+                    return errno.ENOENT
+                self.fs_notes.remove(ident)
+            elif flags & EV_ADD:
+                self.fs_notes.add(ident)
+            elif ident not in self.fs_notes:
+                return errno.ENOENT
+            return 0
         # These host filters have scalar identifiers. Other filters need the
         # guest descriptor, task or Mach-port namespace rather than the host's.
         if filt not in (EVFILT_TIMER, EVFILT_USER):

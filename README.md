@@ -7,8 +7,8 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | 目标 | 结果 |
 | --- | --- |
 | 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、事件队列、pthread 同步、Mach 消息和端口集合，以及 ARM 工作线程复用 |
-| 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c`。继续执行后遇到 BSD 调用 41（`dup`） |
-| 原版 SpringBoard | CoreAnimation 在虚拟显示设备上创建 640 × 960 的 IOSurface，绘制并提交苹果开机画面。PortQuarry 将提交的显存像素保存为 PNG |
+| 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c` |
+| 原版 SpringBoard | CoreAnimation 提交 640 × 960 的苹果开机画面。SpringBoard 从固件识别 34 个系统应用，随后发出 `com.apple.springboard.bootedcleanly` 通知 |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
@@ -25,11 +25,12 @@ SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个�
 make test
 make firmware-smoke FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard-first-frame FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
+make springboard-boot FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT=90 \
   ENTRY_FLAG='--frame build/springboard-live.png'
 ```
 
-`firmware-smoke` 验证两个原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针和开机画面。`springboard-first-frame` 等到原版渲染线程提交第一帧非黑画面，再保存截图并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
+`firmware-smoke` 验证两个原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面和 SpringBoard 的开机通知。`springboard-first-frame` 等到原版渲染线程提交第一帧非黑画面，再保存截图并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
 
 Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
 

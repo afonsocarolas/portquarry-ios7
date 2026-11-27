@@ -84,6 +84,18 @@ class GuestFiles:
         if os.path.lexists(base):
             self.removed.add(base.relative_to(self.root))
 
+    def rmdir(self, name):
+        path = self.path(name, follow_final=False)
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            raise OSError(errno.ENOTDIR, 'guest path is not a directory')
+        base, change = self.writable_path(name, follow_final=False)
+        if len(self.directory_entries(name)) > 2:
+            raise OSError(errno.ENOTEMPTY, 'guest directory is not empty')
+        if path == change:
+            change.rmdir()
+        if base.is_dir():
+            self.removed.add(base.relative_to(self.root))
+
     def rename(self, old_name, new_name):
         source = self.path(old_name, follow_final=False)
         info = source.lstat()
