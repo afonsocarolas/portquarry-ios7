@@ -16,7 +16,7 @@ GitHub Actions 可以在独立的 Apple Silicon runner 运行构建和安装检�
 
 1. 打开 DMG，把 `PortQuarry.app` 拖进「应用程序」，然后启动 App。
 2. 选择 iPhone 4 GSM 的已挂载固件文件夹，或选择尚未挂载的根 DMG。也可用 `Prepare IPSW` 从自己下载的原版恢复包生成根 DMG。该入口需要对应的根文件系统 key。支持 9A334 和 10A403。 [原版恢复包与校验](../README.md#准备固件)
-3. 选择 `Settings`、`Home Screen`、`Safari (iOS 6)` 或 `Local App`，点按 `Launch`。iOS 6 可显示原版主屏，锁屏和从主屏启动应用仍在适配。打开 Safari 时可填写初始 HTTP 或 HTTPS 地址。选择 `Local App` 时使用可导入的 ARMv6／ARMv7 `.ipa` 或 `.app`。运行重建的 iNetHack 时可将 `NETHACKOPTIONS=!legacy` 填入 `Guest environment`。
+3. 选择 `Settings`、`Home Screen`、`Safari (iOS 6)` 或 `Local App`，点按 `Launch`。`Home Screen` 显示原版 SpringBoard，可拖动锁屏滑块进入主屏。从 iOS 6 主屏点按图标启动应用仍在适配。打开 Safari 时可填写初始 HTTP 或 HTTPS 地址。选择 `Local App` 时使用可导入的 ARMv6／ARMv7 `.ipa` 或 `.app`。运行重建的 iNetHack 时可将 `NETHACKOPTIONS=!legacy` 填入 `Guest environment`。
 4. 来宾需要联网时，勾选使用 Mac 网络的选项。原版 iOS 6 设置的 Wi-Fi 开关可控制当前来宾的虚拟网络。 [iOS 6 联网实测](ios6-network-games.md)
 
 在 10A403 上运行原版 Touch & Go 1.1 时，在 `Local App` 下可勾选试验性的 OpenGL ES 1、OpenAL 音效和 AudioQueue 背景音乐。 [iOS 6 游戏实测](ios6-network-games.md)
