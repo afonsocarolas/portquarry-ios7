@@ -411,6 +411,7 @@ class Emulator:
         self.stop_on_receive = stop_on_receive
         self.frame = DisplayFrame(frame_path) if frame_path else None
         self.uikit_window_presents_frames = False
+        self.uikit_frame_pending = False
         self.stop_on_frame = stop_on_frame
         self.stop_on_notify = stop_on_notify
         self.on_notification = on_notification
@@ -2908,7 +2909,9 @@ class Emulator:
     def present_display(self, layer_ids, *, from_gles=False):
         if any(identifier not in self.surfaces.surfaces for identifier in layer_ids):
             return False
-        if self.frame is not None and not self.uikit_window_presents_frames and len(layer_ids) == 1:
+        if self.uikit_window_presents_frames:
+            self.uikit_frame_pending = True
+        elif self.frame is not None and len(layer_ids) == 1:
             surface = self.surfaces.surfaces[layer_ids[0]]
             if ((surface.width, surface.height) == (self.display.width, self.display.height)
                     and surface.bytes_per_element == 4 and surface.pixel_format == BGRA):

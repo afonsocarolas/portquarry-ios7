@@ -19,7 +19,6 @@ MAKE_KEY_AND_VISIBLE = 0x34e2a194
 INSTALL_RETURN = 0x2e
 OBSERVER_ENTRY = 0x48
 BITMAP_READY = 0xb2
-FRAME_INTERVAL = 0.8
 
 
 def thumb_stub(callback):
@@ -70,6 +69,7 @@ def install_uikit_window_capture(runtime, executable):
         return
     label, digest = profile
     springboard = label == 'SpringBoard'
+    frame_interval = 0.8 if springboard else 1.8
     if springboard and (not runtime.configured or runtime.stop_on_frame):
         return
     if hashlib.sha256(executable.read_bytes()).hexdigest() != digest:
@@ -97,6 +97,8 @@ def install_uikit_window_capture(runtime, executable):
         cpu.hook_del(installed)
         if not cpu.reg_read(UC_ARM_REG_R5):
             runtime.uikit_window_presents_frames = False
+        elif not springboard:
+            runtime.uikit_frame_pending = True
         cpu.context_restore(original_context)
         original_context = None
         cpu.reg_write(UC_ARM_REG_PC, MAKE_KEY_AND_VISIBLE | 1)
@@ -106,9 +108,10 @@ def install_uikit_window_capture(runtime, executable):
     def throttle(cpu, address, size, data):
         nonlocal last_frame
         now = time.monotonic()
-        if now < last_frame + FRAME_INTERVAL:
+        if now < last_frame + frame_interval or (not springboard and not runtime.uikit_frame_pending):
             cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
         else:
+            runtime.uikit_frame_pending = False
             last_frame = now
 
     def capture(cpu, address, size, data):
