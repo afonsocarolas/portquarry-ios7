@@ -947,6 +947,11 @@ class Emulator:
                 self.log(f'BSD unlink({name!r})')
                 self.filesystem.unlink(name)
                 return 0, False
+            case 12:  # chdir
+                name = self.cstring(args[0])
+                self.filesystem.chdir(name)
+                self.log(f'BSD chdir({name!r})')
+                return 0, False
             case 15:  # chmod
                 name = self.cstring(args[0])
                 self.filesystem.chmod(name, args[1])
@@ -2221,8 +2226,10 @@ class Emulator:
         status = guest_file.lstat()
         fixed = bytearray()
         extra = b''
+        if common & 0x81:  # ATTR_CMN_NAME or ATTR_CMN_PAROBJID
+            absolute = Path(self.filesystem.absolute_name(path, follow_final=not options & 1))
         if common & 1:  # ATTR_CMN_NAME
-            name = os.fsencode(Path(path).name or '/') + b'\0'
+            name = os.fsencode(absolute.name or '/') + b'\0'
             extra = name + bytes(-len(name) % 4)
             fixed.extend(struct.pack('<2I', 0, len(name)))
         if common & 2:  # ATTR_CMN_DEVID
@@ -2234,7 +2241,7 @@ class Emulator:
         if common & 32:  # ATTR_CMN_OBJID
             fixed.extend(struct.pack('<2I', status.st_ino & 0xffffffff, getattr(status, 'st_gen', 0)))
         if common & 0x80:  # ATTR_CMN_PAROBJID
-            parent = self.guest_path(str(Path(path).parent)).stat()
+            parent = self.guest_path(str(absolute.parent)).stat()
             fixed.extend(struct.pack('<2I', parent.st_ino & 0xffffffff, getattr(parent, 'st_gen', 0)))
         birth = getattr(status, 'st_birthtime_ns', status.st_mtime_ns)
         for flag, timestamp in ((0x200, birth), (0x400, status.st_mtime_ns), (0x800, status.st_ctime_ns)):

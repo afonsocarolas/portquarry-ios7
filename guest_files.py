@@ -58,6 +58,27 @@ class GuestFiles:
                 return change
         return base
 
+    def absolute_name(self, name, *, follow_final=True):
+        base = self.base_path(name, follow_final=follow_final)
+        return '/' + '/'.join(base.relative_to(self.root).parts)
+
+    def chdir(self, name):
+        if not name:
+            raise OSError(errno.ENOENT, 'empty guest directory name')
+        directory = '/' if name.startswith('/') else self.cwd
+        # Resolve each component before continuing, including before a parent step.
+        # Collapsing a path first would accept a missing directory followed by "..".
+        for component in name.split('/'):
+            if component in ('', '.'):
+                continue
+            target = str(Path(directory).parent) if component == '..' else f'{directory.rstrip("/")}/{component}'
+            if not stat.S_ISDIR(self.path(target).stat().st_mode):
+                raise OSError(errno.ENOTDIR, 'guest path is not a directory')
+            directory = self.absolute_name(target)
+        if not stat.S_ISDIR(self.path(directory).stat().st_mode):
+            raise OSError(errno.ENOTDIR, 'guest path is not a directory')
+        self.cwd = directory
+
     def install_app(self, app):
         container, bundle = app_paths(app)
         self.mkdir(container, 0o700)
@@ -75,7 +96,7 @@ class GuestFiles:
                  if item.relative_to(self.root) not in self.removed} if base.is_dir() else {}
         if visible != base:
             paths.update((item.name, item) for item in visible.iterdir())
-        parent = self.path(str(Path(name).parent))
+        parent = self.path(str(Path(self.absolute_name(name)).parent))
         return [('.', visible.stat()), ('..', parent.stat())] + [
             (name, item.lstat()) for name, item in sorted(paths.items())
         ]
@@ -193,7 +214,7 @@ class GuestDirectory(io.RawIOBase):
     def __init__(self, filesystem, name, path):
         super().__init__()
         self.filesystem = filesystem
-        self.name = name
+        self.name = filesystem.absolute_name(name)
         self.path = path
         self.entries = None
         self.cursor = 0

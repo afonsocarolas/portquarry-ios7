@@ -48,6 +48,30 @@ with TemporaryDirectory(prefix='portquarry-fs-test-') as workspace:
                 names.append(bytes(records[offset + 21:offset + 21 + name_length]))
                 offset += length
             assert names == [b'.', b'..', b'cache', b'empty', b'example']
+        assert fs.cwd == '/'
+        fs.chdir('/var/mobile/cache')
+        assert fs.cwd == '/private/var/mobile/cache'
+        entries = fs.directory_entries('.')
+        assert entries[0][1].st_ino == fs.path('/var/mobile/cache').stat().st_ino
+        assert entries[1][1].st_ino == fs.path('/var/mobile').stat().st_ino
+        with GuestDirectory(fs, '.', fs.path('.')) as directory:
+            fs.chdir('..')
+            assert fs.path('example').read_bytes() == b'changed!'
+            records, _ = directory.read_entries(4096, wide=True)
+            assert len(records) == 48  # Only "." and ".." remain in the directory opened before chdir.
+        for directory, expected in (('', errno.ENOENT), ('missing/..', errno.ENOENT),
+                                    ('example/..', errno.ENOTDIR)):
+            try:
+                fs.chdir(directory)
+            except OSError as error:
+                assert error.errno == expected
+            else:
+                raise AssertionError(f'chdir accepted invalid path {directory!r}')
+            assert fs.cwd == '/private/var/mobile'
+        fs.chdir('/')
+        fs.chdir('..')
+        assert fs.cwd == '/'
+        assert fs.directory_entries('.')[1][1].st_ino == fs.path('/').stat().st_ino
         fs.rmdir('/var/mobile/cache')
         fs.rmdir('/var/mobile/empty')
         assert not fs.path('/var/mobile/cache').exists()
