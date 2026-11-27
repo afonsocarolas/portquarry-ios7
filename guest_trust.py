@@ -88,6 +88,7 @@ class CertificateEvaluator:
             (security, 'SecTrustCreateWithCertificates', integer, (ptr, ptr, out)),
             (security, 'SecTrustSetAnchorCertificates', integer, (ptr, ptr)),
             (security, 'SecTrustSetAnchorCertificatesOnly', integer, (ptr, boolean)),
+            (security, 'SecTrustSetKeychainsAllowed', integer, (ptr, boolean)),
             (security, 'SecTrustSetNetworkFetchAllowed', integer, (ptr, boolean)),
             (security, 'SecTrustSetVerifyDate', integer, (ptr, ptr)),
             (security, 'SecTrustEvaluateWithError', boolean, (ptr, out)),
@@ -124,6 +125,7 @@ class CertificateEvaluator:
             timestamp = own(self.CFDateCreate(None, (when - APPLE_EPOCH).total_seconds()))
             if (self.SecTrustSetAnchorCertificates(trust, anchor_array)
                 or self.SecTrustSetAnchorCertificatesOnly(trust, True)
+                or self.SecTrustSetKeychainsAllowed(trust, False)
                 or self.SecTrustSetNetworkFetchAllowed(trust, False)
                 or self.SecTrustSetVerifyDate(trust, timestamp)):
                 return None
@@ -156,7 +158,7 @@ def trust_reply(data, default_anchors, evaluator):
     anchors_only = request.get('anchorsOnly', False)
     when = request.get('verifyDate')
     if (not is_der_list(certs, nonempty=True) or not is_der_list(anchors)
-        or not isinstance(anchors_only, bool) or not isinstance(when, datetime.datetime)):
+        or not isinstance(anchors_only, bool) or not isinstance(when, datetime.datetime) or when.tzinfo is not None):
         return ERR_SEC_PARAM, b''
     policies = request.get('policies')
     if not isinstance(policies, list) or len(policies) != 1:

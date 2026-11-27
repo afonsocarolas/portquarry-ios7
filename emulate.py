@@ -512,6 +512,8 @@ class Emulator:
         self.stack(stack_prefix, argv)
         self.log(f'entry {self.location(entry & ~1)}, sp=0x{self.cpu.reg_read(UC_ARM_REG_SP):08x}')
         try:
+            if self.network and self.device_info is not None:
+                self.load_trust_service()
             self.execute(entry, limit)
         except UcError as exc:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
@@ -2450,8 +2452,6 @@ class Emulator:
                 )
                 self.display = MobileDisplay(self.default_layer_id, self.present_display)
                 self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces, POWER_ROOT: self.power})
-                if self.network:
-                    self.load_trust_service()
         except (OSError, plistlib.InvalidFileException):
             pass
 
