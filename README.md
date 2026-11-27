@@ -8,7 +8,7 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | --- | --- |
 | 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、事件队列、pthread 同步、Mach 消息和端口集合，以及 ARM 工作线程复用 |
 | 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c`。继续执行后遇到 BSD 调用 41（`dup`） |
-| 原版 SpringBoard | 通过 `kqueue` 和 pthread 同步，启动 `com.apple.CoreAnimation.render-server`，其原版线程实际收到了一条 Mach 消息。另一个线程继续启动 IOMobileFramebuffer 路径，在 CoreFoundation 创建 Mach 定时器时遇到未实现的 trap `-91` |
+| 原版 SpringBoard | 通过 `kqueue` 和 pthread 同步，启动 `com.apple.CoreAnimation.render-server`，其原版线程收到 Mach 消息 `40001`。IOMobileFramebuffer 相关线程进入 CoreFoundation 运行循环，UIKit 状态栏服务完成 check-in。继续运行可映射原版 ICU 数据文件，随后遇到未实现的 `psynch_rw_wrlock` |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)

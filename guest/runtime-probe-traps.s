@@ -1,7 +1,9 @@
 .text
 .arm
 .globl _guest_call
+.globl _guest_wide_call
 _guest_call:
+_guest_wide_call:
     push    {r4-r6, lr}
     mov     r12, r0
     ldmia   r1, {r0-r6}

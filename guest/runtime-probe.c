@@ -4,6 +4,7 @@ typedef unsigned int u32;
 typedef unsigned long long u64;
 
 extern int guest_call(int trap, const u32 args[7]);
+extern u64 guest_wide_call(int trap, const u32 args[7]);
 extern int guest_long_call(int trap, const u32 args[11]);
 extern void guest_write(int, const void *, unsigned);
 extern void guest_exit(int) __attribute__((noreturn));
@@ -87,6 +88,21 @@ static void vm_and_timer_roundtrip(void) {
 
 static u32 request[32];
 
+static void mach_timer_roundtrip(void) {
+    int port = CALL(-91, 0);
+    expect(port > 0, 72);
+    u64 expires = guest_wide_call(-3, (const u32[7]){0}) + 1000000000ULL;
+    u64 cancelled;
+    expect(CALL(-93, port, (u32)expires, (u32)(expires >> 32)) == 0, 73);
+    expect(CALL(-94, port, ADDR(&cancelled)) == 0 && cancelled == expires, 74);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port, 0, 0) == 0x10004003, 75);
+    expires = guest_wide_call(-3, (const u32[7]){0}) + 10000000ULL;
+    expect(CALL(-93, port, (u32)expires, (u32)(expires >> 32)) == 0, 76);
+    expect(CALL(-31, ADDR(request), 0x7000102, 0, sizeof request, port, 250, 0) == 0, 77);
+    expect(request[1] == 48 && request[3] == (u32)port && request[5] == 0 && request[13] == 68, 78);
+    expect(CALL(-92, port) == 0, 79);
+}
+
 static u32 create_semaphore(u32 initial) {
     u32 reply = CALL(-26, 0);
     request[0] = 0x1513;         // Copy send right and make a send-once reply right.
@@ -164,6 +180,10 @@ static void semaphore_roundtrip(void) {
     u32 port_set;
     expect(CALL(-16, CALL(-28, 0), 3, ADDR(&port_set)) == 0, 58);
     expect(CALL(-20, CALL(-28, 0), receiver, port_set) == 0, 59);
+    u32 other_set;
+    expect(CALL(-16, CALL(-28, 0), 3, ADDR(&other_set)) == 0, 80);
+    expect(CALL(-22, CALL(-28, 0), receiver, other_set) == 0, 81);
+    expect(CALL(-22, CALL(-28, 0), receiver, other_set) == 11, 82);
     expect(CALL(-33, deliver) == 0, 53);
     expect(CALL(-31, ADDR(request), 0x3000006, 0, sizeof request, port_set, 0, 0) == 0, 54);
     expect(request[1] == 28 && !request[2] && request[3] == receiver && request[5] == 4242
@@ -179,6 +199,8 @@ static void semaphore_roundtrip(void) {
            && request[0] >> 31 && request[5] == 4243 && !request[6], 67);
     expect(CALL(-17, CALL(-28, 0), port_set) == 0, 68);
     expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port_set, 0, 0) == 0x10004002, 69);
+    expect(CALL(-23, CALL(-28, 0), receiver, other_set) == 0, 83);
+    expect(CALL(-23, CALL(-28, 0), receiver, other_set) == 12, 84);
     expect(CALL(-17, CALL(-28, 0), receiver) == 0, 70);
     expect(CALL(-36, done) == 0 && CALL(6, handshake_queue) == 0, 44);
 }
@@ -186,6 +208,7 @@ static void semaphore_roundtrip(void) {
 void start(void) {
     event_roundtrip();
     vm_and_timer_roundtrip();
+    mach_timer_roundtrip();
     semaphore_roundtrip();
     static const char message[] = "PASS: Darwin event queues, Mach IPC, and ARM pthread synchronization\n";
     guest_write(1, message, sizeof message - 1);
