@@ -1,0 +1,115 @@
+# /// script
+# requires-python = "==3.12.14"
+# dependencies = ["pyinstaller==6.22.3", "unicorn==2.1.4", "pycryptodome==3.23.0"]
+# ///
+"""Build a local-test Apple Silicon disk image with a standalone PortQuarry app."""
+import argparse
+import hashlib
+import platform
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+from importlib.metadata import distribution
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+
+
+ROOT = Path(__file__).resolve().parents[1]
+THIRD_PARTY = {
+    'Unicorn-COPYING.txt': (
+        'https://raw.githubusercontent.com/unicorn-engine/unicorn/2.1.4/COPYING',
+        '6f04ae8364d0079a192b14635f4b1da294ce18724c034c39a6a41d1b09df6100',
+    ),
+    'unicorn-2.1.4.tar.gz': (
+        'https://files.pythonhosted.org/packages/b2/1b/'
+        'b4248aa8422e86de690cf8e85cf8feae4c33405a097d1ebe71570bdaa6f5/unicorn-2.1.4.tar.gz',
+        '00567a70e323f749b419cd86bee4f9115beab7ebba32194581c090cbb7c59cff',
+    ),
+    'Tcl-license.terms': (
+        'https://raw.githubusercontent.com/tcltk/tcl/core-9-0-4/license.terms',
+        'c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16',
+    ),
+    'Tk-license.terms': (
+        'https://raw.githubusercontent.com/tcltk/tk/core-9-0-4/license.terms',
+        '2cde822b93ca16ae535c954b7dfe658b4ad10df2a193628d1b358f1765e8b198',
+    ),
+}
+
+
+def run(*command):
+    subprocess.run(command, cwd=ROOT, check=True)
+
+
+def include_notices(destination):
+    destination.mkdir()
+    stdlib = Path(sys.base_prefix) / 'lib' / 'python3.12'
+    shutil.copyfile(stdlib / 'LICENSE.txt', destination / 'Python-LICENSE.txt')
+    for package, filename, target in (
+        ('pyinstaller', 'COPYING.txt', 'PyInstaller-COPYING.txt'),
+        ('pycryptodome', 'LICENSE.rst', 'PyCryptodome-LICENSE.rst'),
+    ):
+        info = distribution(package)
+        path = next(path for path in info.files if path.name == filename and '.dist-info/' in path.as_posix())
+        shutil.copyfile(info.locate_file(path), destination / target)
+    for filename, (url, digest) in THIRD_PARTY.items():
+        with urlopen(url, timeout=30) as response:
+            data = response.read(4 * 1024 * 1024 + 1)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f'downloaded source or license did not match its checksum: {filename}')
+        (destination / filename).write_bytes(data)
+
+
+def build(workspace, version):
+    dist = workspace / 'dist'
+    run(sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
+        '--name', 'PortQuarry', '--osx-bundle-identifier', 'org.portquarry.PortQuarry',
+        '--target-architecture', 'arm64', '--collect-binaries', 'unicorn',
+        '--hidden-import', 'unicorn.unicorn_py3.arch.arm', '--distpath', dist,
+        '--workpath', workspace / 'work', '--specpath', workspace, ROOT / 'portquarry.py')
+    staging = workspace / 'image'
+    staging.mkdir()
+    app = staging / 'PortQuarry.app'
+    (dist / app.name).rename(app)
+    contents = app / 'Contents'
+    info = contents / 'Info.plist'
+    metadata = plistlib.loads(info.read_bytes())
+    metadata.update(CFBundleShortVersionString=version, CFBundleVersion=version)
+    info.write_bytes(plistlib.dumps(metadata))
+    include_notices(contents / 'Resources' / 'Third-Party Notices')
+    run('/usr/bin/codesign', '--force', '--sign', '-', app)
+    run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
+    run(contents / 'MacOS' / 'PortQuarry', '--package-check')
+    (staging / 'Applications').symlink_to('/Applications')
+    image = workspace / f'PortQuarry-{version}-macOS-arm64.dmg'
+    run('/usr/bin/hdiutil', 'create', '-format', 'UDZO', '-volname', 'PortQuarry', '-srcfolder', staging, image)
+    run('/usr/bin/hdiutil', 'verify', image)
+    return image
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', required=True, help='bundle version as major.minor.patch')
+    parser.add_argument('--output', type=Path, default=ROOT / 'build' / 'dist')
+    args = parser.parse_args()
+    if platform.system() != 'Darwin' or platform.machine() != 'arm64':
+        parser.error('build on an Apple Silicon Mac with an ARM64 Python')
+    if re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version) is None:
+        parser.error('--version must be a numeric major.minor.patch version')
+
+    # Build outside synced folders, which can add Finder metadata to unsigned bundles.
+    with TemporaryDirectory(prefix='portquarry-package-', dir='/tmp') as temporary:
+        image = build(Path(temporary).resolve(), args.version)
+        args.output.mkdir(parents=True, exist_ok=True)
+        output = args.output.resolve() / image.name
+        shutil.copyfile(image, output)
+        with output.open('rb') as source:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        output.with_suffix('.dmg.sha256').write_text(f'{digest}  {output.name}\n', encoding='ascii')
+    print(output)
+
+
+if __name__ == '__main__':
+    main()

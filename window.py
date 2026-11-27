@@ -5,9 +5,9 @@
 """Show the iOS framebuffer and forward mouse and button input."""
 import argparse
 import json
+import signal
 import socket
 import subprocess
-import sys
 import tkinter as tk
 from contextlib import ExitStack
 from pathlib import Path
@@ -17,12 +17,14 @@ from tkinter import ttk
 from firmware_profile import SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
+from host_firmware import open_firmware
+from host_process import portquarry_command
 from system_app import SETTINGS, SPRINGBOARD, guest_env_assignment
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', required=True, type=Path)
+    parser.add_argument('--root', required=True, type=Path, help='mounted firmware directory or root disk image')
     parser.add_argument('--frame', required=True, type=Path)
     parser.add_argument('--timeout', type=int, default=3600)
     parser.add_argument('--trace', action='store_true')
@@ -45,9 +47,9 @@ def main():
         parser.error('--trust-anchor requires --network')
 
     try:
-        firmware = args.root.resolve(strict=True)
-        profile = read_firmware_profile(firmware / SYSTEM_VERSION.lstrip('/'))
         with ExitStack() as stack:
+            firmware = stack.enter_context(open_firmware(args.root))
+            profile = read_firmware_profile(firmware / SYSTEM_VERSION.lstrip('/'))
             bundles = [stack.enter_context(prepare_app(path, ios_version=profile.version)) for path in args.app]
             direct = (stack.enter_context(prepare_app(args.run_app, ios_version=profile.version))
                       if args.run_app else None)
@@ -90,17 +92,18 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     standalone = args.settings or direct is not None
     network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []
     if standalone:
-        command = [sys.executable, str(Path(__file__).with_name('system_app.py')), *common_args]
+        command = portquarry_command('system-app', *common_args)
         if direct is not None:
             command.extend(['--app', str(direct.path)])
         command.extend(f'--guest-arg={argument}' for argument in args.guest_arg)
         command.extend(f'--guest-env={assignment}' for assignment in args.guest_env)
         command.extend(network_args)
     else:
-        command = [sys.executable, str(Path(__file__).with_name('emulate.py')), *common_args,
-                   '--argv0', SPRINGBOARD, '--dyld', str(firmware / 'usr/lib/dyld'),
-                   '--launch-control-fd', str(control_guest.fileno()),
-                   '--limit', '120000000', str(firmware / SPRINGBOARD.lstrip('/'))]
+        command = portquarry_command(
+            'emulate', *common_args, '--argv0', SPRINGBOARD, '--dyld', str(firmware / 'usr/lib/dyld'),
+            '--launch-control-fd', str(control_guest.fileno()), '--limit', '120000000',
+            str(firmware / SPRINGBOARD.lstrip('/')),
+        )
         if args.configured:
             command.append('--configured')
         for bundle in bundles:
@@ -113,6 +116,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                                  pass_fds=() if standalone else (control_guest.fileno(),))
     active_photo = None
     requests = bytearray()
+    shutting_down = False
 
     def launch(request):
         nonlocal last_pid, visible_app
@@ -131,9 +135,10 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
             seed = app_directory / f'{pid}.bin'
             seed.write_bytes(capabilities)
             app_frame = app_directory / f'{pid}.png'
-            app_command = [sys.executable, str(Path(__file__).with_name('system_app.py')), '--root', str(firmware),
-                           '--capabilities', str(seed), '--frame', str(app_frame), '--guest-pid', str(pid),
-                           '--input-stdin', '--timeout', str(args.timeout)]
+            app_command = portquarry_command(
+                'system-app', '--root', str(firmware), '--capabilities', str(seed), '--frame', str(app_frame),
+                '--guest-pid', str(pid), '--input-stdin', '--timeout', str(args.timeout),
+            )
             if target[2] is not None:
                 app_command.extend(['--app', str(target[2])])
             app_command.extend(network_args)
@@ -211,6 +216,9 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
 
     def refresh_frame():
         nonlocal active_photo, seen
+        if shutting_down:
+            root.destroy()
+            return
         if not standalone:
             try:
                 poll_launches()
@@ -233,15 +241,20 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 screen.itemconfigure(screen_image, image=active_photo)
                 status.set(title)
                 seen = stamp
-        if (code := guest.poll()) is None or visible_app is not None:
-            root.after(80, refresh_frame)
-        else:
+        if (code := guest.poll()) is not None and visible_app is None:
             status.set(f'Guest exited · {code}')
+        root.after(80, refresh_frame)
+
+    def stop(_signal, _frame):
+        nonlocal shutting_down
+        shutting_down = True
 
     root.after(80, refresh_frame)
+    previous_sigterm = signal.signal(signal.SIGTERM, stop)
     try:
         root.mainloop()
     finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
         control.close()
         for process in [guest, *(process for _, _, process in apps.values())]:
             if process.poll() is None:

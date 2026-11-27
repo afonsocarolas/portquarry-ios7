@@ -21,6 +21,10 @@ SpringBoard、launchd 和各应用分别运行在独立的来宾进程环境里�
 
 来宾通过进程内 Unix 域套接字查询固件标识。对 iOS 数据卷的写入保存在临时目录中，进程退出后清理。固件保持只读。
 
+## macOS 本地测试包
+
+在 Apple Silicon Mac 上运行 `make macos-package`，构建可拖入「应用程序」的 DMG。包内带有运行所需的 Python 和 ARM 模拟引擎。使用时自行提供原版固件。构建方式、启动入口和验证步骤见 [macOS 安装包说明](docs/macos-install.md)。
+
 ## 在这台 Mac 上复跑
 
 需要 Xcode 命令行工具和 `uv`。打开模拟器窗口还需要带 Tk 的 Python。

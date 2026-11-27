@@ -30,6 +30,7 @@ uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-https.
 | Lights Off（2008，作者公开原版移植源码） | 构建 ARMv7 应用，用两次实际触摸解开第一关并进入第二关。 [作者发布页](https://furbo.org/2008/09/19/lights-off/) |
 | iNetHack 1.3（2009，上游源码重建） | 完成角色选择，进入地牢并移动。用原版 `NETHACKOPTIONS=!legacy` 跳过不可见的开场弹窗后，实测 `T:1` 推进至 `T:3`。 [历史上游源码](https://github.com/dirkz/iNetHack/tree/b4b99f22c7cd65315b3d88df8748996e21382f48) |
 | Touch & Go 1.1（2009，发布商授权存档） | 原版 ARMv6 IPA 可导入和启动。来宾没有 OpenGL ES 加速设备，实测游戏区域仍是白屏。 [授权存档](https://touchhle.org/app-archive/) |
+| Flappy Bird 1.2（董阮原版） | 苹果历史页面确认最低要求 iOS 6.0。作者确认下架后未重发原版。当前缺少可验证来源、可导入的原版 iOS 安装包，运行与可玩性均未验证。 [苹果 App Store 历史页面](https://web.archive.org/web/20140208222610/https://itunes.apple.com/us/app/flappy-bird/id642099621?mt=8) · [发行方说明](https://dotgears.com/faq.html) |
 
 ```sh
 mkdir -p build

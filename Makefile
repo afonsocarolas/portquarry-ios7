@@ -9,8 +9,17 @@ SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
+PACKAGE_VERSION ?= 0.2.0
+MACOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64.dmg
 SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
+
+.PHONY: macos-package macos-package-smoke
+macos-package:
+	uv run --managed-python --python 3.12.14 --script tools/package-macos.py --version "$(PACKAGE_VERSION)"
+
+macos-package-smoke:
+	uv run --python 3.12.14 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
 
 .PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-lock-screen simulator
 demo: $(GUEST)
