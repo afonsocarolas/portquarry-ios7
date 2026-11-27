@@ -12,8 +12,9 @@ from pathlib import Path
 from emulate import Emulator
 from firmware_profile import CAPABILITIES, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
-from guest_files import app_paths
+from guest_files import GuestFiles, app_paths
 from guest_input import SYSTEM_EVENT_SERVICE
+from guest_installation import GuestInstallation
 from guest_trust import read_trust_anchor
 from macho import read_image
 
@@ -23,9 +24,26 @@ SETTINGS = '/Applications/Preferences.app/Preferences'
 PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 
-def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input_fd=None,
+def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_frame=False, input_fd=None,
             capabilities=None, guest_args=(), guest_environment=(), pid=42, timeout=120, network=False, trust_anchors=()):
     root = root.resolve(strict=True)
+    if bundle is not None and system_app is not None:
+        raise ValueError('choose either an imported application or a firmware application')
+    home = None
+    program = SETTINGS
+    if bundle is not None:
+        home, bundle_path = app_paths(bundle)
+        executable = bundle.executable
+        program = f'{bundle_path}/{executable.name}'
+    else:
+        filesystem = GuestFiles(root)
+        if system_app is not None:
+            record = GuestInstallation(filesystem).system_applications().get(system_app)
+            if record is None:
+                raise ValueError(f'firmware application not found: {system_app}')
+            program = f"{record['Path']}/{record['CFBundleExecutable']}"
+        executable = filesystem.path(program)
+    image = read_image(executable)
     dyld = read_image(root / 'usr/lib/dyld')
 
     def capture(name):
@@ -42,14 +60,6 @@ def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input
     if not seed_board_capabilities and (not capabilities or len(capabilities) > 32 * 1024):
         raise ValueError('missing or invalid SpringBoard device capabilities')
 
-    home = None
-    program = SETTINGS
-    executable = root / SETTINGS.lstrip('/')
-    if bundle is not None:
-        home, bundle_path = app_paths(bundle)
-        executable = bundle.executable
-        program = f'{bundle_path}/{executable.name}'
-    image = read_image(executable)
     app = Emulator(root=root, trace=trace, configured=True, frame_path=frame, input_fd=input_fd,
                    stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
                    installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
@@ -75,7 +85,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--frame', type=Path, required=True)
-    parser.add_argument('--app', type=Path, help='launch a local IPA or app bundle instead of Settings')
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument('--app', type=Path, help='launch a local IPA or app bundle instead of Settings')
+    source.add_argument('--system-app', metavar='BUNDLE_ID', help='launch an application from the firmware')
     parser.add_argument('--guest-arg', action='append', default=[], help='append an argument to the iOS app')
     parser.add_argument('--guest-env', action='append', default=[], type=guest_env_assignment, metavar='NAME=VALUE',
                         help='set an environment variable only in the iOS process')
@@ -104,7 +116,8 @@ def main():
                 capabilities = source.read(32 * 1024 + 1)
         profile = read_firmware_profile(args.root / SYSTEM_VERSION.lstrip('/'))
         with (prepare_app(args.app, ios_version=profile.version) if args.app else nullcontext()) as bundle:
-            return run_app(args.root, args.frame, bundle=bundle, trace=args.trace, stop_on_frame=args.stop_on_frame,
+            return run_app(args.root, args.frame, bundle=bundle, system_app=args.system_app, trace=args.trace,
+                           stop_on_frame=args.stop_on_frame,
                            input_fd=sys.stdin.fileno() if args.input_stdin else None, capabilities=capabilities,
                            guest_args=args.guest_arg, guest_environment=(item.split('=', 1) for item in args.guest_env),
                            pid=args.guest_pid, timeout=args.timeout, network=args.network,
