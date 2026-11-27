@@ -108,8 +108,9 @@ static void vm_and_timer_roundtrip(void) {
 
     static const struct event32 timer = {43, -7, 0x0011, 0, 15, 0x87};
     expect(CALL(363, fd, ADDR(&timer), 1, ADDR(&result32), 1, ADDR(half_second)) == 1, 37);
+    // kqueue reports elapsed timer periods before it delivers and removes the one-shot note.
     expect(result32.ident == 43 && result32.filter == -7 && result32.udata == 0x87
-           && result32.data == 1, 38);
+           && result32.data >= 1 && CALL(363, fd, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 38);
     expect(CALL(6, fd) == 0, 39);
 }
 
