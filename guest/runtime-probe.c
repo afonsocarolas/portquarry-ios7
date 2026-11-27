@@ -1,0 +1,193 @@
+// Freestanding ARMv7 tests for the original Darwin syscall ABI.
+typedef unsigned short u16;
+typedef unsigned int u32;
+typedef unsigned long long u64;
+
+extern int guest_call(int trap, const u32 args[7]);
+extern int guest_long_call(int trap, const u32 args[11]);
+extern void guest_write(int, const void *, unsigned);
+extern void guest_exit(int) __attribute__((noreturn));
+extern void thread_entry(void);
+
+#define CALL(trap, ...) guest_call((trap), (const u32[7]){__VA_ARGS__})
+#define LONG_CALL(trap, ...) guest_long_call((trap), (const u32[11]){__VA_ARGS__})
+#define ADDR(value) ((u32)(value))
+
+enum { USER_FILTER = -10, ADD_CLEAR = 0x21, TRIGGER = 0x01000000 };
+
+struct event32 {
+    u32 ident;
+    short filter;
+    u16 flags;
+    u32 fflags;
+    int data;
+    u32 udata;
+};
+
+struct event64 {
+    u64 ident;
+    short filter;
+    u16 flags;
+    u32 fflags;
+    long long data;
+    u64 udata;
+    u64 ext[2];
+};
+
+static struct event32 change32 = {13, USER_FILTER, ADD_CLEAR, 0, 0, 0x12345678};
+static struct event32 result32;
+static struct event64 change64 = {0x100000013ULL, USER_FILTER, ADD_CLEAR, 0, 0,
+                                  0x1234567890ULL, {0, 0}};
+static struct event64 result64;
+static const int immediate[2] = {0, 0};
+static const int half_second[2] = {0, 500000000};
+
+static void expect(int truth, int code) {
+    if (!truth)
+        guest_exit(code);
+}
+
+static void event_roundtrip(void) {
+    int a = CALL(362, 0);
+    int b = CALL(362, 0);
+    expect(a >= 3 && b >= 3 && a != b, 10);
+    expect(CALL(363, a, ADDR(&change32), 1, 0, 0, 0) == 0, 11);
+    expect(CALL(369, b, ADDR(&change64), 1, 0, 0, 0, 0) == 0, 12);
+    expect(CALL(369, a, 0, 0, 0, 0, 0, 0) == -1, 13);
+
+    change32.flags = change64.flags = 0;
+    change32.fflags = change64.fflags = TRIGGER;
+    expect(CALL(363, a, ADDR(&change32), 1, ADDR(&result32), 1, ADDR(immediate)) == 1, 14);
+    expect(CALL(369, b, ADDR(&change64), 1, ADDR(&result64), 1, 0, ADDR(immediate)) == 1, 15);
+    expect(result32.ident == change32.ident && result32.filter == USER_FILTER
+           && result32.udata == change32.udata, 16);
+    expect(result64.ident == change64.ident && result64.filter == USER_FILTER
+           && result64.udata == change64.udata && !result64.ext[0] && !result64.ext[1], 17);
+    expect(CALL(363, a, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 18);
+    expect(CALL(6, a) == 0 && CALL(6, b) == 0, 19);
+}
+
+static void vm_and_timer_roundtrip(void) {
+    int fd = CALL(362, 0);
+    expect(fd >= 3, 30);
+    static const struct event32 vm = {0, -12, 0x0041, 0x80000000, 0, 0x45};
+    expect(CALL(363, fd, ADDR(&vm), 1, ADDR(&result32), 1, ADDR(immediate)) == 1, 31);
+    expect(result32.filter == -12 && result32.flags == 0x4000 && result32.data == 0, 32);
+    expect(CALL(363, fd, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 33);
+    expect(CALL(197, 0, 0x30000000, 3, 0x1002, 0, 0, 0) == -1, 34);
+    expect(CALL(363, fd, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 1, 35);
+    expect(result32.filter == -12 && result32.fflags == 0x80000000 && result32.udata == 0x45, 36);
+
+    static const struct event32 timer = {43, -7, 0x0011, 0, 15, 0x87};
+    expect(CALL(363, fd, ADDR(&timer), 1, ADDR(&result32), 1, ADDR(half_second)) == 1, 37);
+    expect(result32.ident == 43 && result32.filter == -7 && result32.udata == 0x87
+           && result32.data == 1, 38);
+    expect(CALL(6, fd) == 0, 39);
+}
+
+static u32 request[32];
+
+static u32 create_semaphore(u32 initial) {
+    u32 reply = CALL(-26, 0);
+    request[0] = 0x1513;         // Copy send right and make a send-once reply right.
+    request[1] = 40;
+    request[2] = CALL(-28, 0);
+    request[3] = reply;
+    request[4] = 0;
+    request[5] = 3418;           // task subsystem semaphore_create.
+    request[6] = 0;
+    request[7] = 1;              // NDR for little-endian integers.
+    request[8] = 0;              // SYNC_POLICY_FIFO.
+    request[9] = initial;
+    expect(CALL(-31, ADDR(request), 3, 40, sizeof request, reply, 0, 0) == 0, 20);
+    expect(request[5] == 3518 && request[6] == 1 && request[7] != 0, 21);
+    return request[7];
+}
+
+static volatile u32 stage;
+static u32 main_port, unlock, deliver, done, receiver;
+static u32 mutex, condition;
+static int handshake_queue;
+static const struct event32 handshake = {95, USER_FILTER, ADD_CLEAR, 0, 0, 0x66};
+static const struct event32 handshake_trigger = {95, USER_FILTER, 0, TRIGGER, 0, 0x66};
+
+static void child(u32 argument) {
+    expect(argument == 0x7788 && CALL(372, 0) == 2, 22);
+    stage = 1;
+    expect(CALL(-36, unlock) == 0, 23);
+    stage = 2;
+    expect(CALL(363, handshake_queue, ADDR(&handshake_trigger), 1, 0, 0, 0) == 0, 40);
+    expect(CALL(301, ADDR(&mutex), 0x203, 0, main_port, 0, 0) == 0x203, 45);
+    stage = 3;
+    expect(CALL(304, ADDR(&condition), 0x100, 1, 0, 0, 0, 0) == 0x101, 46);
+    expect(CALL(-36, deliver) == 0, 55);
+    u32 message[7] = {19, sizeof message, receiver, 0, 0, 4242, 0x1234};
+    expect(CALL(-31, ADDR(message), 1, sizeof message, 0, 0, 0, 0) == 0, 56);
+    expect(CALL(-36, unlock) == 0, 60);
+    message[0] = 0x80000013;
+    message[5] = 4243;
+    message[6] = 0;
+    expect(CALL(-31, ADDR(message), 1, sizeof message, 0, 0, 0, 0) == 0, 61);
+}
+
+void thread_start(u32 self, u32 port, void (*routine)(u32), u32 argument, u32 stack, u32 flags) {
+    expect(self && port != main_port && (u32)CALL(-27, 0) == port && stack == 0x12000 && !flags, 24);
+    routine(argument);
+    CALL(361, 0, 0, port, done);
+    guest_exit(25);
+}
+
+static void semaphore_roundtrip(void) {
+    main_port = CALL(-27, 0);
+    unlock = create_semaphore(0);
+    deliver = create_semaphore(0);
+    done = create_semaphore(0);
+    receiver = CALL(-26, 0);
+    expect(receiver && receiver != (u32)CALL(-26, 0), 50);
+    expect(CALL(-21, CALL(-28, 0), receiver, receiver, 20) == 0, 51);
+    u32 attributes[16] = {0x1513, 48, CALL(-28, 0), CALL(-26, 0), 0, 3218,
+                          0, 1, receiver, 1, 1, 1};
+    expect(CALL(-31, ADDR(attributes), 3, 48, sizeof attributes, attributes[3], 0, 0) == 0
+           && attributes[5] == 3318 && attributes[8] == 0, 71);
+    handshake_queue = CALL(362, 0);
+    expect(handshake_queue >= 3 && CALL(363, handshake_queue, ADDR(&handshake), 1, 0, 0, 0) == 0, 41);
+    expect(CALL(366, ADDR(thread_entry), 0, 4096, 0, 0, 0, 0) == 0, 26);
+    expect(CALL(360, ADDR(child), 0x7788, 0x12000, 0, 0) > 0, 27);
+    expect(stage == 1 && CALL(372, 0) == 1, 28);
+    expect(CALL(-33, unlock) == 0, 29);
+    expect(CALL(363, handshake_queue, 0, 0, ADDR(&result32), 1, ADDR(half_second)) == 1, 42);
+    expect(result32.ident == 95 && result32.udata == 0x66 && stage == 2, 43);
+    expect(LONG_CALL(305, ADDR(&condition), 0x100, 1, 0, ADDR(&mutex), 0x203, 0x100,
+                     0x1060, 0, 0, 0) == 0 && stage == 3, 47);
+    expect(LONG_CALL(305, ADDR(&condition), 0x200, 1, 0, 0, 0, 0, 0, 0, 0, 2000000) == -1, 48);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, receiver, 1, 0) == 0x10004003, 52);
+    u32 port_set;
+    expect(CALL(-16, CALL(-28, 0), 3, ADDR(&port_set)) == 0, 58);
+    expect(CALL(-20, CALL(-28, 0), receiver, port_set) == 0, 59);
+    expect(CALL(-33, deliver) == 0, 53);
+    expect(CALL(-31, ADDR(request), 0x3000006, 0, sizeof request, port_set, 0, 0) == 0, 54);
+    expect(request[1] == 28 && !request[2] && request[3] == receiver && request[5] == 4242
+           && request[6] == 0x1234 && request[7] == 0 && request[8] == 52 && request[9] == 0, 57);
+    const struct event32 subscribe = {port_set, -8, ADD_CLEAR, 0, 0, 0x123};
+    expect(CALL(363, handshake_queue, ADDR(&subscribe), 1, 0, 0, 0) == 0, 62);
+    expect(CALL(-33, unlock) == 0, 63);
+    expect(CALL(363, handshake_queue, 0, 0, ADDR(&result32), 1, ADDR(half_second)) == 1, 64);
+    expect(result32.ident == port_set && result32.filter == -8 && (u32)result32.data == receiver
+           && result32.udata == 0x123, 65);
+    expect(CALL(363, handshake_queue, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 66);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port_set, 0, 0) == 0
+           && request[0] >> 31 && request[5] == 4243 && !request[6], 67);
+    expect(CALL(-17, CALL(-28, 0), port_set) == 0, 68);
+    expect(CALL(-31, ADDR(request), 0x102, 0, sizeof request, port_set, 0, 0) == 0x10004002, 69);
+    expect(CALL(-17, CALL(-28, 0), receiver) == 0, 70);
+    expect(CALL(-36, done) == 0 && CALL(6, handshake_queue) == 0, 44);
+}
+
+void start(void) {
+    event_roundtrip();
+    vm_and_timer_roundtrip();
+    semaphore_roundtrip();
+    static const char message[] = "PASS: Darwin event queues, Mach IPC, and ARM pthread synchronization\n";
+    guest_write(1, message, sizeof message - 1);
+    guest_exit(0);
+}

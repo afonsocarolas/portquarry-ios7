@@ -7,11 +7,15 @@ import argparse
 import errno
 import io
 import os
+import plistlib
+import select
 import stat
 import struct
 import sys
 import time
 from collections import Counter, deque
+from contextlib import closing
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from unicorn import (
@@ -25,6 +29,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R12,
 )
 
+from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 
 REG_ARGS = (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
@@ -33,19 +38,43 @@ COMMPAGE = 0x40000000
 STACK_TOP = 0x2FD00000
 STACK_SIZE = 1024 * 1024
 WORKER_STACK_SIZE = 512 * 1024
+MAX_WORKERS = 512
+THREAD_QUANTUM = 250_000
+PTHREAD_START_CUSTOM = 0x01000000
+PTHREAD_MUTEX_FIRSTFIT = 0x80
+PTHREAD_SEQ_MASK = 0xFFFFFF00
+PTHREAD_SEQ_INC = 0x100
+PTHREAD_MUTEX_GRANTED = 0x03  # PTH_RWL_KBIT | PTH_RWL_EBIT
+PTHREAD_MUTEX_PREPOST = 0x04
+CV_CLEARED = 0x01
+CV_PREPOSTED = 0x02
 NDR = b'\0\0\0\0\1\0\0\0'
 MSG_HEADER = struct.Struct('<5Ii')
 HOST_PORT = 0x103
-REPLY_PORT = 0x107
 TASK_PORT = 0x10B
 THREAD_PORT = 0x10F
 BOOTSTRAP_PORT = 0x113
 SYSTEM_CLOCK_PORT = 0x117
 CALENDAR_CLOCK_PORT = 0x11B
-SEND_RECEIVE = 3
+IO_MASTER_PORT = 0x11F
+MACH_SEND = 0x01
+MACH_RECEIVE = 0x02
+MACH_RECEIVE_LARGE = 0x04
+MACH_SEND_TIMEOUT = 0x10
+MACH_RECEIVE_TIMEOUT = 0x100
+MACH_SEND_INVALID_DATA = 0x10000002
+MACH_SEND_INVALID_DEST = 0x10000003
+MACH_SEND_TIMED_OUT = 0x10000004
+MACH_RCV_INVALID_NAME = 0x10004002
+MACH_RCV_TIMED_OUT = 0x10004003
+MACH_RCV_TOO_LARGE = 0x10004004
+MACH_RCV_INVALID_DATA = 0x10004008
+MACH_RCV_PORT_DIED = 0x10004009
+MACH_RCV_IN_SET = 0x1000400A
 CACHE_PATH = 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
 CACHE_MAPPING = struct.Struct('<3Q2I')
 HOST_INFO = 200
+HOST_GET_IO_MASTER = 205
 HOST_GET_CLOCK_SERVICE = 206
 TASK_GET_SPECIAL_PORT = 3409
 TASK_GET_EXCEPTION_PORTS = 3414
@@ -64,21 +93,76 @@ class WorkQueue:
         self.entry = entry
         self.pthread_size = pthread_size
         self.pending = [deque() for _ in range(4)]
-        self.stack_base = None
-        self.port = None
-        self.idle_context = None
-        self.running = False
-        self.returned = False
+        self.idle = []
+        self.workers = 0
 
     def add(self, item, priority):
         self.pending[priority].append(item)
 
     def take(self):
+        if not self.idle and self.workers == MAX_WORKERS:
+            return None
         return next((queue.popleft() for queue in self.pending if queue), None)
 
 
+@dataclass
+class GuestThread:
+    tid: int
+    port: int
+    stack_base: int = 0
+    context: object = None
+    entry: int = 0
+    semaphore: int = 0
+    mutex: int = 0
+    returned: bool = False
+    signal_mask: int = 0
+    signals_disabled: bool = False
+    startup: tuple | None = None
+    terminated: bool = False
+    event_wait: EventWait | None = None
+    condition: int = 0
+    condition_deadline: float | None = None
+    mach_receive: 'MachReceive | None' = None
+    name: bytes = b''
+
+
+@dataclass
+class Semaphore:
+    count: int
+    waiters: deque = field(default_factory=deque)
+
+
+@dataclass
+class MutexWait:
+    waiters: list = field(default_factory=list)
+    prepost: int | None = None
+
+
+@dataclass
+class ConditionWait:
+    waiters: list = field(default_factory=list)
+    preposted: set = field(default_factory=set)
+
+
+@dataclass
+class MachPort:
+    context: int = 0
+    sequence: int = 0
+    queue_limit: int = 5  # MACH_PORT_QLIMIT_DEFAULT
+    messages: deque = field(default_factory=deque)
+
+
+@dataclass
+class MachReceive:
+    port: int
+    address: int
+    capacity: int
+    options: int
+    deadline: float | None
+
+
 class Emulator:
-    def __init__(self, *, root=None, trace=False, stop_at_entry=False):
+    def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -87,14 +171,24 @@ class Emulator:
         self.root = root.resolve(strict=True) if root is not None else None
         self.files = {}
         self.cache_base = None
-        self.signal_mask = 0
         self.receive_rights = {}
-        self.send_rights = Counter({port: 1 for port in (TASK_PORT, HOST_PORT, THREAD_PORT, BOOTSTRAP_PORT)})
+        self.port_sets = {}
+        self.port_memberships = {}
+        self.message_sequence = 0
+        self.bootstrap_services = {}
+        kernel_ports = (TASK_PORT, HOST_PORT, THREAD_PORT, BOOTSTRAP_PORT, IO_MASTER_PORT)
+        self.send_rights = Counter({port: 1 for port in kernel_ports})
         self.semaphores = {}
+        self.mutexes = {}
+        self.conditions = {}
         self.next_port = 0x203
         self.thread_registration = None
         self.workqueue = None
-        self.thread_port = THREAD_PORT
+        self.thread = GuestThread(1, THREAD_PORT)
+        self.next_tid = 2
+        self.ready = deque()
+        self.event_waiters = []
+        self.mach_waiters = []
         self.next_mapping = 0x50000000
         self.cpu.hook_add(UC_HOOK_INTR, self.interrupt)
         self.cpu.hook_add(UC_HOOK_MEM_INVALID, self.invalid_memory)
@@ -103,6 +197,8 @@ class Emulator:
         self.exit_status = None
         self.trace = trace
         self.stop_at_entry = stop_at_entry
+        self.stop_on_receive = stop_on_receive
+        self.reached_receive = False
         self.reached_entry = False
         self.trap_pc = None
 
@@ -214,6 +310,7 @@ class Emulator:
 
     def run(self, main, dyld, argv, limit):
         self.process_name = main.path.name.encode()[:15]
+        self.load_bootstrap_services(argv[0])
         self.map_image(main)
         start_image = main
         stack_prefix = []
@@ -241,8 +338,10 @@ class Emulator:
         finally:
             for file in self.files.values():
                 file.close()
-        if self.stop_at_entry and self.reached_entry:
+        if (self.stop_at_entry and self.reached_entry) or self.reached_receive:
             return 0
+        if self.stop_on_receive:
+            raise ValueError(f'{main.path}: guest stopped before receiving the requested Mach message')
         if self.exit_status is None:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
             raise ValueError(f'{self.location(pc)}: guest stopped before exit (instruction or time limit)')
@@ -251,63 +350,197 @@ class Emulator:
         return self.exit_status
 
     def execute(self, entry, limit):
-        deadline = time.monotonic() + 5
+        self.deadline = time.monotonic() + 5
+        initial = self.cpu.context_save()
+        self.thread.context = initial
+        self.thread.entry = entry
+        self.ready.append(self.thread)
         while True:
-            timeout = int((deadline - time.monotonic()) * 1_000_000)
-            if timeout <= 0:
+            self.wake_event_waiters()
+            self.expire_conditions()
+            self.wake_mach_waiters()
+            if self.reached_receive:
                 return
-            self.cpu.emu_start(entry, 0, timeout=timeout, count=limit)
-            if self.exit_status is not None or (self.stop_at_entry and self.reached_entry):
+            timeout = int((self.deadline - time.monotonic()) * 1_000_000)
+            if timeout <= 0:
                 return
             queue = self.workqueue
             item = queue.take() if queue is not None else None
-            if item is None:
+            if item is not None:
+                thread = self.prepare_worker(queue, item, initial)
+            elif self.ready:
+                thread = self.ready.popleft()
+                if thread.startup is not None:
+                    self.cpu.context_restore(initial)
+                    self.load_thread_start(*thread.startup)
+                    thread.startup = None
+                else:
+                    self.cpu.context_restore(thread.context)
+            else:
+                if self.wait_for_guest_wake():
+                    continue
+                semaphores = ', '.join(f'0x{port:x}' for port, sem in self.semaphores.items() if sem.waiters)
+                mutexes = ', '.join(f'0x{addr:x}' for addr, mutex in self.mutexes.items() if mutex.waiters)
+                conditions = ', '.join(f'0x{addr:x}' for addr, cv in self.conditions.items() if cv.waiters)
+                ports = ', '.join(f'0x{waiter.mach_receive.port:x}' for waiter in self.mach_waiters)
+                raise ValueError(f'no runnable guest threads; semaphores [{semaphores}], '
+                                 f'mutexes [{mutexes}], conditions [{conditions}], Mach ports [{ports}]')
+
+            self.thread = thread
+            pending_wake = self.event_waiters or self.thread_deadlines()
+            quantum = min(limit, THREAD_QUANTUM) if self.ready or pending_wake else limit
+            self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
+            if self.exit_status is not None or self.reached_receive or (self.stop_at_entry and self.reached_entry):
                 return
-            context = self.cpu.context_save()
-            while item is not None:
-                timeout = int((deadline - time.monotonic()) * 1_000_000)
-                if timeout <= 0:
-                    raise ValueError('guest exceeded its time limit while dispatching work')
-                self.run_worker(queue, item, limit, timeout)
-                if self.exit_status is not None:
+            thread.context = self.cpu.context_save()
+            thread.entry = self.cpu.reg_read(UC_ARM_REG_PC) | bool(self.cpu.reg_read(UC_ARM_REG_CPSR) & 0x20)
+            if thread.terminated:
+                continue
+            if thread.returned:
+                queue.idle.append(thread)
+            elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.condition or thread.mach_receive):
+                self.ready.append(thread)
+
+            queue = self.workqueue
+            if len(self.ready) == 1 and self.ready[0] is thread and not pending_wake and quantum == limit:
+                if queue is None or not any(queue.pending):
                     return
-                item = queue.take()
-            self.cpu.context_restore(context)
-            entry = self.cpu.reg_read(UC_ARM_REG_PC)
-            entry |= bool(self.cpu.reg_read(UC_ARM_REG_CPSR) & 0x20)
 
-    def run_worker(self, queue, item, limit, timeout):
-        if queue.stack_base is None:
-            queue.stack_base = self.map_anonymous(
-                PAGE + WORKER_STACK_SIZE + queue.pthread_size, UC_PROT_READ | UC_PROT_WRITE,
-            )
-            self.cpu.mem_protect(queue.stack_base, PAGE, 0)
-            queue.port = self.allocate_port()
-            self.send_rights[queue.port] = 1
-            self.thread_port = queue.port
-            self.cpu.cpr_write(15, 0, 13, 0, 3, 0, False, 0)
+    def wake_event_waiters(self):
+        now = time.monotonic()
+        for thread in tuple(self.event_waiters):
+            try:
+                value = thread.event_wait.poll(self.cpu, now)
+                if value is None:
+                    continue
+                error = False
+            except OSError as exc:
+                value, error = exc.errno, True
+            except UcError:
+                value, error = errno.EFAULT, True
+            self.write_bsd_result(thread.context, value, error)
+            thread.event_wait = None
+            self.event_waiters.remove(thread)
+            self.ready.append(thread)
+            self.log(f'kevent resumed guest thread {thread.tid} -> {value}')
+
+    def wait_for_guest_wake(self):
+        deadlines = [self.deadline]
+        backends = set()
+        for thread in self.event_waiters:
+            wait = thread.event_wait
+            if wait.deadline is not None:
+                deadlines.append(wait.deadline)
+            backends.add(wait.queue.fileno())
+        deadlines.extend(self.thread_deadlines())
+        if not backends and len(deadlines) == 1:
+            return False
+        timeout = max(0, min(deadlines) - time.monotonic())
+        if backends:
+            with closing(select.kqueue()) as poller:
+                changes = [select.kevent(fd, select.KQ_FILTER_READ, select.KQ_EV_ADD) for fd in backends]
+                poller.control(changes, len(backends), timeout)
         else:
-            self.thread_port = queue.port
-            self.cpu.context_restore(queue.idle_context)
+            time.sleep(timeout)
+        return True
 
-        stack = queue.stack_base + PAGE
-        pthread = stack + WORKER_STACK_SIZE
-        arguments = (pthread, queue.port, stack, item, int(queue.idle_context is not None), 0)
-        for register, value in zip(REG_ARGS, arguments):
+    def thread_deadlines(self):
+        deadlines = [thread.condition_deadline for condition in self.conditions.values()
+                     for _, thread in condition.waiters if thread.condition_deadline is not None]
+        deadlines.extend(waiter.mach_receive.deadline for waiter in self.mach_waiters
+                         if waiter.mach_receive.deadline is not None)
+        return deadlines
+
+    def expire_conditions(self):
+        now = time.monotonic()
+        for addr, condition in tuple(self.conditions.items()):
+            for waiter in tuple(condition.waiters):
+                _, thread = waiter
+                if thread.condition_deadline is None or thread.condition_deadline > now:
+                    continue
+                condition.waiters.remove(waiter)
+                suffix = 0x100 if not condition.waiters and not condition.preposted else 0
+                self.resume_condition(thread, errno.ETIMEDOUT | suffix, True)
+            if not condition.waiters and not condition.preposted:
+                del self.conditions[addr]
+
+    def prepare_worker(self, queue, item, initial):
+        reused = bool(queue.idle)
+        if reused:
+            thread = queue.idle.pop()
+            self.cpu.context_restore(thread.context)
+        else:
+            self.cpu.context_restore(initial)
+            stack = self.reserve_thread_stack(WORKER_STACK_SIZE, queue.pthread_size)
+            thread = self.new_thread()
+            thread.stack_base = stack
+            queue.workers += 1
+
+        pthread = thread.stack_base + WORKER_STACK_SIZE
+        registers = (pthread, thread.port, thread.stack_base, item, int(reused), 0)
+        self.load_thread_start(pthread, registers, reset_tls=not reused)
+        thread.entry = queue.entry
+        thread.returned = False
+        self.log(f'work queue dispatch entry=0x{queue.entry:08x}, item=0x{item:08x}, thread={thread.tid}')
+        return thread
+
+    def new_thread(self):
+        port = self.allocate_port()
+        self.send_rights[port] = 1
+        thread = GuestThread(self.next_tid, port)
+        self.next_tid += 1
+        return thread
+
+    def reserve_thread_stack(self, size, pthread_size):
+        guard = self.map_anonymous(PAGE + size + pthread_size, UC_PROT_READ | UC_PROT_WRITE)
+        self.cpu.mem_protect(guard, PAGE, 0)
+        return guard + PAGE
+
+    def load_thread_start(self, stack, registers, *, reset_tls=True):
+        if reset_tls:
+            self.cpu.cpr_write(15, 0, 13, 0, 3, 0, False, 0)
+        for register, value in zip(REG_ARGS, registers):
             self.cpu.reg_write(register, value)
-        self.cpu.reg_write(UC_ARM_REG_SP, pthread - 16)
+        self.cpu.reg_write(UC_ARM_REG_SP, (stack - 16) & -16)
         self.cpu.reg_write(UC_ARM_REG_LR, 0)
-        queue.running = True
-        queue.returned = False
-        self.log(f'work queue dispatch entry=0x{queue.entry:08x}, item=0x{item:08x}')
-        try:
-            self.cpu.emu_start(queue.entry, 0, timeout=timeout, count=limit)
-            if not queue.returned and self.exit_status is None:
-                raise ValueError('guest work-queue callback stopped before returning')
-            queue.idle_context = self.cpu.context_save()
-        finally:
-            queue.running = False
-            self.thread_port = THREAD_PORT
+
+    def create_thread(self, function, argument, stack, pthread, flags):
+        if self.thread_registration is None or not self.thread_registration[0] or not function:
+            return errno.EINVAL, True
+        trampoline, _, pthread_size = self.thread_registration[:3]
+        if flags & PTHREAD_START_CUSTOM:
+            if stack < 32 or not pthread:
+                return errno.EINVAL, True
+            stack_top = stack
+        else:
+            if stack < PAGE:
+                return errno.EINVAL, True
+            stack_top = self.reserve_thread_stack(stack, pthread_size) + stack
+            pthread = stack_top
+        thread = self.new_thread()
+        thread.entry = trampoline
+        thread.startup = (stack_top, (pthread, thread.port, function, argument, stack, flags))
+        self.ready.append(thread)
+        self.log(f'BSD bsdthread_create(function=0x{function:x}) -> thread {thread.tid}')
+        self.cpu.emu_stop()
+        return pthread, False
+
+    def terminate_thread(self, address, size, port, semaphore):
+        if size and address:
+            if address % PAGE or address + size > 2**32:
+                return errno.EINVAL, True
+            try:
+                self.cpu.mem_unmap(address, (size + PAGE - 1) & -PAGE)
+            except UcError:
+                return errno.EINVAL, True
+        if semaphore:
+            self.semaphore_trap(-33, semaphore)
+        if port and self.send_rights[port]:
+            self.send_rights[port] -= 1
+        self.log(f'BSD bsdthread_terminate(thread={self.thread.tid})')
+        self.thread.terminated = True
+        self.cpu.emu_stop()
+        return 0, False
 
     def main_entry(self, cpu, address, size, data):
         self.reached_entry = True
@@ -342,9 +575,15 @@ class Emulator:
                 result, error = self.bsd(syscall, args)
             except OSError as exc:
                 result, error = exc.errno, True
-            status = cpu.reg_read(UC_ARM_REG_CPSR) & ~(1 << 29)
-            cpu.reg_write(UC_ARM_REG_CPSR, status | (int(error) << 29))
+            self.write_bsd_result(cpu, result, error)
+            return
         cpu.reg_write(UC_ARM_REG_R0, result)
+
+    @staticmethod
+    def write_bsd_result(registers, result, error):
+        status = registers.reg_read(UC_ARM_REG_CPSR) & ~(1 << 29)
+        registers.reg_write(UC_ARM_REG_CPSR, status | (int(error) << 29))
+        registers.reg_write(UC_ARM_REG_R0, result)
 
     def bsd(self, syscall, args):
         match syscall:
@@ -355,9 +594,10 @@ class Emulator:
                 return 0, False
             case 3 | 396:
                 fd, address, count = args[:3]
-                if fd not in self.files:
+                file = self.files.get(fd)
+                if file is None or isinstance(file, EventQueue):
                     return errno.EBADF, True
-                data = self.files[fd].read(min(count, MAX_IO))
+                data = file.read(min(count, MAX_IO))
                 self.cpu.mem_write(address, bytes(data))
                 self.log(f'BSD read(fd={fd}, len={count}) -> {len(data)}')
                 return len(data), False
@@ -377,7 +617,7 @@ class Emulator:
                 self.log(f'BSD open({name!r}, 0x{flags:x})')
                 if flags & ~0x01000004:  # O_CLOEXEC | O_NONBLOCK
                     return errno.EROFS, True
-                fd = next((number for number in range(3, 259) if number not in self.files), None)
+                fd = self.free_fd()
                 if fd is None:
                     return errno.EMFILE, True
                 if name in ('/dev/random', '/dev/urandom'):
@@ -399,21 +639,21 @@ class Emulator:
                 return 42, False
             case 24 | 25 | 43 | 47:
                 return 501, False
-            case 48:
+            case 48 | 329:
                 how, new, old = args[:3]
                 if old:
-                    self.cpu.mem_write(old, struct.pack('<I', self.signal_mask))
+                    self.cpu.mem_write(old, struct.pack('<I', self.thread.signal_mask))
                 if new:
                     mask, = struct.unpack('<I', self.cpu.mem_read(new, 4))
                     if how == 1:  # SIG_BLOCK
-                        self.signal_mask |= mask
+                        self.thread.signal_mask |= mask
                     elif how == 2:  # SIG_UNBLOCK
-                        self.signal_mask &= ~mask
+                        self.thread.signal_mask &= ~mask
                     elif how == 3:  # SIG_SETMASK
-                        self.signal_mask = mask
+                        self.thread.signal_mask = mask
                     else:
                         return errno.EINVAL, True
-                    self.signal_mask &= ~((1 << (9 - 1)) | (1 << (17 - 1)))
+                    self.thread.signal_mask &= ~((1 << (9 - 1)) | (1 << (17 - 1)))
                 self.log('BSD sigprocmask()')
                 return 0, False
             case 73:
@@ -461,13 +701,29 @@ class Emulator:
                 return self.sysctl(*args[:6])
             case 294:
                 return self.shared_region(args[0])
+            case 301 | 302:
+                return self.psynch_mutex(syscall, *args[:6])
+            case 303 | 304 | 305 | 312:
+                return self.psynch_condition(syscall, args)
             case 327:
                 self.log('BSD issetugid() -> 0')
+                return 0, False
+            case 331:  # __disable_threadsignal
+                self.thread.signals_disabled = True
+                self.log(f'BSD __disable_threadsignal(thread={self.thread.tid})')
                 return 0, False
             case 336:  # proc_info(PROC_INFO_CALL_PIDINFO, pid, PROC_PIDT_SHORTBSDINFO, ...)
                 if len(args) != 7:
                     return errno.EINVAL, True
                 call, pid, flavor, _, _, buffer, capacity = args
+                if (call, flavor) == (5, 2):  # PROC_SELFSET_THREADNAME
+                    if pid != 42:
+                        return errno.EINVAL, True
+                    if capacity > 63:
+                        return errno.ENAMETOOLONG, True
+                    self.thread.name = bytes(self.cpu.mem_read(buffer, capacity)).split(b'\0', 1)[0]
+                    self.log(f'BSD proc_info(thread={self.thread.tid}, name={self.thread.name!r})')
+                    return 0, False
                 if call != 2 or flavor != 13:
                     raise ValueError(f'{self.location(self.trap_pc)}: unsupported proc_info call {call}, flavor {flavor}')
                 if pid != 42:
@@ -499,6 +755,19 @@ class Emulator:
                 struct.pack_into('<I', audit, 16, 4)  # AU_IPv4
                 self.cpu.mem_write(address, bytes(audit))
                 return 0, False
+            case 360:
+                return self.create_thread(*args[:5])
+            case 361:
+                return self.terminate_thread(*args[:4])
+            case 362:  # kqueue
+                fd = self.free_fd()
+                if fd is None:
+                    return errno.EMFILE, True
+                self.files[fd] = EventQueue(self.port_sets, self.mach_port_event)
+                self.log(f'BSD kqueue() -> {fd}')
+                return fd, False
+            case 363 | 369:  # kevent / kevent64
+                return self.kevent(syscall, args)
             case 366:
                 if self.thread_registration is not None or not 0 < args[2] <= 64 * 1024:
                     return errno.EINVAL, True
@@ -525,17 +794,16 @@ class Emulator:
                     if not item or priority >= 4:
                         return errno.EINVAL, True
                     queue.add(item, priority)
-                    if not queue.running:
-                        self.cpu.emu_stop()
+                    self.cpu.emu_stop()
                     return 0, False
-                if action == 4 and queue.running:  # WQOPS_THREAD_RETURN
-                    queue.returned = True
+                if action == 4 and self.thread.stack_base:  # WQOPS_THREAD_RETURN
+                    self.thread.returned = True
                     self.cpu.emu_stop()
                     return 0, False
                 raise ValueError(f'{self.location(self.trap_pc)}: unsupported work queue operation {action}')
             case 372:  # thread_selfid (64-bit result)
                 self.cpu.reg_write(UC_ARM_REG_R1, 0)
-                return (1 if self.thread_port == THREAD_PORT else 2), False
+                return self.thread.tid, False
             case 381:
                 self.log(f'BSD __mac_syscall({self.cstring(args[0])!r}, op={args[1]}) -> ENOSYS')
                 return errno.ENOSYS, True
@@ -544,10 +812,151 @@ class Emulator:
         registers = ', '.join(f'0x{value:x}' for value in args[:4])
         raise ValueError(f'{self.location(self.trap_pc)}: unsupported BSD syscall {syscall} ({registers})')
 
+    def free_fd(self):
+        return next((number for number in range(3, 259) if number not in self.files), None)
+
+    def psynch_mutex(self, syscall, addr, lock, unlock, _, __, flags):
+        if not addr or addr % 4:
+            return errno.EINVAL, True
+        lock &= PTHREAD_SEQ_MASK
+        unlock &= PTHREAD_SEQ_MASK
+        first_fit = bool(flags & PTHREAD_MUTEX_FIRSTFIT)
+        mutex = self.mutexes.setdefault(addr, MutexWait())
+
+        def grant(sequence):
+            # Sequence numbers wrap at 24 bits. The forward distance is relative
+            # to the generation being granted, not to zero.
+            generations = [sequence] + [number for number, _ in mutex.waiters]
+            latest = max(generations, key=lambda number: (number - sequence) & PTHREAD_SEQ_MASK)
+            return latest | PTHREAD_MUTEX_GRANTED
+
+        if syscall == 301:  # psynch_mutexwait
+            if mutex.prepost is not None and (first_fit or lock == mutex.prepost):
+                mutex.prepost = None
+                return grant(lock), False
+            if not first_fit and any(number == lock for number, _ in mutex.waiters):
+                return errno.EBUSY, True
+            self.thread.mutex = addr
+            mutex.waiters.append((lock, self.thread))
+            self.log(f'BSD psynch_mutexwait(0x{addr:x}, gen=0x{lock:x}) blocked thread {self.thread.tid}')
+            self.cpu.emu_stop()
+            return 0, False
+
+        next_generation = (unlock + PTHREAD_SEQ_INC) & PTHREAD_SEQ_MASK
+        for index, (number, thread) in enumerate(mutex.waiters):
+            if first_fit or number == next_generation:
+                del mutex.waiters[index]
+                self.write_bsd_result(thread.context, grant(number), False)
+                thread.mutex = 0
+                self.ready.append(thread)
+                self.log(f'BSD psynch_mutexdrop(0x{addr:x}) woke thread {thread.tid}')
+                if not mutex.waiters and mutex.prepost is None:
+                    del self.mutexes[addr]
+                return 0, False
+        mutex.prepost = lock if first_fit else next_generation
+        return (lock | PTHREAD_MUTEX_PREPOST if first_fit else 0), False
+
+    def psynch_condition(self, syscall, args):
+        if len(args) != 7:
+            return errno.EINVAL, True
+        addr, sequence, _, arg3, arg4, arg5, arg6 = args
+        if not addr or addr % 4:
+            return errno.EINVAL, True
+        sequence &= PTHREAD_SEQ_MASK
+        if syscall == 305:  # psynch_cvwait
+            # The ARM wrapper reserves four words and copies the first
+            # three stack operands to r4-r6. The tail remains on the stack.
+            tail = self.cpu.reg_read(UC_ARM_REG_SP) + 28
+            flags, seconds, nanoseconds = struct.unpack('<IqI', self.cpu.mem_read(tail, 16))
+            nanoseconds &= 0x3FFFFFFF
+            if seconds < 0 or nanoseconds >= 1_000_000_000:
+                return errno.EINVAL, True
+            if arg4:  # Release the mutex as part of registering the wait.
+                _, error = self.psynch_mutex(302, arg4, arg5, arg6, 0, 0, flags)
+                if error:
+                    return errno.EINVAL, True
+            condition = self.conditions.setdefault(addr, ConditionWait())
+            if sequence in condition.preposted:
+                condition.preposted.remove(sequence)
+                return PTHREAD_SEQ_INC | (CV_CLEARED if not condition.preposted else CV_PREPOSTED), False
+            self.thread.condition = addr
+            if seconds or nanoseconds:
+                self.thread.condition_deadline = time.monotonic() + seconds + nanoseconds / 1_000_000_000
+            condition.waiters.append((sequence, self.thread))
+            self.log(f'BSD psynch_cvwait(0x{addr:x}) blocked thread {self.thread.tid}')
+            self.cpu.emu_stop()
+            return 0, False
+
+        condition = self.conditions.setdefault(addr, ConditionWait())
+        if syscall == 312:  # psynch_cvclrprepost
+            prepost_end = arg5 & PTHREAD_SEQ_MASK
+            condition.preposted = {number for number in condition.preposted
+                                   if (prepost_end - number) & PTHREAD_SEQ_MASK >= 0x80000000}
+            return 0, False
+        broadcast = syscall == 303
+        previous = (arg4 if broadcast else arg3) & PTHREAD_SEQ_MASK
+        target = 0 if broadcast else arg4
+        span = (sequence - previous) & PTHREAD_SEQ_MASK
+        if span >= 0x80000000 or (broadcast and span > MAX_WORKERS * PTHREAD_SEQ_INC):
+            return errno.EINVAL, True
+        waiters = [waiter for waiter in condition.waiters
+                   if 0 < (waiter[0] - previous) & PTHREAD_SEQ_MASK <= span
+                   and (not target or waiter[1].port == target)]
+        waiters.sort(key=lambda waiter: (waiter[0] - previous) & PTHREAD_SEQ_MASK)
+        if not broadcast:
+            waiters = waiters[:1]
+        for waiter in waiters:
+            condition.waiters.remove(waiter)
+            self.resume_condition(waiter[1], 0, False)
+        if broadcast:
+            granted = {number for number, _ in waiters}
+            condition.preposted.update((previous + step) & PTHREAD_SEQ_MASK
+                                       for step in range(PTHREAD_SEQ_INC, span + 1, PTHREAD_SEQ_INC)
+                                       if ((previous + step) & PTHREAD_SEQ_MASK) not in granted)
+        elif not waiters and span and not target:
+            condition.preposted.add(sequence)
+        state = CV_PREPOSTED if condition.preposted else CV_CLEARED if not condition.waiters else 0
+        return len(waiters) * PTHREAD_SEQ_INC | state, False
+
+    def resume_condition(self, thread, value, error):
+        self.write_bsd_result(thread.context, value, error)
+        self.log(f'BSD psynch_cvar(0x{thread.condition:x}) woke thread {thread.tid}')
+        thread.condition = 0
+        thread.condition_deadline = None
+        self.ready.append(thread)
+
+    def kevent(self, syscall, args):
+        layout = KEVENT32 if syscall == 363 else KEVENT64
+        fixed = 6 if syscall == 363 else 7
+        if len(args) < fixed:
+            return errno.EINVAL, True
+        fd, changes, change_count, events, event_count = args[:5]
+        queue = self.files.get(fd)
+        if not isinstance(queue, EventQueue):
+            return errno.EBADF, True
+        try:
+            count = queue.submit(self.cpu, layout, changes, change_count, events, event_count,
+                                 args[fixed - 1], self.log)
+        except UcError:
+            return errno.EFAULT, True
+        except ValueError as exc:
+            raise ValueError(f'{self.location(self.trap_pc)}: {exc}') from exc
+        if isinstance(count, EventWait):
+            self.thread.event_wait = count
+            self.event_waiters.append(self.thread)
+            self.cpu.emu_stop()
+            self.log(f'kevent(fd={fd}) blocked thread {self.thread.tid}')
+            return 0, False
+        self.log(f'BSD {"kevent" if syscall == 363 else "kevent64"}(fd={fd}) -> {count}')
+        return count, False
+
     def map_anonymous(self, length, protection):
         size = (length + PAGE - 1) & -PAGE
         start = self.next_mapping
         if not size or start + size > 0x70000000:
+            for file in self.files.values():
+                if isinstance(file, EventQueue):
+                    file.vm_pressure()
             raise OSError(errno.ENOMEM, 'guest mapping space exhausted')
         self.cpu.mem_map(start, size, protection)
         self.next_mapping += size
@@ -589,17 +998,73 @@ class Emulator:
         self.next_port += 4
         return port
 
+    def allocate_receive_right(self):
+        port = self.allocate_port()
+        self.receive_rights[port] = MachPort()
+        return port
+
+    def load_bootstrap_services(self, executable):
+        if self.root is None:
+            return
+        folder = self.guest_path('/System/Library/LaunchDaemons')
+        for path in folder.glob('*.plist'):
+            try:
+                safe_path = self.guest_path('/System/Library/LaunchDaemons/' + path.name)
+                with safe_path.open('rb') as source:
+                    job = plistlib.load(source)
+                if not isinstance(job, dict):
+                    continue
+                arguments = job.get('ProgramArguments') or ['']
+                if job.get('Program', arguments[0]) != executable:
+                    continue
+                for name in job.get('MachServices', {}):
+                    self.bootstrap_services[name.encode()] = 0
+            except (OSError, plistlib.InvalidFileException):
+                continue
+
+    def move_port_member(self, member, group):
+        if member not in self.receive_rights or (group and group not in self.port_sets):
+            return 4  # KERN_INVALID_ARGUMENT
+        old_group = self.port_memberships.pop(member, None)
+        if old_group is not None:
+            self.port_sets[old_group].remove(member)
+        if group:
+            self.port_sets[group].add(member)
+            self.port_memberships[member] = group
+        self.log(f'Mach port_move_member(0x{member:x}, 0x{group:x})')
+        return 0
+
+    def destroy_port(self, name):
+        if name in self.port_sets:
+            for member in self.port_sets.pop(name):
+                del self.port_memberships[member]
+        elif name in self.receive_rights:
+            self.move_port_member(name, 0)
+            del self.receive_rights[name]
+            for service, port in self.bootstrap_services.items():
+                if port == name:
+                    self.bootstrap_services[service] = 0
+        elif name not in self.send_rights:
+            return 15  # KERN_INVALID_NAME
+        else:
+            return 17  # KERN_INVALID_RIGHT for kernel-owned ports
+        self.send_rights.pop(name, None)
+        self.log(f'Mach port_destroy(0x{name:x})')
+        return 0
+
     def mach(self, trap, args):
+        if trap == -26:  # mach_reply_port creates a receive right on every call.
+            port = self.allocate_receive_right()
+            self.log(f'Mach mach_reply_port() -> 0x{port:x}')
+            return port
         ports = {
-            -26: ('mach_reply_port', REPLY_PORT),
-            -27: ('thread_self', self.thread_port),
+            -27: ('thread_self', self.thread.port),
             -28: ('task_self', TASK_PORT),
             -29: ('host_self', HOST_PORT),
         }
         if trap in ports:
             name, port = ports[trap]
-            if trap != -26:
-                self.send_rights[port] += 1
+            self.send_rights[port] += 1
             self.log(f'Mach {name}() -> 0x{port:x}')
             return port
         if trap == -3:
@@ -608,13 +1073,18 @@ class Emulator:
             return ticks & 0xFFFFFFFF
         if trap == -16:  # _kernelrpc_mach_port_allocate_trap
             task, right, output = args[:3]
-            if task != TASK_PORT or right != 1:  # MACH_PORT_RIGHT_RECEIVE
+            if task != TASK_PORT or right not in (1, 3):
                 return 4
-            port = self.allocate_port()
-            self.receive_rights[port] = 0
+            if right == 1:  # MACH_PORT_RIGHT_RECEIVE
+                port = self.allocate_receive_right()
+            else:  # MACH_PORT_RIGHT_PORT_SET
+                port = self.allocate_port()
+                self.port_sets[port] = set()
             self.cpu.mem_write(output, struct.pack('<I', port))
-            self.log(f'Mach port_allocate(receive) -> 0x{port:x}')
+            self.log(f'Mach port_allocate(right={right}) -> 0x{port:x}')
             return 0
+        if trap == -17:  # _kernelrpc_mach_port_destroy_trap
+            return self.destroy_port(args[1]) if args[0] == TASK_PORT else 4
         if trap == -18:  # _kernelrpc_mach_port_deallocate_trap
             task, port = args[:2]
             self.log(f'Mach port_deallocate(task=0x{task:x}, port=0x{port:x})')
@@ -633,6 +1103,8 @@ class Emulator:
                 return 15
             self.send_rights[port] += delta
             return 0
+        if trap == -20:  # _kernelrpc_mach_port_move_member_trap
+            return self.move_port_member(*args[1:3]) if args[0] == TASK_PORT else 4
         if trap == -21:  # _kernelrpc_mach_port_insert_right_trap
             task, name, port, disposition = args[:4]
             if task != TASK_PORT or name != port or port not in self.receive_rights or disposition != 20:
@@ -644,34 +1116,162 @@ class Emulator:
             self.cpu.mem_write(args[0], struct.pack('<2I', 1, 1))
             return 0
         if trap == -31:
-            return self.mach_msg(*args[:5])
-        if trap == -33 and args[0] in self.semaphores:  # semaphore_signal
-            self.semaphores[args[0]] += 1
-            return 0
-        if trap == -36 and self.semaphores.get(args[0], 0) > 0:  # semaphore_wait
-            self.semaphores[args[0]] -= 1
-            return 0
+            return self.mach_msg(*args[:6])
+        if trap in (-33, -36):
+            return self.semaphore_trap(trap, args[0])
         registers = ', '.join(f'0x{value:x}' for value in args[:4])
         raise ValueError(f'{self.location(self.trap_pc)}: unsupported Mach trap {trap} ({registers})')
 
-    def mach_msg(self, address, options, send_size, receive_size, receive_name):
-        if options != SEND_RECEIVE or send_size < MSG_HEADER.size:
-            self.log(f'Mach mach_msg(options=0x{options:x}, send={send_size}, receive={receive_size})')
-            return 0x10000002  # MACH_SEND_INVALID_DATA
-        if receive_name != REPLY_PORT:
-            return 0x10004002  # MACH_RCV_INVALID_NAME
-        bits, _, remote, local, _, message_id = MSG_HEADER.unpack(
-            self.cpu.mem_read(address, MSG_HEADER.size)
-        )
-        # The send side takes the byte count from the trap, not msgh_size in user memory.
-        size = send_size
-        self.log(f'Mach mach_msg(id={message_id}, remote=0x{remote:x}, local=0x{local:x}, size={size})')
-        if remote not in (HOST_PORT, TASK_PORT, BOOTSTRAP_PORT, self.thread_port,
-                          SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT):
-            return 0x10000003  # MACH_SEND_INVALID_DEST
-        if bits != 0x1513 or local != receive_name:
-            return 0x10000002
+    def semaphore_trap(self, trap, port):
+        semaphore = self.semaphores.get(port)
+        if semaphore is None:
+            return 4  # KERN_INVALID_ARGUMENT
+        if trap == -36:  # semaphore_wait
+            if semaphore.count:
+                semaphore.count -= 1
+            else:
+                self.thread.semaphore = port
+                semaphore.waiters.append(self.thread)
+                self.log(f'Mach semaphore_wait(0x{port:x}) blocked thread {self.thread.tid}')
+                self.cpu.emu_stop()
+        elif semaphore.waiters:  # semaphore_signal with a queued waiter
+            thread = semaphore.waiters.popleft()
+            thread.semaphore = 0
+            self.ready.append(thread)
+            self.log(f'Mach semaphore_signal(0x{port:x}) woke thread {thread.tid}')
+        else:
+            semaphore.count += 1
+        return 0
 
+    def mach_msg(self, address, options, send_size, receive_size, receive_name, timeout):
+        supported = (MACH_SEND | MACH_SEND_TIMEOUT | MACH_RECEIVE | MACH_RECEIVE_LARGE
+                     | MACH_RECEIVE_TIMEOUT | 0x03000000)
+        if options & ~supported or not options & (MACH_SEND | MACH_RECEIVE):
+            self.log(f'Mach mach_msg unsupported options=0x{options:x}')
+            return MACH_SEND_INVALID_DATA if options & MACH_SEND else MACH_RCV_INVALID_DATA
+        if options & MACH_SEND:
+            if not MSG_HEADER.size <= send_size <= MAX_IO or send_size % 4:
+                return MACH_SEND_INVALID_DATA
+            try:
+                data = bytes(self.cpu.mem_read(address, send_size))
+            except UcError:
+                return MACH_SEND_INVALID_DATA
+            error = self.send_mach_message(data)
+            if error:
+                return error
+        if not options & MACH_RECEIVE:
+            return 0
+        deadline = time.monotonic() + timeout / 1000 if options & MACH_RECEIVE_TIMEOUT else None
+        wait = MachReceive(receive_name, address, receive_size, options, deadline)
+        result = self.receive_mach_message(wait, time.monotonic(), self.thread)
+        if result is not None:
+            if result:
+                self.log(f'Mach mach_msg receive port=0x{receive_name:x} -> 0x{result:x}')
+            if self.reached_receive:
+                self.cpu.emu_stop()
+            return result
+        self.thread.mach_receive = wait
+        self.mach_waiters.append(self.thread)
+        self.log(f'Mach mach_msg(port=0x{receive_name:x}) blocked thread {self.thread.tid}')
+        self.cpu.emu_stop()
+        return 0
+
+    def send_mach_message(self, data):
+        bits, _, remote, local, _, message_id = MSG_HEADER.unpack_from(data)
+        self.log(f'Mach mach_msg(id={message_id}, remote=0x{remote:x}, local=0x{local:x}, '
+                 f'bits=0x{bits:x}, size={len(data)})')
+        port = self.receive_rights.get(remote)
+        if port is not None:
+            if not self.send_rights[remote]:
+                return MACH_SEND_INVALID_DEST
+            complex_body = bits & 0x80000000
+            if bits & 0x7FFFFFFF != 19 or local:  # copy-send destination
+                return MACH_SEND_INVALID_DATA
+            if complex_body and (len(data) < 28 or data[24:28] != bytes(4)):
+                return MACH_SEND_INVALID_DATA  # transferred descriptors are not implemented
+            if len(port.messages) >= port.queue_limit:
+                return MACH_SEND_TIMED_OUT
+            header = MSG_HEADER.pack(complex_body | (17 << 8), len(data), 0, remote, 0, message_id)
+            self.enqueue_mach_message(port, header + data[MSG_HEADER.size:])
+            return 0
+
+        if remote not in (HOST_PORT, TASK_PORT, BOOTSTRAP_PORT, self.thread.port,
+                          SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT, IO_MASTER_PORT):
+            return MACH_SEND_INVALID_DEST
+        if bits != 0x1513 or local not in self.receive_rights:
+            return MACH_SEND_INVALID_DATA
+        reply = self.mig_reply(remote, local, message_id, data[MSG_HEADER.size:])
+        if reply is None:
+            return MACH_SEND_INVALID_DATA
+        self.enqueue_mach_message(self.receive_rights[local], reply)
+        return 0
+
+    def enqueue_mach_message(self, port, message):
+        port.messages.append((self.message_sequence, message))
+        self.message_sequence += 1
+
+    def mach_mailbox(self, name):
+        if name in self.port_sets:
+            members = (self.receive_rights[member] for member in self.port_sets[name])
+            return min((port for port in members if port.messages),
+                       key=lambda port: port.messages[0][0], default=None)
+        return self.receive_rights.get(name)
+
+    def mach_port_event(self, name):
+        port = self.mach_mailbox(name)
+        if port is None or not port.messages:
+            return None
+        sequence, message = port.messages[0]
+        return sequence, struct.unpack_from('<I', message, 12)[0]
+
+    def receive_mach_message(self, wait, now, thread):
+        if wait.port in self.port_memberships:
+            return MACH_RCV_IN_SET
+        if wait.port not in self.receive_rights and wait.port not in self.port_sets:
+            return MACH_RCV_INVALID_NAME
+        port = self.mach_mailbox(wait.port)
+        if port is None or not port.messages:
+            return MACH_RCV_TIMED_OUT if wait.deadline is not None and now >= wait.deadline else None
+        _, message = port.messages[0]
+        trailer_level = (wait.options >> 24) & 3
+        trailer_words = (2, 3, 5, 13)[trailer_level]
+        trailer_fields = (port.sequence, 501, 501, 501, 501, 501, 501, 42, 0, 0, 0)
+        trailer = struct.pack(f'<{trailer_words}I', 0, trailer_words * 4, *trailer_fields[:trailer_words - 2])
+        try:
+            if wait.capacity < len(message) + len(trailer):
+                if not wait.options & MACH_RECEIVE_LARGE:
+                    port.messages.popleft()
+                    port.sequence += 1
+                if wait.capacity >= 8:
+                    self.cpu.mem_write(wait.address + 4, struct.pack('<I', len(message)))
+                return MACH_RCV_TOO_LARGE
+            self.cpu.mem_write(wait.address, message + bytes(-len(message) % 4) + trailer)
+        except UcError:
+            return MACH_RCV_INVALID_DATA
+        port.messages.popleft()
+        port.sequence += 1
+        message_id, = struct.unpack_from('<i', message, 20)
+        self.log(f'Mach received id={message_id} on guest thread {thread.tid} ({thread.name!r})')
+        if (message_id, thread.name) == self.stop_on_receive:
+            self.reached_receive = True
+            print(f'reached Mach receive {message_id} on {thread.name.decode(errors="replace")}')
+        return 0
+
+    def wake_mach_waiters(self):
+        now = time.monotonic()
+        for thread in tuple(self.mach_waiters):
+            result = self.receive_mach_message(thread.mach_receive, now, thread)
+            if result is None:
+                continue
+            if result == MACH_RCV_INVALID_NAME:
+                result = MACH_RCV_PORT_DIED
+            thread.context.reg_write(UC_ARM_REG_R0, result)
+            thread.mach_receive = None
+            self.mach_waiters.remove(thread)
+            self.ready.append(thread)
+            self.log(f'Mach mach_msg resumed thread {thread.tid} -> 0x{result:x}')
+
+    def mig_reply(self, remote, local, message_id, data):
         reply_bits = 18 << 8  # the reply receive right
         route = (remote, message_id)
         ports = {
@@ -679,9 +1279,9 @@ class Emulator:
             (HOST_PORT, HOST_GET_CLOCK_SERVICE): {0: SYSTEM_CLOCK_PORT, 1: CALENDAR_CLOCK_PORT},
         }
         if route in ports:
-            if size != 36:
-                return 0x10000002
-            ndr, selector = struct.unpack('<8sI', self.cpu.mem_read(address + 24, 12))
+            if len(data) != 12:
+                return None
+            ndr, selector = struct.unpack('<8sI', data)
             port = ports[route].get(selector)
             if ndr != NDR or port is None:
                 payload = NDR + struct.pack('<i', 4)
@@ -689,38 +1289,101 @@ class Emulator:
                 reply_bits |= 0x80000000
                 # One inline port descriptor with a transferred send right.
                 payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
+        elif route == (HOST_PORT, HOST_GET_IO_MASTER):
+            if data:
+                return None
+            self.send_rights[IO_MASTER_PORT] += 1
+            reply_bits |= 0x80000000
+            payload = struct.pack('<IIIHBB', 1, IO_MASTER_PORT, 0, 0, 17, 0)
+        elif route == (TASK_PORT, 3201):  # mach_port_type
+            if len(data) != 12:
+                return None
+            ndr, name = struct.unpack('<8sI', data)
+            rights = (int(bool(self.send_rights[name])) << 16) | (int(name in self.receive_rights) << 17)
+            rights |= int(name in self.port_sets) << 19
+            if ndr != NDR:
+                payload = NDR + struct.pack('<i', 4)
+            elif not rights:
+                payload = NDR + struct.pack('<i', 15)
+            else:
+                payload = NDR + struct.pack('<2I', 0, rights)
+        elif route == (TASK_PORT, 3205):  # mach_port_destroy
+            if len(data) != 12:
+                return None
+            ndr, port = struct.unpack('<8sI', data)
+            result = self.destroy_port(port) if ndr == NDR else 4
+            payload = NDR + struct.pack('<i', result)
+        elif route == (TASK_PORT, 3212):  # mach_port_move_member
+            if len(data) != 16:
+                return None
+            ndr, member, group = struct.unpack('<8s2I', data)
+            result = self.move_port_member(member, group) if ndr == NDR else 4
+            payload = NDR + struct.pack('<i', result)
+        elif route == (TASK_PORT, 3218):  # mach_port_set_attributes
+            if len(data) < 20:
+                return None
+            ndr, name, flavor, count = struct.unpack_from('<8s3I', data)
+            port = self.receive_rights.get(name)
+            limit = struct.unpack_from('<I', data, 20)[0] if len(data) == 24 else 0
+            if ndr == NDR and port is not None and flavor == 1 and count == 1 and len(data) == 24 and limit <= 1024:
+                port.queue_limit = limit
+                payload = NDR + struct.pack('<i', 0)
+            else:
+                payload = NDR + struct.pack('<i', 4)
+        elif remote == BOOTSTRAP_PORT and message_id in (402, 404):
+            if len(data) < 136 or data[:8] != NDR:
+                return None
+            name, terminator, _ = data[8:136].partition(b'\0')
+            if not name or not terminator:
+                return None
+            port = self.bootstrap_services.get(name)
+            self.log(f'MIG bootstrap {message_id} service={name!r}')
+            if port is None or (message_id == 404 and not port):
+                payload = NDR + struct.pack('<i', 1102)  # BOOTSTRAP_UNKNOWN_SERVICE
+            elif message_id == 402 and port:
+                payload = NDR + struct.pack('<i', 1103)  # BOOTSTRAP_SERVICE_ACTIVE
+            else:
+                if message_id == 402:
+                    port = self.allocate_receive_right()
+                    self.bootstrap_services[name] = port
+                    disposition = 16  # MACH_MSG_TYPE_MOVE_RECEIVE
+                else:
+                    self.send_rights[port] += 1
+                    disposition = 17  # MACH_MSG_TYPE_MOVE_SEND
+                reply_bits |= 0x80000000
+                payload = struct.pack('<IIIHBB', 1, port, 0, 0, disposition, 0)
         elif route == (TASK_PORT, TASK_GET_EXCEPTION_PORTS):
-            if size != 36:
-                return 0x10000002
+            if len(data) != 12:
+                return None
             # MIG reserves 32 inline port descriptors. No exception handlers
             # are installed, so all descriptors are null and the count is zero.
             reply_bits |= 0x80000000
             descriptor = struct.pack('<IIHBB', 0, 0, 0, 17, 0)
             payload = struct.pack('<I', 32) + descriptor * 32 + NDR + bytes(4)
         elif route == (TASK_PORT, 3229):  # mach_port_set_context
-            if size != 40:
-                return 0x10000002
-            ndr, port, context = struct.unpack('<8s2I', self.cpu.mem_read(address + 24, 16))
+            if len(data) != 16:
+                return None
+            ndr, port, context = struct.unpack('<8s2I', data)
             if ndr != NDR or port not in self.receive_rights:
                 payload = NDR + struct.pack('<i', 4)
             else:
-                self.receive_rights[port] = context
+                self.receive_rights[port].context = context
                 payload = NDR + struct.pack('<i', 0)
         elif route == (TASK_PORT, SEMAPHORE_CREATE):
-            if size != 40:
-                return 0x10000002
-            ndr, policy, initial = struct.unpack('<8sii', self.cpu.mem_read(address + 24, 16))
+            if len(data) != 16:
+                return None
+            ndr, policy, initial = struct.unpack('<8sii', data)
             if ndr != NDR or policy not in (0, 1) or initial < 0:
                 payload = NDR + struct.pack('<i', 4)
             else:
                 port = self.allocate_port()
-                self.semaphores[port] = initial
+                self.semaphores[port] = Semaphore(initial)
                 reply_bits |= 0x80000000
                 payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
         elif route == (HOST_PORT, HOST_INFO):
-            if size != 40:
-                return 0x10000002
-            ndr, flavor, limit = struct.unpack('<8s2I', self.cpu.mem_read(address + 24, 16))
+            if len(data) != 16:
+                return None
+            ndr, flavor, limit = struct.unpack('<8s2I', data)
             self.log(f'MIG host_info(flavor={flavor}, count={limit})')
             flavors = {
                 1: (1, 1, MEMORY_SIZE, 12, 9, 0, 1, 1, 1, 1, MEMORY_SIZE, 0),
@@ -734,14 +1397,10 @@ class Emulator:
                 payload = NDR + struct.pack(f'<2I{len(data)}I', 0, len(data), *data)
         else:
             payload = NDR + struct.pack('<i', -303)  # MIG_BAD_ID
+            self.log(f'MIG unimplemented request id={message_id}, port=0x{remote:x}')
         size = MSG_HEADER.size + len(payload)
-        trailer = struct.pack('<2I', 0, 8)
-        if receive_size < size + len(trailer):
-            return 0x10004004  # MACH_RCV_TOO_LARGE
-        reply = MSG_HEADER.pack(reply_bits, size, 0, local, 0, message_id + 100) + payload
-        self.cpu.mem_write(address, reply + trailer)
         self.log(f'MIG reply id={message_id + 100}, size={size}')
-        return 0
+        return MSG_HEADER.pack(reply_bits, size, 0, local, 0, message_id + 100) + payload
 
 
 def inspect(image):
@@ -762,7 +1421,10 @@ def main():
     parser.add_argument('--argv0', help='path the guest sees in the process startup stack')
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
-    parser.add_argument('--stop-at-entry', action='store_true', help='stop successfully at the main executable entry')
+    stop = parser.add_mutually_exclusive_group()
+    stop.add_argument('--stop-at-entry', action='store_true', help='stop successfully at the main executable entry')
+    stop.add_argument('--stop-on-receive', nargs=2, metavar=('MSG_ID', 'THREAD_NAME'),
+                      help='stop successfully when the specified guest thread receives a Mach message')
     parser.add_argument('--limit', type=int, default=2_000_000, help='guest instruction limit per execution slice')
     args = parser.parse_args()
     if args.limit < 1:
@@ -779,7 +1441,12 @@ def main():
             raise ValueError(f'interpreter expected: {image.interpreter or "none"} (use --dyld for a dynamic image)')
         if dyld and dyld.file_type != MH_DYLINKER:
             raise ValueError('--dyld requires an MH_DYLINKER image')
-        emulator = Emulator(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry)
+        stop_on_receive = None
+        if args.stop_on_receive:
+            message_id, thread_name = args.stop_on_receive
+            stop_on_receive = int(message_id, 0), thread_name.encode()
+        emulator = Emulator(root=args.root, trace=args.trace, stop_at_entry=args.stop_at_entry,
+                            stop_on_receive=stop_on_receive)
         return emulator.run(image, dyld, [args.argv0 or str(args.image)], args.limit)
     except (ValueError, OSError, UcError) as exc:
         print(f'emu: {exc}', file=sys.stderr)

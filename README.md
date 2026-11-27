@@ -6,14 +6,14 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 
 | 目标 | 结果 |
 | --- | --- |
-| 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、BSD 调用、Mach `host_info` 往返，以及同一个 ARM 工作线程的两次调度和返回 |
+| 自编译的 ARMv7 探针 | 验证 ARM / Thumb-2、事件队列、pthread 同步、Mach 消息和端口集合，以及 ARM 工作线程复用 |
 | 原版 `launchd` | `dyld` 映射原版共享缓存，随后跳到 `launchd` 入口 `0x00001e7c`。继续执行后遇到 BSD 调用 41（`dup`） |
-| 原版 SpringBoard | 进入入口 `0x000040e0`，并执行其 libpthread 工作队列入口 `0x3621109c`。继续运行停在 BSD 调用 362（`kqueue`） |
+| 原版 SpringBoard | 通过 `kqueue` 和 pthread 同步，启动 `com.apple.CoreAnimation.render-server`，其原版线程实际收到了一条 Mach 消息。另一个线程继续启动 IOMobileFramebuffer 路径，在 CoreFoundation 创建 Mach 定时器时遇到未实现的 trap `-91` |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
 
 ![原版 iOS 5 CoreGraphics 来宾帧](docs/coregraphics.png)
 
-SpringBoard 和 launchd 在两个独立的单进程环境里验证。工作队列使用一个协作式来宾工作线程。SpringBoard 主屏幕还需要事件队列、进程间服务及 CoreAnimation、IOSurface 和 IOKit 的窗口显示能力。上图是离屏绘图探针的实际输出。
+SpringBoard 和 launchd 分别运行在独立的来宾进程环境里。每个环境协作调度多个来宾 pthread。显示主屏仍需要实现 IOKit 的显示服务、IOSurface 和窗口输出。上图是离屏绘图探针的实际输出。
 
 ## 在这台 Mac 上复跑
 
@@ -25,7 +25,7 @@ make firmware-smoke FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount ENTRY_FLAG=
 ```
 
-`firmware-smoke` 验证两个原版程序的入口，并把像素校验通过的来宾帧保存到 `build/coregraphics.png`。`make render FIRMWARE_ROOT=…` 可单独生成这张图。最后一条命令让 SpringBoard 继续执行，并输出到达工作队列和后续系统调用的轨迹。临时挂载消失后，可以按下面的步骤重新准备固件。
+`firmware-smoke` 验证两个原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`，并把像素校验通过的探针帧保存到 `build/coregraphics.png`。`make render FIRMWARE_ROOT=…` 可单独生成这张图。最后一条命令让 SpringBoard 继续执行，并输出后续调用的轨迹。临时挂载消失后，可以按下面的步骤重新准备固件。
 
 Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
 
@@ -64,5 +64,6 @@ REA 静态证据 `ev_056ea5746fdc214b207cb200a1ee947a213d5bdd8a9701ee98dfdb2c691
 - 用户提供的 Cyandev 截图展示了 SpringBoard 和设置页面，作者在回复里提到 syscall 和 MIG。搜索了作者公开仓库与相关关键词，暂未发现这个演示对应的源码。公开的 `SimRun` 面向 iOS Simulator 应用。 [Cyandev 的仓库](https://github.com/unixzii?tab=repositories) · [SimRun](https://github.com/unixzii/SimRun)
 - `Telluride` 同时是 iOS 5.0 (9A334) 的固件代号。复现实验用的是 Apple CDN 上的 iPhone3,1 零售恢复包。 [9A334 元数据与根镜像 key](https://theapplewiki.com/wiki/Keys:Telluride_9A334_(iPhone3,1)) · [零售包校验值](https://theapplewiki.com/wiki/Firmware/iPhone/5.x)
 - Apple 历史源码说明了 ARM 启动栈、BSD 调用编号和 Mach 服务消息格式。原版二进制的运行结果来自本地验证。 [dyld 启动汇编](https://github.com/apple-oss-distributions/dyld/blob/dyld-195.5/src/dyldStartup.s) · [BSD 调用表](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/bsd/kern/syscalls.master) · [Mach host 接口](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/osfmk/mach/mach_host.defs) · [Mach task 接口](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/osfmk/mach/task.defs)
+- 事件队列、pthread 同步和 launchd 服务查询参考 Apple 的同期源码。 [XNU 事件队列](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/bsd/kern/kern_event.c) · [pthread 同步](https://github.com/apple-oss-distributions/xnu/blob/xnu-1699.24.8/bsd/kern/pthread_support.c) · [launchd 消息接口](https://github.com/apple-oss-distributions/launchd/blob/launchd-392.18/launchd/src/protocol_jobmgr.defs)
 - touchHLE 的公开目标是运行早期 iOS 应用。另一个项目 a32rt 同样提供 ARM32 Mach-O 执行和原版 `dyld` 启动路径，具备后续参考价值。 [touchHLE](https://github.com/touchHLE/touchHLE) · [a32rt](https://github.com/zw3rk/a32rt)
 - 根镜像格式参考了公开实现的 FileVault v2 头和分块布局。 [libdmg-hfsplus](https://github.com/planetbeing/libdmg-hfsplus/blob/master/dmg/filevault.c)

@@ -1,0 +1,207 @@
+"""iOS 5's ARM kevent layouts and guest-owned event queues."""
+import errno
+import select
+import struct
+import time
+from dataclasses import dataclass
+
+KEVENT32 = struct.Struct('<IhHIiI')
+KEVENT64 = struct.Struct('<QhHIqQQQ')
+TIMESPEC32 = struct.Struct('<ii')
+EVFILT_TIMER = -7
+EVFILT_MACHPORT = -8
+EVFILT_USER = -10
+EVFILT_VM = -12
+EV_ADD = 0x0001
+EV_DELETE = 0x0002
+EV_ENABLE = 0x0004
+EV_DISABLE = 0x0008
+EV_ONESHOT = 0x0010
+EV_CLEAR = 0x0020
+EV_RECEIPT = 0x0040
+EV_DISPATCH = 0x0080
+EV_ERROR = 0x4000
+NOTE_VM_PRESSURE = 0x80000000
+MAX_EVENTS = 1024
+
+
+@dataclass
+class EventWait:
+    queue: 'EventQueue'
+    address: int
+    capacity: int
+    deadline: float | None
+
+    def poll(self, cpu, now):
+        count = self.queue.poll(cpu, self.address, self.capacity)
+        if count or (self.deadline is not None and now >= self.deadline):
+            return count
+        return None
+
+
+@dataclass
+class VMNote:
+    flags: int
+    interest: int
+    udata: int
+    enabled: bool = True
+    pending: int = 0
+
+
+@dataclass
+class MachPortNote:
+    flags: int
+    udata: int
+    enabled: bool = True
+    delivered: int | None = None
+
+
+class EventQueue:
+    def __init__(self, port_sets, mach_event):
+        self.backend = select.kqueue()
+        self.layout = None
+        self.vm_notes = {}
+        self.mach_notes = {}
+        self.port_sets = port_sets
+        self.mach_event = mach_event
+
+    def close(self):
+        self.backend.close()
+
+    def fileno(self):
+        return self.backend.fileno()
+
+    def vm_pressure(self):
+        for note in self.vm_notes.values():
+            note.pending |= note.interest & NOTE_VM_PRESSURE
+
+    def change_vm(self, ident, flags, fflags, udata):
+        current = self.vm_notes.get(ident)
+        if flags & EV_DELETE:
+            if current is None:
+                return errno.ENOENT
+            del self.vm_notes[ident]
+            return 0
+        if flags & EV_ADD:
+            if fflags != NOTE_VM_PRESSURE:
+                return errno.EINVAL
+            current = VMNote((flags | EV_CLEAR) & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH),
+                             fflags, udata)
+            self.vm_notes[ident] = current
+        elif current is None:
+            return errno.ENOENT
+        if flags & EV_ENABLE:
+            current.enabled = True
+        if flags & EV_DISABLE:
+            current.enabled = False
+        return 0
+
+    def change(self, ident, filt, flags, fflags, data, udata, *extensions):
+        if any(extensions):
+            raise ValueError(f'unsupported kevent extensions for filter {filt}')
+        if filt == EVFILT_VM:
+            return self.change_vm(ident, flags, fflags, udata)
+        if filt == EVFILT_MACHPORT:
+            return self.change_mach_port(ident, flags, fflags, udata)
+        # These host filters have scalar identifiers. Other filters need the
+        # guest descriptor, task or Mach-port namespace rather than the host's.
+        if filt not in (EVFILT_TIMER, EVFILT_USER):
+            raise ValueError(f'unsupported kevent filter {filt}')
+        change = select.kevent(ident, filt, flags | EV_RECEIPT, fflags, data, udata)
+        return self.backend.control([change], 1, 0)[0].data
+
+    def change_mach_port(self, ident, flags, fflags, udata):
+        current = self.mach_notes.get(ident)
+        if flags & EV_DELETE:
+            if current is None:
+                return errno.ENOENT
+            del self.mach_notes[ident]
+            return 0
+        if flags & EV_ADD:
+            if fflags or ident not in self.port_sets:
+                return errno.EINVAL if fflags else errno.ENOENT
+            current = MachPortNote(flags & (EV_CLEAR | EV_ONESHOT | EV_DISPATCH), udata)
+            self.mach_notes[ident] = current
+        elif current is None:
+            return errno.ENOENT
+        if flags & EV_ENABLE:
+            current.enabled = True
+        if flags & EV_DISABLE:
+            current.enabled = False
+        return 0
+
+    def submit(self, cpu, layout, changes, change_count, events, event_count, timeout, trace):
+        if change_count > MAX_EVENTS or event_count > MAX_EVENTS:
+            raise OSError(errno.EINVAL, 'invalid kevent count')
+        if (change_count and not changes) or (event_count and not events):
+            raise OSError(errno.EFAULT, 'missing kevent pointer')
+        if self.layout is not None and self.layout is not layout:
+            raise OSError(errno.EINVAL, 'cannot mix kevent and kevent64 on one queue')
+        wait_deadline = None
+        immediate = False
+        if timeout:
+            sec, nsec = TIMESPEC32.unpack(cpu.mem_read(timeout, TIMESPEC32.size))
+            if sec < 0 or not 0 <= nsec < 1_000_000_000:
+                raise OSError(errno.EINVAL, 'invalid kevent timeout')
+            immediate = not (sec or nsec)
+            wait_deadline = time.monotonic() + sec + nsec / 1_000_000_000
+
+        self.layout = layout
+        replies = 0
+        if change_count:
+            raw = cpu.mem_read(changes, change_count * layout.size)
+            for ident, filt, flags, fflags, data, udata, *extensions in layout.iter_unpack(raw):
+                flags &= 0x0FFF  # EV_SYSFLAGS are kernel-owned.
+                trace(f'kevent change ident={ident} filter={filt} flags=0x{flags:x} fflags=0x{fflags:x}')
+                error = self.change(ident, filt, flags, fflags, data, udata, *extensions)
+                if (error or flags & EV_RECEIPT) and replies < event_count:
+                    self.write(cpu, events, replies, (ident, filt, EV_ERROR, fflags, error, udata))
+                    replies += 1
+                elif error:
+                    raise OSError(error, 'kevent change failed')
+        if replies or not event_count:
+            return replies
+        ready = self.poll(cpu, events, event_count)
+        return ready if ready or immediate else EventWait(self, events, event_count, wait_deadline)
+
+    def poll(self, cpu, address, capacity):
+        if self.backend.closed:
+            raise OSError(errno.EBADF, 'closed kqueue')
+        ready = self.backend.control(None, capacity, 0)
+        for index, event in enumerate(ready):
+            fields = (event.ident, event.filter, event.flags & ~EV_RECEIPT, event.fflags, event.data, event.udata)
+            self.write(cpu, address, index, fields)
+        count = len(ready)
+        for ident, note in tuple(self.vm_notes.items()):
+            if count == capacity:
+                break
+            if not (note.enabled and note.pending):
+                continue
+            self.write(cpu, address, count, (ident, EVFILT_VM, note.flags, note.pending, 0, note.udata))
+            count += 1
+            note.pending = 0
+            if note.flags & EV_ONESHOT:
+                del self.vm_notes[ident]
+            elif note.flags & EV_DISPATCH:
+                note.enabled = False
+        for ident, note in tuple(self.mach_notes.items()):
+            if count == capacity:
+                break
+            if not note.enabled or (event := self.mach_event(ident)) is None:
+                continue
+            sequence, member = event
+            if note.flags & EV_CLEAR and note.delivered == sequence:
+                continue
+            self.write(cpu, address, count, (ident, EVFILT_MACHPORT, note.flags, 0, member, note.udata))
+            count += 1
+            note.delivered = sequence
+            if note.flags & EV_ONESHOT:
+                del self.mach_notes[ident]
+            elif note.flags & EV_DISPATCH:
+                note.enabled = False
+        return count
+
+    def write(self, cpu, address, index, fields):
+        if self.layout is KEVENT64:
+            fields += (0, 0)
+        cpu.mem_write(address + index * self.layout.size, self.layout.pack(*fields))
