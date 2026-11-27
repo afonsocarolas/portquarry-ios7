@@ -63,6 +63,7 @@ from guest_trust import (ERR_SEC_NOT_AVAILABLE, ERR_SEC_UNIMPLEMENTED, MAX_TRUST
 from guest_socket import (AF_INET, AF_INET6, AF_LOCAL, MSG_DONTWAIT, NONBLOCK, LocalSocket, NetworkSocket,
                           SocketWait, guest_message_flags, host_message_flags, pack_address, socket_address)
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
+from guest_wifi import GuestWiFi, WIFI_SERVICE
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 from mobile_display import DISPLAY_CLASS, IO_NOT_SUPPORTED, MobileDisplay
 
@@ -2704,6 +2705,9 @@ class Emulator:
         self.installation = GuestInstallation(self.filesystem)
         self.install_port = self.allocate_port()
         self.bootstrap_services[INSTALL_SERVICE] = self.install_port
+        if self.firmware == IOS6 and self.network:
+            self.wifi = GuestWiFi(self, lambda: self.disconnect_guest_network())
+            self.bootstrap_services[WIFI_SERVICE] = self.wifi.port
         self.surfaces = GuestSurfaces(
             lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),
             self.cpu.mem_write,
@@ -3383,6 +3387,8 @@ class Emulator:
         bits, _, remote, local, _, message_id = MSG_HEADER.unpack_from(data)
         self.log(f'Mach mach_msg(id={message_id}, remote=0x{remote:x}, local=0x{local:x}, '
                  f'bits=0x{bits:x}, size={len(data)})')
+        if self.wifi is not None and self.wifi.handles(remote) and self.send_rights[remote]:
+            return self.wifi.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
         if remote == self.install_port and self.send_rights[remote]:
             if self.firmware == IOS6 and bits == 0x80000013 and not local and message_id == INSTALL_XPC_CONNECT:
                 return self.open_installation_xpc_channel(data[MSG_HEADER.size:])
