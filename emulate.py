@@ -3881,6 +3881,24 @@ class Emulator:
             self.send_rights.update(name for name in names if name)
             reply_bits |= 0x80000000
             payload = struct.pack('<IIIBBBB', 1, address, count, 1, 1, 17, 2) + NDR + struct.pack('<I', count)
+        elif route == (TASK_PORT, 3800):  # vm_region
+            if len(data) != 20:
+                return None
+            ndr, address, flavor, count = struct.unpack('<8s3I', data)
+            if ndr != NDR or flavor not in (9, 10) or count < (9 if flavor == 9 else 8):
+                payload = NDR + struct.pack('<I', 4)
+            else:
+                region = next((item for item in self.cpu.mem_regions() if address <= item[1]), None)
+                if region is None:
+                    payload = NDR + struct.pack('<I', 3)
+                else:
+                    low, high, protection = region
+                    maximum = self.vm_max_protection.get(low, UC_PROT_ALL)
+                    basic = struct.pack('<5I', protection, maximum, 1, 0, 0)
+                    basic += struct.pack('<QII' if flavor == 9 else '<III', 0, 0, 0)
+                    reply_bits |= 0x80000000
+                    payload = (struct.pack('<IIIHBB', 1, 0, 0, 0, 17, 0) + NDR
+                               + struct.pack('<3I', low, high - low + 1, len(basic) // 4) + basic)
         elif route == (TASK_PORT, 3808):  # vm_copy
             if len(data) != 20:
                 return None
