@@ -32,14 +32,16 @@ def matching_pixels(pixels, bounds, matches):
 
 
 def shows_home(pixels):
-    # Use four fixed stock icons; date, time, locale text and the wallpaper can vary.
+    # Check fixed stock artwork independently of the date, locale or wallpaper.
     regions = (
-        ((34, 75, 148, 175), lambda r, g, b: g > r + 55 and g > b + 55),       # Messages
-        ((34, 428, 148, 525), lambda r, g, b: r > 160 and g > 140 and min(r, g) > b + 30),  # Notes
-        ((340, 603, 453, 700), lambda r, g, b: b > r + 45 and b > g + 10),       # App Store
-        ((490, 809, 602, 915), lambda r, g, b: r > 140 and r > g + 30 and g > b + 20),  # Music
+        ((34, 75, 148, 175), 2_000, lambda r, g, b: g > r + 55 and g > b + 55),  # Messages
+        ((344, 74, 448, 170), 2_000, lambda r, g, b: r > 160 and g > 105 and r > g + 10 and g > b + 45),  # Photos
+        ((517, 93, 581, 151), 400, lambda r, g, b: 25 < b < 160 and b > r + 20 and b > g + 10),  # Camera
+        ((34, 428, 148, 525), 2_000, lambda r, g, b: r > 160 and g > 140 and min(r, g) > b + 30),  # Notes
+        ((340, 603, 453, 700), 2_000, lambda r, g, b: b > r + 45 and b > g + 10),  # App Store
+        ((490, 809, 602, 915), 2_000, lambda r, g, b: r > 140 and r > g + 30 and g > b + 20),  # Music
     )
-    return all(matching_pixels(pixels, bounds, matches) >= 2_000 for bounds, matches in regions)
+    return all(matching_pixels(pixels, bounds, matches) >= minimum for bounds, minimum, matches in regions)
 
 
 def shows_lock(pixels):
