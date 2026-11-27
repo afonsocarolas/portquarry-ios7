@@ -1311,6 +1311,8 @@ class Emulator:
                 path, _, _, options = args[:4]
                 self.guest_path(self.cstring(path), follow_final=not options & 1).lstat()
                 return 0, False  # The virtual volume has no extended attributes.
+            case 286:  # gettid returns ESRCH when the thread has no identity override.
+                return errno.ESRCH, True
             case 294:
                 return self.shared_region(args[0])
             case 301 | 302:
