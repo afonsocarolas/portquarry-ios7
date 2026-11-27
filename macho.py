@@ -8,6 +8,7 @@ ARM_V6 = 6
 ARM_V7 = 9
 MH_EXECUTE = 2
 MH_DYLINKER = 7
+LC_MAIN = 0x80000028
 PAGE = 4096
 
 HEADER = Struct('<7I')
@@ -76,6 +77,7 @@ def read_image(path):
         raise ValueError(f'{path}: truncated load commands')
 
     segments, entry, interpreter = [], None, None
+    main_offset = None
     offset = HEADER.size
     for _ in range(count):
         if end - offset < 8:
@@ -99,6 +101,10 @@ def read_image(path):
                 registers = ARM_STATE.unpack_from(body, 8)
                 pc, cpsr = registers[-2:]
                 entry = pc | bool(cpsr & 0x20)
+        elif kind == LC_MAIN:
+            if file_type != MH_EXECUTE or len(body) != 16 or main_offset is not None:
+                raise ValueError(f'{path}: invalid LC_MAIN command')
+            main_offset, _ = unpack_from('<2Q', body)
         elif kind == 0xE and len(body) >= 4:  # LC_LOAD_DYLINKER
             string_offset, = unpack_from('<I', body)
             name, terminator, _ = bytes(body[max(0, string_offset - 8):]).partition(b'\0')
@@ -111,4 +117,13 @@ def read_image(path):
                 raise ValueError(f'{path}: Mach-O contains encrypted code')
     if offset != end:
         raise ValueError(f'{path}: load command count does not match the declared size')
+    if main_offset is not None:
+        if entry is not None or interpreter is None:
+            raise ValueError(f'{path}: LC_MAIN requires a dynamic executable without LC_UNIXTHREAD')
+        # dyld 210 adds entryoff to the mapped Mach header, including the ARM Thumb bit.
+        text = next((segment for segment in segments if segment.file_offset == 0
+                     and segment.file_size >= HEADER.size and segment.protection & 4), None)
+        if text is None or not HEADER.size <= (main_offset & ~1) < text.file_size:
+            raise ValueError(f'{path}: LC_MAIN entry is outside the executable header segment')
+        entry = text.address + main_offset
     return Image(path, data, file_type, tuple(segments), entry, interpreter)

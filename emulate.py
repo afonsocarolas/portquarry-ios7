@@ -63,6 +63,7 @@ ARM_THREAD_STATE = (*REG_ARGS, UC_ARM_REG_R7, UC_ARM_REG_R8, UC_ARM_REG_R9, UC_A
                     UC_ARM_REG_R11, UC_ARM_REG_R12, UC_ARM_REG_SP, UC_ARM_REG_LR,
                     UC_ARM_REG_PC, UC_ARM_REG_CPSR)
 COMMPAGE = 0x40000000
+COMMPAGE_IOS6 = 0xFFFF1000
 STACK_TOP = 0x2FD00000
 STACK_SIZE = 1024 * 1024
 MAPPING_START = 0x50000000
@@ -499,7 +500,11 @@ class Emulator:
         stack_prefix = []
         if dyld:
             # Legacy commpage: a zero time snapshot asks libc to use its syscall.
-            self.cpu.mem_map(COMMPAGE, PAGE, UC_PROT_READ)
+            commpage = COMMPAGE_IOS6 if (self.device_info or {}).get('BuildVersion') == '10A403' else COMMPAGE
+            self.cpu.mem_map(commpage, PAGE, UC_PROT_READ)
+            if commpage == COMMPAGE_IOS6:
+                # ARM OSAtomic uses bit 15 for uniprocessor and bits 16–23 for CPU count.
+                self.cpu.mem_write(commpage + 0x20, struct.pack('<I', (1 << 16) | (1 << 15)))
             self.map_image(dyld)
             start_image = dyld
             stack_prefix.append(main.header_address)
@@ -2630,8 +2635,13 @@ class Emulator:
     def mach(self, trap, args):
         if trap == -11:  # _kernelrpc_vm_allocate_trap
             return self.vm_allocate(*args[:4])
-        if trap == -13:  # _kernelrpc_vm_deallocate_trap
-            task, address, length = args[:3]
+        if trap in (-12, -13):  # mach_vm_deallocate / vm_deallocate
+            task, address = args[:2]
+            if trap == -12:
+                address |= args[2] << 32
+                length = args[3] | args[4] << 32
+            else:
+                length = args[2]
             if task != TASK_PORT or address + length > 2**32:
                 return 4  # KERN_INVALID_ARGUMENT
             if length:

@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from xml.parsers.expat import ExpatError
 from zipfile import BadZipFile, ZipFile
 
-from macho import HEADER, MH_EXECUTE, read_image
+from macho import HEADER, LC_MAIN, MH_EXECUTE, read_image
 
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
 MAX_BUNDLE_BYTES = 1024 * 1024 * 1024
@@ -27,7 +27,6 @@ SIGNATURE_RESOURCES = "_CodeSignature/CodeResources"
 
 LC_ENCRYPTION_INFO = 0x21
 LC_VERSION_MIN_IPHONEOS = 0x25
-LC_MAIN = 0x80000028
 LC_ENCRYPTION_INFO_64 = 0x2C
 LC_BUILD_VERSION = 0x32
 OTHER_OS_COMMANDS = (0x24, 0x2F, 0x30)  # macOS, tvOS, watchOS minimums
@@ -124,11 +123,11 @@ def validate_image(path, target):
             minimum = (packed >> 16, packed >> 8 & 255, packed & 255)
             check_minimum(minimum, target, 'Mach-O')
         elif command == LC_MAIN:
-            raise ValueError('the application uses LC_MAIN, which iOS 5 cannot load')
+            check_minimum((6, 0, 0), target, 'Mach-O LC_MAIN')
         offset += length
 
     if image.entry is None:
-        raise ValueError('the application executable has no legacy ARM entry point')
+        raise ValueError('the application executable has no ARM entry point')
     entry = image.entry & ~1
     if not any(segment.protection & 4
                and segment.address <= entry < segment.address + segment.file_size
