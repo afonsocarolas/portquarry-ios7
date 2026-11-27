@@ -505,6 +505,8 @@ class Emulator:
             if commpage == COMMPAGE_IOS6:
                 # ARM OSAtomic uses bit 15 for uniprocessor and bits 16–23 for CPU count.
                 self.cpu.mem_write(commpage + 0x20, struct.pack('<I', (1 << 16) | (1 << 15)))
+                # libdispatch reads active, physical, and logical CPU counts separately.
+                self.cpu.mem_write(commpage + 0x34, b'\x01\x01\x01')
             self.map_image(dyld)
             start_image = dyld
             stack_prefix.append(main.header_address)
@@ -2292,15 +2294,15 @@ class Emulator:
         self.cpu.mem_write(output, (struct.pack('<I', reported) + fixed + extra)[:capacity])
         return 0, False
 
-    def map_anonymous(self, length, protection, *, shared_pointer=None):
+    def map_anonymous(self, length, protection, *, shared_pointer=None, alignment=PAGE, minimum=0):
         size = (length + PAGE - 1) & -PAGE
-        start = self.next_mapping
+        start = (max(self.next_mapping, minimum) + alignment - 1) & -alignment
         for first, last, _ in sorted(self.cpu.mem_regions()):
             if start > last:
                 continue
             if start + size <= first:
                 break
-            start = last + 1
+            start = (last + alignment) & -alignment
         if not size or start + size > MAPPING_END:
             for file in self.files.values():
                 if isinstance(file, EventQueue):
@@ -2312,6 +2314,30 @@ class Emulator:
             self.cpu.mem_map(start, size, protection)
         self.next_mapping = start + size
         return start
+
+    def map_guest_vm(self, address, size, mask, flags, protection, maximum):
+        flags &= 0x00ffffff  # The upper byte is a Darwin VM allocation tag.
+        if (not size or mask & (mask + 1) or flags & ~1
+                or maximum & ~UC_PROT_ALL or protection & ~maximum):
+            return 4, 0  # KERN_INVALID_ARGUMENT
+        rounded = (size + PAGE - 1) & -PAGE
+        if rounded > MEMORY_SIZE:
+            return 3, 0
+        try:
+            if flags & 1:  # VM_FLAGS_ANYWHERE
+                address = self.map_anonymous(size, protection, alignment=max(mask + 1, PAGE),
+                                             minimum=address)
+            else:
+                address &= -PAGE
+                if not PAGE <= address <= 2**32 - rounded or address & mask:
+                    return 1, 0  # KERN_INVALID_ADDRESS
+                self.cpu.mem_map(address, rounded, protection)
+        except (OSError, UcError):
+            return 3, 0  # KERN_NO_SPACE
+        if maximum != UC_PROT_ALL:
+            self.vm_max_protection.update(dict.fromkeys(range(address, address + rounded, PAGE), maximum))
+        self.log(f'Mach vm_map(size=0x{size:x}, mask=0x{mask:x}) -> 0x{address:x}')
+        return 0, address
 
     def map_shared_memory(self, file, flags, offset, length, protection):
         backing = file.backing
@@ -3054,7 +3080,7 @@ class Emulator:
                     and remote not in self.io_connections):
                 return MACH_SEND_INVALID_DEST
         complex_request = ((remote, message_id) in ((BOOTSTRAP_PORT, 403), (TASK_PORT, SEMAPHORE_DESTROY),
-                                                   (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION))
+                                                   (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION), (TASK_PORT, 3812))
                            or (message_id == 2862 and remote in self.io_services)
                            or (message_id == ADD_INTEREST and remote == self.io_registry.get(POWER_ROOT))
                            or (remote == NOTIFY_PORT and bits & 0x80000000))
@@ -3693,6 +3719,18 @@ class Emulator:
             ndr, source, length, target = struct.unpack('<8s3I', data)
             status = self.vm_copy(source, length, target) if ndr == NDR else 4
             payload = NDR + struct.pack('<I', status)
+        elif route == (TASK_PORT, 3812):  # vm_map
+            if len(data) != 60:
+                return None
+            (count, object_port, _, _, disposition, kind, ndr, address, size, mask, flags,
+             offset, copy, protection, maximum, inheritance) = struct.unpack('<IIIHBB8s9I', data)
+            if count != 1 or kind or disposition not in (17, 19) or ndr != NDR:
+                return None
+            if object_port or offset or copy not in (0, 1) or inheritance not in (0, 1, 2):
+                status, result = 4, 0
+            else:
+                status, result = self.map_guest_vm(address, size, mask, flags, protection, maximum)
+            payload = NDR + (struct.pack('<I', status) if status else struct.pack('<2I', 0, result))
         elif route == (TASK_PORT, 3830):  # vm_purgable_control
             if len(data) != 20:
                 return None
