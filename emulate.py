@@ -152,6 +152,10 @@ SEMAPHORE_DESTROY = 3419
 MEMORY_SIZE = 512 * 1024 * 1024
 MAX_IO = 1024 * 1024
 UNMASKABLE_SIGNALS = (1 << (9 - 1)) | (1 << (17 - 1))
+O_CLOEXEC = 0x01000000
+GUARD_CLOSE = 1 << 0
+GUARD_DUP = 1 << 1
+GUARD_ALL = 0xf
 
 
 class RandomDevice(io.RawIOBase):
@@ -303,6 +307,7 @@ class Emulator:
         self.files = {0: ConsoleDevice(), 1: ConsoleDevice(sys.stdout.buffer), 2: ConsoleDevice(sys.stderr.buffer)}
         self.file_status = {0: 0, 1: 1, 2: 1}
         self.close_on_exec = set()
+        self.guarded_fds = {}
         self.file_locks = {}
         self.fd_locks = {}
         self.cache_base = None
@@ -952,8 +957,18 @@ class Emulator:
                 if isinstance(file, NetworkSocket):
                     return self.socket_io(fd, file, 1, lambda: file.backend.send(data))
                 return file.write(data), False
-            case 5 | 398:
-                name, flags = self.cstring(args[0]), args[1]
+            case 5 | 398 | 441:  # open / open_nocancel / guarded_open_np
+                guard = None
+                if syscall == 441:
+                    path, guard_pointer, guard_flags, flags, creation_mode = args[:5]
+                    if not flags & O_CLOEXEC or not guard_flags & GUARD_DUP or guard_flags & ~GUARD_ALL:
+                        return errno.EINVAL, True
+                    guard, = struct.unpack('<Q', self.cpu.mem_read(guard_pointer, 8))
+                    if not guard:
+                        return errno.EINVAL, True
+                else:
+                    path, flags, creation_mode = args[:3]
+                name = self.cstring(path)
                 self.log(f'BSD open({name!r}, 0x{flags:x})')
                 directory = bool(flags & 0x00100000)  # O_DIRECTORY
                 supported = 0x01100000 | 0x0e0f  # O_{CLOEXEC,DIRECTORY,EXCL,TRUNC,CREAT,APPEND,NONBLOCK,ACCMODE}
@@ -975,7 +990,7 @@ class Emulator:
                             self.check_file_resize(path.stat(), 0)
                         except FileNotFoundError:
                             pass
-                    self.files[fd] = self.filesystem.open_writable(name, flags, args[2])
+                    self.files[fd] = self.filesystem.open_writable(name, flags, creation_mode)
                 elif not directory and name in ('/dev/random', '/dev/urandom'):
                     self.files[fd] = RandomDevice()
                 else:
@@ -990,13 +1005,27 @@ class Emulator:
                     else:
                         return errno.ENOENT, True
                 self.file_status[fd] = flags & 0xf
-                if flags & 0x01000000:
+                if flags & O_CLOEXEC:
                     self.close_on_exec.add(fd)
+                if guard is not None:
+                    self.guarded_fds[fd] = guard, guard_flags
+                    self.log(f'BSD guarded_open_np(fd={fd}, guard flags=0x{guard_flags:x})')
                 return fd, False
-            case 6 | 399:
+            case 6 | 399 | 442:  # close / close_nocancel / guarded_close_np
                 fd = args[0]
+                if syscall == 442:
+                    guard, = struct.unpack('<Q', self.cpu.mem_read(args[1], 8))
                 if fd not in self.files:
                     return errno.EBADF, True
+                if syscall == 442:
+                    record = self.guarded_fds.get(fd)
+                    if record is None:
+                        return errno.EINVAL, True
+                    if guard != record[0]:
+                        return errno.EPERM, True
+                    self.log(f'BSD guarded_close_np(fd={fd})')
+                elif self.guarded_fd_flags(fd) & GUARD_CLOSE:
+                    return errno.EPERM, True
                 self.close_fd(fd)
                 return 0, False
             case 10:  # unlink
@@ -1131,8 +1160,12 @@ class Emulator:
                 original, target = args[:2]
                 if original not in self.files or target >= FD_LIMIT:
                     return errno.EBADF, True
+                if self.guarded_fd_flags(original) & GUARD_DUP:
+                    return errno.EPERM, True
                 if original != target:
                     if target in self.files:
+                        if self.guarded_fd_flags(target) & GUARD_CLOSE:
+                            return errno.EPERM, True
                         self.close_fd(target)
                     self.files[target] = self.files[original]
                     self.file_status[target] = self.file_status[original]
@@ -1568,8 +1601,12 @@ class Emulator:
     def free_fd(self):
         return next((number for number in range(FD_LIMIT) if number not in self.files), None)
 
+    def guarded_fd_flags(self, fd):
+        return self.guarded_fds.get(fd, (0, 0))[1]
+
     def close_fd(self, fd):
         file = self.files.pop(fd)
+        self.guarded_fds.pop(fd, None)
         if isinstance(file, NetworkSocket):
             for queue in set(item for item in self.files.values() if isinstance(item, EventQueue)):
                 queue.close_descriptor(fd)
@@ -1586,6 +1623,8 @@ class Emulator:
         file = self.files.get(original)
         if file is None:
             return errno.EBADF, True
+        if self.guarded_fd_flags(original) & GUARD_DUP:
+            return errno.EPERM, True
         if not 0 <= minimum < FD_LIMIT:
             return errno.EINVAL, True
         fd = next((number for number in range(minimum, FD_LIMIT) if number not in self.files), None)
@@ -1691,6 +1730,8 @@ class Emulator:
         if command == 2:  # F_SETFD
             if arg & 1:
                 self.close_on_exec.add(fd)
+            elif fd in self.guarded_fds:
+                return errno.EPERM, True
             else:
                 self.close_on_exec.discard(fd)
             return 0, False

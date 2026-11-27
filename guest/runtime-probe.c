@@ -48,6 +48,20 @@ static void expect(int truth, int code) {
         guest_exit(code);
 }
 
+static void guarded_file_roundtrip(void) {
+    static const char path[] = "/dev/null";
+    static const u64 guard = 0x1122334455667788ULL;
+    static const u64 other_guard = 0x9922334455667788ULL;
+    const u32 cloexec = 0x01000000;
+    expect(CALL(441, ADDR(path), ADDR(&guard), 0xf, 0, 0) == -1, 140);
+    int fd = CALL(441, ADDR(path), ADDR(&guard), 0xf, cloexec, 0);
+    expect(fd >= 3 && CALL(92, fd, 1, 0) == 1, 141);
+    expect(CALL(41, fd) == -1 && CALL(90, 1, fd) == -1 && CALL(92, fd, 2, 0) == -1, 142);
+    expect(CALL(6, fd) == -1 && CALL(442, fd, ADDR(&other_guard)) == -1, 143);
+    expect(CALL(442, fd, ADDR(&guard)) == 0, 144);
+    expect(CALL(5, ADDR(path), 0, 0) == fd && CALL(6, fd) == 0, 145);
+}
+
 static void event_roundtrip(void) {
     int a = CALL(362, 0);
     int b = CALL(362, 0);
@@ -350,6 +364,7 @@ void start(void) {
     expect(CALL(116, ADDR(timeval), 0) > 1000000000 && !timeval[0] && !timeval[1], 96);
     expect(CALL(-61, 0, 1, 1) == 0, 89);
     expect(CALL(-61, 0, 2, 1) == 0, 90);
+    guarded_file_roundtrip();
     event_roundtrip();
     vm_and_timer_roundtrip();
     mach_timer_roundtrip();
