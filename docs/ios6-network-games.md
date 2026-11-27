@@ -13,7 +13,7 @@ make settings-wifi-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 
 使用 Apple 2012 年的 SimpleURLConnections 示例，在 10A403 中用原版 NSURLConnection 从公网下载并显示图片。固件内置根证书用于验证连接。用相同固件的 Security.framework 检查了有效证书、不可信 CA 和主机名不匹配三种情形。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
 
-原版 Safari 可通过 macOS 启动器或 `window.py --system-app com.apple.mobilesafari --network --open-url URL` 打开。已实测加载本地 HTTP 和 HTTPS 页面、执行 JavaScript，并由原版 UIKit 渲染完整窗口。在 HTTP 测试页中可拖动滚动，再点按链接并显示下一页。常用公网网站的兼容性尚未完整验证。
+原版 Safari 可通过 macOS 启动器或 `window.py --system-app com.apple.mobilesafari --network --open-url URL` 打开。已实测载入公网 `https://example.com/`。在本地 HTTP 和 HTTPS 测试页中已验证原版 WebKit 执行 JavaScript、滚动和链接跳转。其他公网网站的兼容性仍需逐站验证。
 
 构建该示例并启动后，按窗口内的 Get 即可复跑公网取图。
 
