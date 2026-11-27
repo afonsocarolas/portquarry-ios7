@@ -1,4 +1,4 @@
-"""Populate the iOS 5 icon cache from the original app bundle artwork."""
+"""Populate the SpringBoard icon cache from the original app bundle artwork."""
 import ctypes as ffi
 import os
 import struct
@@ -91,6 +91,16 @@ def seed_icon_cache(filesystem, applications, trace):
         bundle = record['Path']
         names = {name.lower(): name for name, _ in filesystem.directory_entries(bundle)}
         candidates = list(RETINA_ICON_NAMES)
+        phone_icons = record.get('CFBundleIcons')
+        primary = phone_icons.get('CFBundlePrimaryIcon') if isinstance(phone_icons, dict) else None
+        declared = primary.get('CFBundleIconFiles') if isinstance(primary, dict) else None
+        if isinstance(declared, list):
+            for name in declared:
+                if not isinstance(name, str) or PurePosixPath(name).name != name:
+                    continue
+                stem = name.lower().removesuffix('.png')
+                if stem.endswith('@2x~iphone'):
+                    candidates.append(f'{stem}.png')
         legacy = record['ApplicationType'] == 'User'
         if legacy:
             declared = record.get('CFBundleIconFiles')
