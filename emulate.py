@@ -167,8 +167,8 @@ class WorkQueue:
         self.idle = []
         self.workers = 0
 
-    def add(self, item, priority):
-        self.pending[priority].append(item)
+    def add(self, item, priority, *, flags=0, count=1):
+        self.pending[priority].extend((item, flags) for _ in range(count))
 
     def take(self):
         if not self.idle and self.workers == MAX_WORKERS:
@@ -744,7 +744,8 @@ class Emulator:
             if not condition.waiters and not condition.preposted:
                 del self.conditions[addr]
 
-    def prepare_worker(self, queue, item, initial):
+    def prepare_worker(self, queue, job, initial):
+        item, flags = job
         reused = bool(queue.idle)
         if reused:
             thread = queue.idle.pop()
@@ -757,7 +758,8 @@ class Emulator:
             queue.workers += 1
 
         pthread = thread.stack_base + WORKER_STACK_SIZE
-        registers = (pthread, thread.port, thread.stack_base, item, int(reused), 0)
+        worker_flags = (flags | (0x20000 if reused else 0)) if flags else int(reused)
+        registers = (pthread, thread.port, thread.stack_base, item, worker_flags, 0)
         self.load_thread_start(pthread, registers, reset_tls=not reused)
         thread.entry = queue.entry
         thread.returned = False
@@ -1456,7 +1458,10 @@ class Emulator:
                 self.log('BSD workq_open()')
                 return 0, False
             case 368:
-                action, item, _, priority = args[:4]
+                action, item, count, priority = args[:4]
+                if action == 0x10:  # WQOPS_QUEUE_NEWSPISUPP, before workq_open
+                    self.log('BSD workq_kernreturn(WQOPS_QUEUE_NEWSPISUPP)')
+                    return 0, False
                 queue = self.workqueue
                 if queue is None:
                     return errno.EINVAL, True
@@ -1465,6 +1470,14 @@ class Emulator:
                     if not item or priority >= 4:
                         return errno.EINVAL, True
                     queue.add(item, priority)
+                    self.cpu.emu_stop()
+                    return 0, False
+                if action == 0x20:  # WQOPS_QUEUE_REQTHREADS
+                    category = priority & ~0x10000
+                    if item or not 1 <= count <= MAX_WORKERS or category >= len(queue.pending):
+                        return errno.EINVAL, True
+                    queue.add(0, category, flags=priority | 0x40000, count=count)  # WQ_FLAG_THREAD_NEWSPI
+                    self.log(f'BSD workq_kernreturn(WQOPS_QUEUE_REQTHREADS, count={count}, priority=0x{priority:x})')
                     self.cpu.emu_stop()
                     return 0, False
                 if action == 4 and self.thread.stack_base:  # WQOPS_THREAD_RETURN
