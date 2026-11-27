@@ -13,6 +13,7 @@ from emulate import Emulator
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
 from guest_input import SYSTEM_EVENT_SERVICE
+from guest_trust import read_trust_anchor
 from macho import read_image
 
 
@@ -47,11 +48,10 @@ def run_app(root, frame, *, bundle=None, trace=False, stop_on_frame=False, input
         executable = bundle.executable
         program = f'{bundle_path}/{executable.name}'
     image = read_image(executable)
-    trust_options = {'trust_anchors': trust_anchors} if trust_anchors else {}
     app = Emulator(root=root, trace=trace, configured=True, frame_path=frame, input_fd=input_fd,
                    stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
                    installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
-                   **trust_options)
+                   trust_anchors=trust_anchors)
     app.shared_memory.seed(CAPABILITIES, capabilities)
     for service in (b'com.apple.CARenderServer', b'com.apple.UIKit.statusbarserver', SYSTEM_EVENT_SERVICE):
         app.bootstrap_services[service] = 0
@@ -85,11 +85,7 @@ def main():
     args.frame.parent.mkdir(parents=True, exist_ok=True)
     try:
         capabilities = None
-        trust_anchors = ()
-        if args.trust_anchor:
-            from guest_trust import read_trust_anchor
-
-            trust_anchors = tuple(cert for path in args.trust_anchor for cert in read_trust_anchor(path))
+        trust_anchors = tuple(cert for path in args.trust_anchor for cert in read_trust_anchor(path))
         if args.capabilities is not None:
             with args.capabilities.open('rb') as source:
                 capabilities = source.read(32 * 1024 + 1)

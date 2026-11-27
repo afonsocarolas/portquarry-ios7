@@ -11,7 +11,7 @@ PortQuarry 是一个 iOS 5 用户态模拟实验。在 Apple Silicon 上，通�
 | 原版 SpringBoard | 从固件识别 34 个系统应用。CoreAnimation 渲染 640 × 960 的开机画面、滑动锁屏和解锁后的主屏。实测可用鼠标拖动原版锁屏滑块，再点主屏上的「设置」 |
 | 原版「设置」 | 接收 SpringBoard 发出的应用启动请求，读取来宾设备能力数据，以 UIKit 的独立运行模式启动固件内的 `Preferences`。实测点开「通用 → 关于本机」，显示 `5.0 (9A334)` |
 | 原版 CoreGraphics | 自编译的动态 ARMv7 程序调用固件共享缓存中的 CoreGraphics，输出一帧 320 × 192 的 RGB 图像、通过像素校验并正常退出 |
-| Apple SimpleURLConnections 1.2（2012） | 从 Apple 原始源码重建 ARMv7 应用。在原版 UIKit 中点按 Get，由 iOS 5 的 NSURLConnection 和 CFNetwork 发起 HTTP 请求，下载并显示测试图像 |
+| Apple SimpleURLConnections 1.2（2012） | 从 Apple 原始源码重建 ARMv7 应用。在原版 UIKit 中点按 Get，由 iOS 5 的 NSURLConnection 和 CFNetwork 通过 HTTP 及 HTTPS 下载并显示测试图像。HTTPS 会拒绝未知 CA 以及主机名不匹配的证书 |
 | iNetHack 1.3（2009） | 从作者公开的原始源码重建 ARMv7 应用。触屏选角色、进入地牢并移动一步，回合从 T:1 变成 T:2 |
 | Touch & Go LITE 1.2（2009） | 从作者授权存档导入原版 ARMv6 IPA，执行到 UIKit 加载资源、创建显示表面。固件的 IOAcceleratorES 无可用设备，游戏区域显示白屏 |
 
@@ -38,7 +38,7 @@ make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT
   ENTRY_FLAG='--frame build/springboard-live.png'
 ```
 
-`firmware-smoke` 验证原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面、SpringBoard 的开机通知、锁屏、独立运行的设置首页和原版 libSystem 的 DNS 解析。`springboard-first-frame`、`springboard-lock-screen` 和 `settings-first-frame` 保存对应流程的第一帧非黑画面并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
+`firmware-smoke` 验证原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面、SpringBoard 的开机通知、锁屏、独立运行的设置首页、原版 libSystem 的 DNS 解析和原版 Security.framework 的证书验证。`springboard-first-frame`、`springboard-lock-screen` 和 `settings-first-frame` 保存对应流程的第一帧非黑画面并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
 
 `make simulator` 在 Mac 窗口显示来宾画面，默认使用已完成首次设置的空白虚拟设备配置。该配置保持虚拟屏幕可见，并关闭自动启动电话和邮件的后台行为。设置只写入临时来宾数据卷。锁屏出现后点窗口下方的 Home，再把滑块拖到底。主屏显示后点按「设置」，等待新来宾进程提交画面。`make settings-simulator` 可在窗口中直接打开原版「设置」。
 
@@ -80,12 +80,15 @@ make app-simulator FIRMWARE_ROOT=/path/to/9A334 APP=build/iNetHack.app
 
 为 `emulate.py`、`system_app.py` 或 `window.py` 加上 `--network`，来宾应用即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。使用 Make 启动应用时可传 `NETWORK=1`。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。当前未实现 Bonjour 服务发现、蜂窝网络和 Wi-Fi 管理。
 
+HTTPS 握手由原版 iOS 5 Secure Transport 处理。来宾通过模拟的 securityd 使用固件内置的根证书校验证书链与主机名。`--trust-anchor CA.pem` 可以为当前来宾额外指定测试 CA。站点需要支持原版客户端提供的 TLS 版本和加密套件。实测历史 Apple 示例可用 TLS 1.0 从本地测试服务器取得 HTTPS 200。
+
 ```sh
 make network-test
 make firmware-dns-test FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
+make firmware-trust-test FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 ```
 
-第一个测试让自编译 ARMv7 客体通过回环网络向宿主发 HTTP 请求并收发 UDP 数据报。第二个测试使用原版 iOS 5 的 `getaddrinfo` 解析 `example.com`。可以用 `DNS_HOST` 指定其他可解析到 IPv4 地址的域名。
+网络探针通过回环网络向宿主发 HTTP 请求并收发 UDP 数据报。DNS 探针使用原版 iOS 5 的 `getaddrinfo` 解析 `example.com`，可用 `DNS_HOST` 指定其他 IPv4 域名。证书探针调用原版 `SecTrustEvaluate`，验证匹配的测试 CA 与主机名，并检查不可信 CA 和错误主机名被拒绝。
 
 ## 准备固件
 

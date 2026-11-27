@@ -3803,6 +3803,8 @@ def main():
         parser.error('--stop-on-frame requires --frame')
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error('--timeout must be finite and positive')
+    if args.trust_anchor and not args.network:
+        parser.error('--trust-anchor requires --network')
     try:
         trust_anchors = tuple(cert for path in args.trust_anchor for cert in read_trust_anchor(path))
         image = read_image(args.image)
