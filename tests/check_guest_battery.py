@@ -16,7 +16,9 @@ from guest_power import Battery, add_battery_arguments
 NDR = bytes.fromhex('0000000001000000')
 BATTERY_MATCH = b'<dict><key>IOProviderClass</key><string>IOPMPowerSource</string></dict>'
 SPRINGBOARD_PREFERENCES = '/var/mobile/Library/Preferences/com.apple.springboard.plist'
+SPRINGBOARD_EXECUTABLE = 'System/Library/CoreServices/SpringBoard.app/SpringBoard'
 SHOW_BATTERY_PERCENTAGE = 'SBShowBatteryPercentage'
+SHOW_RAW_BATTERY_LEVEL = 'SBShowBatteryLevel'
 
 
 def counted_string(value):
@@ -120,6 +122,12 @@ def check_battery(root, firmware, battery, *, level, connected=False, charge_cap
     runtime.configure_guest()
     preferences = plistlib.loads(runtime.guest_path(SPRINGBOARD_PREFERENCES).read_bytes())
     assert preferences.get(SHOW_BATTERY_PERCENTAGE, False) is battery.show_percentage
+    assert SHOW_RAW_BATTERY_LEVEL not in preferences
+    runtime.configure_springboard_battery(root / 'SpringBoard')
+    assert plistlib.loads(runtime.guest_path(SPRINGBOARD_PREFERENCES).read_bytes()) == preferences
+    runtime.configure_springboard_battery(root / SPRINGBOARD_EXECUTABLE)
+    assert plistlib.loads(runtime.guest_path(SPRINGBOARD_PREFERENCES).read_bytes()) == (
+        preferences | {SHOW_RAW_BATTERY_LEVEL: True})
     runtime.filesystem.close()
 
 
@@ -148,9 +156,10 @@ with TemporaryDirectory(prefix='portquarry-battery-test-') as temporary:
     check_battery(root, IOS6, Battery(100, 'charging'), level=100, connected=True, charge_capable=True, full=True)
     original.write_bytes(plistlib.dumps({'originalSetting': True, SHOW_BATTERY_PERCENTAGE: False}))
     runtime = Emulator(root=root, battery=Battery(show_percentage=True))
-    runtime.configure_battery_percentage()
+    runtime.load_device_info()
+    runtime.configure_springboard_battery(root / SPRINGBOARD_EXECUTABLE)
     preferences = plistlib.loads(runtime.guest_path(SPRINGBOARD_PREFERENCES).read_bytes())
-    assert preferences == {'originalSetting': True, SHOW_BATTERY_PERCENTAGE: True}
+    assert preferences == {'originalSetting': True, SHOW_BATTERY_PERCENTAGE: True, SHOW_RAW_BATTERY_LEVEL: True}
     assert plistlib.loads(original.read_bytes()) == {'originalSetting': True, SHOW_BATTERY_PERCENTAGE: False}
     runtime.filesystem.close()
 

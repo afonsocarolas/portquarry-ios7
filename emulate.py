@@ -628,8 +628,7 @@ class Emulator:
             if (self.firmware == IOS6 and self.process_name == b'SpringBoard'
                     and self.frame is not None and not self.stop_at_entry):
                 self.seed_launch_services_store(dyld, limit)
-        elif self.firmware is not None and self.process_name == b'SpringBoard' and self.power.battery.show_percentage:
-            self.configure_battery_percentage()
+        self.configure_springboard_battery(main.path)
         self.map_image(main)
         start_image = main
         stack_prefix = []
@@ -3098,7 +3097,10 @@ class Emulator:
         if self.process_name == b'SpringBoard' and self.frame is not None:
             seed_icon_cache(self.filesystem, self.installation.all_applications(), self.log)
 
-    def configure_battery_percentage(self):
+    def configure_springboard_battery(self, executable):
+        if (self.firmware is None or executable.name != 'SpringBoard'
+                or executable.resolve() != self.guest_path('/System/Library/CoreServices/SpringBoard.app/SpringBoard')):
+            return
         path = '/var/mobile/Library/Preferences/com.apple.springboard.plist'
         try:
             with self.guest_path(path).open('rb') as source:
@@ -3107,7 +3109,11 @@ class Emulator:
             preferences = {}
         if not isinstance(preferences, dict):
             raise ValueError('invalid SpringBoard preferences')
-        preferences['SBShowBatteryPercentage'] = True
+        # The virtual gauge already reports capacity on a 0–100 scale. Select the
+        # stock display's raw-capacity path independently of percentage visibility.
+        preferences['SBShowBatteryLevel'] = True
+        if self.power.battery.show_percentage:
+            preferences['SBShowBatteryPercentage'] = True
         with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
             plistlib.dump(preferences, preference)
 
