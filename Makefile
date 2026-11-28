@@ -200,6 +200,7 @@ test: demo build/workqueue-probe build/runtime-probe network-test
 	uv run --with unicorn==2.1.4 python tests/check_guest_workspace.py
 	uv run python tests/check_mobile_display.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_battery.py
+	uv run --with unicorn==2.1.4 python tests/check_guest_wallpaper_bridge.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_status_bar.py
 	uv run python tests/check_guest_notify.py
 

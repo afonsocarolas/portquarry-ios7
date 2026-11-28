@@ -324,13 +324,15 @@ class Emulator:
                  workspace_frame_directory=None,
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
                  host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False, battery=Battery(),
-                 data_volume=None):
+                 data_volume=None, wallpaper_directory=None):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
         self.cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.cpu.reg_write(UC_ARM_REG_CPSR, 0x10)  # user mode, ARM state
         self.filesystem = GuestFiles(root, data_volume=data_volume)
+        self.wallpaper_directory = (Path(wallpaper_directory).expanduser().resolve()
+                                    if wallpaper_directory is not None else None)
         self.installed_apps = installed_apps
         self.app_home = app_home
         self.guest_environment = tuple(guest_environment)
@@ -485,6 +487,15 @@ class Emulator:
         self.log(f'mapped {image.path.name} @ 0x{image.header_address:08x}')
 
     def guest_path(self, name, *, follow_final=True):
+        if self.wallpaper_directory is not None:
+            base = self.filesystem.base_path(name, follow_final=follow_final)
+            wallpaper_root = self.root / 'private/var/mobile/Library/SpringBoard'
+            if base.parent == wallpaper_root and base.name in {
+                    'LockBackground.cpbitmap', 'HomeBackground.cpbitmap',
+                    'LockBackgroundThumbnail.jpg', 'HomeBackgroundThumbnail.jpg'}:
+                candidate = self.wallpaper_directory / base.relative_to(self.root)
+                if (candidate.is_file() and candidate.resolve().is_relative_to(self.wallpaper_directory)):
+                    return candidate
         return self.filesystem.path(name, follow_final=follow_final)
 
     def cstring(self, address):
@@ -5134,6 +5145,7 @@ def main():
     add_battery_arguments(parser)
     parser.add_argument('--launch-control-fd', type=int, help=argparse.SUPPRESS)
     parser.add_argument('--workspace-frame-directory', type=Path, help=argparse.SUPPRESS)
+    parser.add_argument('--wallpaper-directory', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--installed-app', type=Path, action='append', default=[], metavar='BUNDLE',
                         help='expose a prepared .app bundle to the guest installation service')
     stop = parser.add_mutually_exclusive_group()
@@ -5155,6 +5167,8 @@ def main():
         parser.error('--trust-anchor requires --network')
     if args.workspace_frame_directory is not None and args.launch_control_fd is None:
         parser.error('--workspace-frame-directory requires desktop launch control')
+    if args.wallpaper_directory is not None and args.root is None:
+        parser.error('--wallpaper-directory requires a mounted firmware root')
     try:
         trust_anchors = tuple(cert for path in args.trust_anchor for cert in read_trust_anchor(path))
         image = read_image(args.image)
@@ -5179,6 +5193,8 @@ def main():
                        trust_anchors=trust_anchors, host_gles1=args.host_gles1, host_openal=args.host_openal,
                        host_audioqueue=args.host_audioqueue,
                        battery=Battery(args.battery_level, args.battery_state, args.battery_percentage))
+        if args.wallpaper_directory is not None:
+            options['wallpaper_directory'] = args.wallpaper_directory
         if args.installed_app:
             from guest_app_bundle import inspect_app
 
