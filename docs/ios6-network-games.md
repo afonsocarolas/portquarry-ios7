@@ -7,9 +7,10 @@
 ```sh
 make settings-simulator FIRMWARE_ROOT=/path/to/10A403/mount NETWORK=1
 make settings-wifi-smoke FIRMWARE_ROOT=/path/to/10A403/mount
+make firmware-wifi-persistence-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
-原版「设置」的 Wi-Fi 开关实测开启、关闭、恢复开启。`NETWORK=1` 授权当前来宾使用 Mac 的网络，新启动的授权会话默认开启。关闭开关会断开来宾路由使用的 TCP、UDP 和 DNS 套接字。Wi-Fi 状态属于当前来宾会话，独立启动的应用有自己的网络授权和状态。物理 Wi-Fi 选网尚未实现。
+原版「设置」的 Wi-Fi 开关实测开启、关闭、恢复开启。`NETWORK=1` 授权来宾使用 Mac 的网络；持久化设备首次启动时 Wi-Fi 默认开启，之后开关状态保存在设备数据目录中。关闭开关会断开来宾路由使用的 TCP、UDP 和 DNS 套接字。同一设备数据目录中独立启动的应用会读到保存的状态。物理 Wi-Fi 选网尚未实现。
 
 使用 Apple 2012 年的 SimpleURLConnections 示例，在 10A403 中用原版 NSURLConnection 从公网下载并显示图片。固件内置根证书用于验证连接。用相同固件的 Security.framework 检查了有效证书、不可信 CA 和主机名不匹配三种情形。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
 
@@ -62,8 +63,8 @@ Flypaper 名称有歧义。Andrea Pace 的 2011 年版是让苍蝇躲障碍的�
 | 功能 | 当前边界 |
 | --- | --- |
 | 主屏启动应用 | 原版锁屏可滑动解锁。已实测从主屏打开「设置」，按 Home 返回，再次打开时保留 Wi-Fi 页面。其他系统应用的主屏启动仍待逐项验证。 |
-| 照片、相机和墙纸 | 独立启动的原版「照片」能打开新建相簿对话框，用原版键盘输入相簿名，并在隔离图库数据库中保存新相簿。使用持久化数据卷重启后，相簿列表显示保存的 `Q`；点入后显示原版空相簿画面。只读文件映射修复后，3.12.14 连续四次完整复跑和 3.14.7 安装包验收均通过；此前曾出现的键盘阶段宿主崩溃及 Save 触摸丢失仍需更长时间复测。取消后立即再次打开对话框与导入照片尚待修复或验证。拍摄照片和「亮度与墙纸」面板尚不可用。 [设置实测](ios6-settings.md) |
-| 网络与服务 | Safari 已加载公网 HTTPS。使用新 TLS、证书或 WebKit 特性的网页需逐站验证。真实 Wi-Fi 选网、蓝牙、蜂窝及 Bonjour 尚未实现。 [来宾联网](../README.md#来宾联网) |
+| 照片、相机和墙纸 | 独立启动的原版「照片」能打开新建相簿对话框，用原版键盘输入相簿名，并在隔离图库数据库中保存新相簿。使用持久化数据卷重启后，相簿列表显示保存的 `Q`；点入后显示原版空相簿画面。只读文件映射修复后，3.12.14 连续四次完整复跑。最新 3.14.7 安装包全套验收曾在键盘输入阶段超时，画面显示键盘和空标题框；测试增加键盘稳定等待后，安装包的照片单项重跑保存成功。键盘触摸和 Save 动作仍需更长时间复测。取消后立即再次打开对话框与导入照片尚待修复或验证。拍摄照片和「亮度与墙纸」面板尚不可用。 [设置实测](ios6-settings.md) |
+| 网络与服务 | Safari 已加载公网 HTTPS。同一持久化设备目录中的 Wi-Fi OFF/ON 跨三次原版「设置」启动得到验证，恢复 ON 后原版 Safari 从该目录完成本地 HTTP 请求、JavaScript 执行和页面绘制。使用新 TLS、证书或 WebKit 特性的网页需逐站验证。真实 Wi-Fi 选网、蓝牙、蜂窝及 Bonjour 尚未实现。 [来宾联网](../README.md#来宾联网) |
 | 系统设置和在线服务 | 通知列表、自动锁定、邮件账户仍缺相应服务。VPN 连接、软件更新和密码锁定仅验证到各自的页面或初始化。App Store 下载和 Game Center 登录未验收。 [设置实测](ios6-settings.md) |
 | 游戏存档和设置保留 | 独立启动时可用 `--data-dir` 保留来宾应用容器。原版 Flappy Bird 两次运行均在同一容器写入 `Documents/score.dat` 和偏好文件；隔离测试卷预置的最高分 `7` 已验证跨次显示与落盘。启动器的独立模式默认保留数据，主屏模式目前仍使用临时容器。 |
 | 安装和分发 | Apple Silicon DMG 可在本机挂载并安装，仍需 Apple 公证、Gatekeeper 和另一台 Mac 上的首次启动验收。 [安装包说明](macos-install.md) |

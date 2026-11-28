@@ -117,6 +117,7 @@ def check(root, output, *, executable=None, environment=None, data_dir=None):
             _, screenshot = wait_for_frame(guest, frame, (('settled New Album dialog and keyboard', shows_new_album),),
                                            45, log_path)
             (output / 'new-album.png').write_bytes(screenshot)
+            time.sleep(2)
             tap(guest, log_path, 16, 295)
             _, screenshot = wait_for_frame(guest, frame, (('typed New Album title', shows_typed_title),), 30, log_path)
             (output / 'typed-title.png').write_bytes(screenshot)

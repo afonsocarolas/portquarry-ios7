@@ -96,6 +96,7 @@ class GuestDataVolume:
         self.owners = {}
         self.removed = set()
         self.app_bundles = set()
+        self.wifi_powered = True
         self.file_views = set()
         self.record_locks = GuestRecordLocks()
         self.closed = False
@@ -124,6 +125,9 @@ class GuestDataVolume:
                     self.app_bundles = {self.root / item for item in saved.get('app_bundles', ())
                                         if Path(item).parts[:2] == ('private', 'var')
                                         and '..' not in Path(item).parts}
+                    if type(saved.get('wifi_powered', True)) is not bool:
+                        raise ValueError('invalid saved guest Wi-Fi power state')
+                    self.wifi_powered = saved.get('wifi_powered', True)
             except BaseException:
                 self.lock.close()
                 self.lock = None
@@ -148,6 +152,7 @@ class GuestDataVolume:
                     'removed': sorted(map(str, self.removed)),
                     'owners': [[*key, *owner] for key, owner in self.owners.items()],
                     'app_bundles': sorted(str(path.relative_to(self.root)) for path in self.app_bundles),
+                    'wifi_powered': self.wifi_powered,
                 }))
                 temporary.replace(state)
             elif self.overlay is not None:

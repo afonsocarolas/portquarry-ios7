@@ -3045,7 +3045,10 @@ class Emulator:
             self.web_bookmarks = GuestWebBookmarks(self.allocate_port())
             self.bootstrap_services[BOOKMARKS_SERVICE] = self.web_bookmarks.port
         if self.firmware == IOS6 and self.network:
-            self.wifi = GuestWiFi(self, self.disconnect_guest_network)
+            volume = self.filesystem.data_volume
+            self.wifi = GuestWiFi(self, self.disconnect_guest_network,
+                                  powered=volume.wifi_powered,
+                                  save_power=lambda powered: setattr(volume, 'wifi_powered', powered))
             self.bootstrap_services[WIFI_SERVICE] = self.wifi.port
         self.surfaces = GuestSurfaces(
             lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),

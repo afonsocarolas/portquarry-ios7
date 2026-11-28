@@ -86,7 +86,7 @@ make app-simulator FIRMWARE_ROOT=/path/to/9A334 APP=build/iNetHack.app
 
 为 `emulate.py`、`system_app.py` 或 `window.py` 加上 `--network`，来宾应用即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。使用 Make 启动应用时可传 `NETWORK=1`。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。
 
-iOS 6 用 `NETWORK=1` 启动时，原版「设置」中的 Wi-Fi 开关控制当前来宾会话的虚拟网络。关闭时断开已建立的来宾 TCP、UDP 和 DNS 套接字。实际流量由 Mac 的现有连接转发。物理 Wi-Fi 扫描和入网、蜂窝网络及 Bonjour 服务发现尚未实现。
+iOS 6 用 `NETWORK=1` 启动时，原版「设置」中的 Wi-Fi 开关控制虚拟网络。使用 `--data-dir` 时，开关状态在重启后保留，同一设备数据目录中的 Safari 等应用也遵守该状态。关闭时断开已建立的来宾 TCP、UDP 和 DNS 套接字。实际流量由 Mac 的现有连接转发。物理 Wi-Fi 扫描和入网、蜂窝网络及 Bonjour 服务发现尚未实现。
 
 HTTPS 握手由原版 iOS 5／6 Secure Transport 处理。来宾通过模拟的 securityd 使用相应固件内置的根证书校验证书链与主机名。`--trust-anchor CA.pem` 可以为当前来宾额外指定测试 CA。站点需要支持原版客户端提供的 TLS 版本和加密套件。已用原版 iOS 6 的 NSURLConnection 从公网下载并显示 HTTPS 图片。详见 [iOS 6 联网与游戏实测](docs/ios6-network-games.md)。
 

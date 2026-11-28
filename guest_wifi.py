@@ -39,12 +39,13 @@ class WiFiClient:
 
 
 class GuestWiFi:
-    def __init__(self, runtime, disconnect):
+    def __init__(self, runtime, disconnect, *, powered=True, save_power=None):
         self.runtime = runtime
         self.disconnect = disconnect
         self.port = runtime.allocate_port()
         self.clients = {}
-        self.powered = True
+        self.powered = powered
+        self.save_power = save_power
 
     def handles(self, port):
         return port == self.port or port in self.clients
@@ -133,6 +134,8 @@ class GuestWiFi:
         if powered == self.powered:
             return 0
         self.powered = bool(powered)
+        if self.save_power is not None:
+            self.save_power(self.powered)
         if not self.powered:
             self.disconnect()
         self.runtime.log(f'MobileWiFi virtual route power {"on" if self.powered else "off"}')
