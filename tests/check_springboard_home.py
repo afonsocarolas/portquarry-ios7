@@ -106,7 +106,7 @@ def slide_to_unlock(guest):
     input_event(guest, 'touch up 245 430')
 
 
-def check(root, output, *, executable=None, environment=None):
+def check(root, output, *, executable=None, environment=None, battery_reference=None):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     locked_frame = output / 'lock.png'
@@ -120,10 +120,21 @@ def check(root, output, *, executable=None, environment=None):
                '--configured', '--battery-level', '73', '--battery-percentage', '--frame', frame,
                '--input-stdin', '--trace', '--limit', '120000000',
                '--timeout', str(GUEST_TIMEOUT), root / SPRINGBOARD.lstrip('/')]
+    reference_glyphs = battery_percentage_glyphs(battery_reference) if battery_reference is not None else None
+
+    def shows_battery(pixels):
+        glyphs = battery_percentage_glyphs(pixels)
+        if len(glyphs) < 200:
+            return False
+        if reference_glyphs is None:
+            return True
+        # Match the stock Settings 73% glyphs across light and dark status bar styles.
+        return len(glyphs & reference_glyphs) >= 0.85 * len(glyphs | reference_glyphs)
+
     with log_path.open('wb') as log, subprocess.Popen(command, env=environment, stdin=subprocess.PIPE,
                                                      stdout=log, stderr=log) as guest:
         try:
-            lock = ('Lock screen', shows_lock)
+            lock = ('Lock screen with battery percentage', lambda pixels: shows_lock(pixels) and shows_battery(pixels))
             home = ('Home', shows_home)
             first, lock_screenshot = wait_for_frame(guest, frame, (lock, home), STARTUP_TIMEOUT, log_path)
             if first == home[0]:
@@ -139,7 +150,7 @@ def check(root, output, *, executable=None, environment=None):
             before_drag = log_path.stat().st_size
             slide_to_unlock(guest)
             home_with_percentage = ('Home with battery percentage',
-                                    lambda pixels: shows_home(pixels) and len(battery_percentage_glyphs(pixels)) >= 200)
+                                    lambda pixels: shows_home(pixels) and shows_battery(pixels))
             _, home_screenshot = wait_for_frame(guest, frame, (home_with_percentage,), UNLOCK_TIMEOUT, log_path)
             wait_for_lock_state(guest, log_path, b'0', from_offset=before_drag)
             home_frame.write_bytes(home_screenshot)

@@ -62,10 +62,11 @@ def main():
                 args.output.mkdir(parents=True, exist_ok=True)
                 output = Path(mkdtemp(prefix='run-', dir=args.output.resolve()))
                 print(f'Firmware smoke evidence: {output}', flush=True)
-                check_installed_settings(executable, firmware, output, home, env)
+                battery_reference = check_installed_settings(executable, firmware, output, home, env)
                 check_safari(firmware, executable, environment=env, diagnostics=output / 'Safari')
                 check_photos(firmware, output / 'Photos', executable=executable, environment=env)
-                check_home(firmware, output / 'Home Screen', executable=executable, environment=env)
+                check_home(firmware, output / 'Home Screen', executable=executable, environment=env,
+                           battery_reference=battery_reference)
             if args.ios6_root.is_file() and firmware.exists():
                 raise ValueError('The iOS firmware image did not detach.')
 
@@ -96,6 +97,7 @@ def check_installed_settings(executable, firmware, output, home, environment):
     check_battery_artwork(low, medium, charging)
     check_battery_percentage(charging, low_text, medium_text)
     print('PASS: installed Settings rendered 12% and 73% battery fill and text, and charging artwork', flush=True)
+    return medium_text
 
 
 if __name__ == '__main__':
