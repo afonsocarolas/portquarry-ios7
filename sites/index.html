@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PortQuarry — original iOS 6 inside an iOS app</title>
+<meta name="description" content="PortQuarry runs the original iOS 6 userland inside an ordinary iOS or macOS app, without JIT.">
+<style>
+  :root {
+    --linen: #44474f;
+    --stripe-a: #c5ccd4;
+    --stripe-b: #cbd2d8;
+    --cell-border: #a9abae;
+    --cell-line: #c8c7cc;
+    --detail: #385487;
+    --label: #000;
+    --group-header: #4c566c;
+    --font: "Helvetica Neue", Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    font-family: var(--font);
+    color: var(--label);
+    /* The grey linen that sat behind folders and Notification Center. */
+    background-color: var(--linen);
+    background-image:
+      repeating-linear-gradient(0deg, rgba(255,255,255,.035) 0 1px, transparent 1px 3px),
+      repeating-linear-gradient(90deg, rgba(0,0,0,.06) 0 1px, transparent 1px 4px),
+      repeating-linear-gradient(90deg, rgba(255,255,255,.025) 0 2px, transparent 2px 7px);
+  }
+  a { color: inherit; }
+  /* One language at a time; the hidden one must win over component display rules. */
+  html:not(.zh) [data-lang="zh"], html.zh [data-lang="en"] { display: none !important; }
+
+  /* Navigation bar */
+  .navbar {
+    position: sticky; top: 0; z-index: 10;
+    height: 44px;
+    display: flex; align-items: center; justify-content: center;
+    background: linear-gradient(#b2bfd0 0%, #8a9db6 50%, #8296b0 50%, #6d84a2 100%);
+    border-top: 1px solid #cdd5df;
+    border-bottom: 1px solid #2d3642;
+    box-shadow: 0 1px 3px rgba(0,0,0,.45);
+  }
+  .navbar h1 {
+    margin: 0; font-size: 20px; font-weight: bold; color: #fff;
+    text-shadow: 0 -1px 0 rgba(0,0,0,.45);
+  }
+  .bar-button {
+    position: absolute; top: 7px; height: 30px; padding: 0 10px;
+    font: bold 12px/28px var(--font); color: #fff; text-decoration: none;
+    text-shadow: 0 -1px 0 rgba(0,0,0,.5);
+    border: 1px solid #2f3b4c; border-radius: 5px;
+    background: linear-gradient(#8ea1bb 0%, #5d7aa0 50%, #4a6a94 50%, #4d6c97 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.3), 0 1px 0 rgba(255,255,255,.25);
+    cursor: pointer;
+  }
+  .bar-button:active { background: linear-gradient(#5d7190, #3a557c); }
+  .bar-button.left { left: 8px; }
+  .bar-button.right { right: 8px; }
+
+  /* Hero on linen */
+  .hero {
+    max-width: 980px; margin: 0 auto; padding: 44px 20px 52px;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 48px; align-items: center;
+  }
+  .hero h2 {
+    margin: 0 0 14px; font-size: 44px; line-height: 1.08; font-weight: bold; color: #fff;
+    text-shadow: 0 -1px 0 rgba(0,0,0,.8), 0 2px 4px rgba(0,0,0,.4);
+    letter-spacing: -.5px;
+  }
+  .hero p {
+    margin: 0 0 26px; font-size: 18px; line-height: 1.5; color: #d9dde4;
+    text-shadow: 0 -1px 0 rgba(0,0,0,.7); max-width: 34em;
+  }
+  .buttons { display: flex; flex-wrap: wrap; gap: 12px; }
+  .glossy {
+    display: inline-block; padding: 0 22px; height: 46px;
+    font: bold 18px/44px var(--font); color: #fff; text-decoration: none;
+    text-shadow: 0 -1px 0 rgba(0,0,0,.5);
+    border: 1px solid #1c2a44; border-radius: 10px;
+    background: linear-gradient(#7fa1e0 0%, #4a79d6 50%, #2f63cf 50%, #3d73dc 100%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 1px 3px rgba(0,0,0,.6);
+  }
+  .glossy:active { filter: brightness(.82); }
+  .glossy.grey {
+    border-color: #22252b;
+    background: linear-gradient(#8e939d 0%, #5e636e 50%, #484d58 50%, #555b67 100%);
+  }
+  .fine { margin-top: 14px; font-size: 13px; color: #aab0bb; text-shadow: 0 -1px 0 rgba(0,0,0,.6); }
+
+  /* A period handset drawn in CSS around a real frame from the guest */
+  .phone {
+    width: 268px; padding: 62px 14px 70px; position: relative; justify-self: center;
+    border-radius: 44px;
+    background: linear-gradient(#1b1b1d, #0a0a0b);
+    border: 3px solid #9ea3aa;
+    box-shadow: inset 0 0 0 2px #2a2b2e, 0 1px 0 rgba(255,255,255,.25), 0 18px 40px rgba(0,0,0,.6);
+  }
+  .phone::before {  /* earpiece */
+    content: ""; position: absolute; top: 30px; left: 50%; width: 50px; height: 7px; margin-left: -25px;
+    border-radius: 4px; background: #2b2c30; box-shadow: inset 0 1px 2px #000, 0 1px 0 rgba(255,255,255,.12);
+  }
+  .home {
+    position: absolute; bottom: 12px; left: 50%; width: 46px; height: 46px; margin-left: -23px;
+    border-radius: 50%; border: 0; padding: 0; cursor: pointer;
+    background: radial-gradient(circle at 50% 30%, #2c2d31, #0c0c0d 70%);
+    box-shadow: inset 0 1px 1px rgba(255,255,255,.18), 0 1px 0 rgba(255,255,255,.1);
+  }
+  .home::after {
+    content: ""; position: absolute; inset: 15px; border: 2px solid #6c6f76; border-radius: 4px;
+  }
+  .screen {
+    display: block; width: 100%; aspect-ratio: 2 / 3; background: #000; overflow: hidden; position: relative;
+  }
+  .screen img {
+    position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity .5s;
+    image-rendering: auto;
+  }
+  .screen img.on { opacity: 1; }
+  .caption {
+    margin: 14px auto 0; text-align: center; font-size: 13px; color: #c3c8d1;
+    text-shadow: 0 -1px 0 rgba(0,0,0,.7); max-width: 268px; min-height: 2.6em;
+  }
+
+  /* Grouped table view */
+  .table {
+    background: repeating-linear-gradient(90deg, var(--stripe-a) 0 5px, var(--stripe-b) 5px 7px);
+    border-top: 1px solid #1f2227; box-shadow: inset 0 3px 6px -2px rgba(0,0,0,.45);
+    padding: 26px 0 40px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 0 12px; }
+  .group-header {
+    margin: 22px 9px 8px; font-size: 17px; font-weight: bold; color: var(--group-header);
+    text-shadow: 0 1px 0 #fff;
+  }
+  .group {
+    margin: 0; padding: 0; list-style: none; background: #f7f7f7;
+    border: 1px solid var(--cell-border); border-radius: 10px;
+    box-shadow: 0 1px 0 #fff;
+    overflow: hidden;
+  }
+  .cell {
+    display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 9px 12px;
+    border-top: 1px solid var(--cell-line);
+  }
+  .cell:first-child { border-top: 0; }
+  .cell .text { flex: 1; min-width: 0; }
+  .cell .title { font-size: 17px; font-weight: bold; }
+  .cell .sub { margin-top: 2px; font-size: 14px; line-height: 1.4; color: #6d6d72; }
+  .cell .value { font-size: 16px; color: var(--detail); white-space: nowrap; text-align: right; }
+  .group-footer {
+    margin: 8px 12px 0; font-size: 14px; line-height: 1.45; color: var(--group-header);
+    text-shadow: 0 1px 0 #fff; text-align: center;
+  }
+  .icon {
+    flex: none; width: 29px; height: 29px; border-radius: 6px; position: relative;
+    display: grid; place-items: center; font-size: 15px; color: #fff; font-weight: bold;
+    box-shadow: inset 0 0 0 1px rgba(0,0,0,.35), 0 1px 0 rgba(255,255,255,.6);
+    text-shadow: 0 -1px 0 rgba(0,0,0,.4);
+  }
+  .icon::after {  /* the gloss arc */
+    content: ""; position: absolute; left: 0; right: 0; top: 0; height: 52%;
+    border-radius: 6px 6px 60% 60% / 6px 6px 30% 30%;
+    background: linear-gradient(rgba(255,255,255,.55), rgba(255,255,255,.12));
+  }
+  .i-blue { background: linear-gradient(#5b9bf0, #1f5fc4); }
+  .i-green { background: linear-gradient(#73d15d, #2e9a2c); }
+  .i-orange { background: linear-gradient(#ffb44a, #f07a12); }
+  .i-grey { background: linear-gradient(#a3a9b3, #5f6672); }
+  .i-purple { background: linear-gradient(#9a7be0, #5a37b3); }
+  .i-red { background: linear-gradient(#f0695e, #c2261c); }
+  .i-teal { background: linear-gradient(#5fd0d8, #1b8f9c); }
+
+  /* The ON / OFF switch */
+  .switch {
+    flex: none; width: 77px; height: 27px; border-radius: 14px; position: relative; overflow: hidden;
+    border: 1px solid #5f6368; font: bold 15px/25px var(--font);
+    box-shadow: inset 0 2px 4px rgba(0,0,0,.35);
+  }
+  .switch.on { background: linear-gradient(#1f5fd0, #5fa0f5); color: #fff; text-shadow: 0 -1px 0 rgba(0,0,0,.4); }
+  .switch.off { background: linear-gradient(#d0d0d0, #f6f6f6); color: #7b7b7b; }
+  .switch span { position: absolute; top: 0; }
+  .switch.on span { left: 13px; }
+  .switch.off span { right: 9px; }
+  .switch::after {
+    content: ""; position: absolute; top: -1px; width: 27px; height: 27px; border-radius: 50%;
+    border: 1px solid #7c7f85; background: linear-gradient(#d6d6d6, #fff);
+    box-shadow: 0 1px 2px rgba(0,0,0,.4);
+  }
+  .switch.on::after { right: -1px; }
+  .switch.off::after { left: -1px; }
+  .badge {
+    flex: none; min-width: 24px; padding: 0 8px; height: 22px; border-radius: 11px;
+    font: bold 13px/20px var(--font); color: #fff; text-align: center;
+    border: 1px solid rgba(0,0,0,.35);
+    background: linear-gradient(#b9bec8, #7f8795); text-shadow: 0 -1px 0 rgba(0,0,0,.35);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.4);
+  }
+
+  /* Figures */
+  .figures { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .figure { padding: 14px 8px; text-align: center; border-left: 1px solid var(--cell-line); }
+  .figure:first-child { border-left: 0; }
+  .figure b { display: block; font-size: 26px; color: var(--detail); letter-spacing: -.5px; }
+  .figure span { display: block; margin-top: 3px; font-size: 13px; line-height: 1.35; color: #6d6d72; }
+
+  /* A yellow legal pad for the commands */
+  .pad {
+    margin-top: 6px; border: 1px solid #8d7a3d; border-radius: 4px; overflow: hidden;
+    background: #fdf6a6 repeating-linear-gradient(transparent 0 27px, #d9cf79 27px 28px);
+    box-shadow: 0 2px 6px rgba(0,0,0,.35);
+  }
+  .pad-top {
+    height: 30px; background: linear-gradient(#8a5a35, #5c3a1f);
+    border-bottom: 1px solid #3c2412; box-shadow: inset 0 1px 0 rgba(255,255,255,.25);
+    font: bold 15px/28px var(--font); color: #f1e3c8; text-align: center; text-shadow: 0 -1px 0 rgba(0,0,0,.6);
+  }
+  .pad pre {
+    margin: 0; padding: 0 16px 0 44px; position: relative; overflow-x: auto;
+    font: 15px/28px "Marker Felt", "Noteworthy", "Comic Sans MS", cursive; color: #3a2f1a;
+  }
+  .pad pre::before {
+    content: ""; position: absolute; left: 32px; top: 0; bottom: 0; width: 3px;
+    border-left: 1px solid #d88; border-right: 1px solid #d88;
+  }
+  .pad .note { color: #8a7a3e; }
+
+  footer {
+    padding: 30px 20px 46px; text-align: center; font-size: 13px; line-height: 1.6; color: #a4aab5;
+    text-shadow: 0 -1px 0 rgba(0,0,0,.6); border-top: 1px solid #1f2227;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.08);
+  }
+  footer p { max-width: 46em; margin: 0 auto 8px; }
+  footer a { color: #d0d5dd; }
+
+  @media (max-width: 760px) {
+    .hero { grid-template-columns: 1fr; gap: 34px; padding-top: 30px; text-align: center; }
+    .hero h2 { font-size: 34px; }
+    .hero p { margin-left: auto; margin-right: auto; }
+    .buttons { justify-content: center; }
+    .figures { grid-template-columns: repeat(2, 1fr); }
+    .figure:nth-child(3) { border-left: 0; }
+    .figure:nth-child(n+3) { border-top: 1px solid var(--cell-line); }
+    .cell .value { white-space: normal; }
+  }
+  @media (prefers-reduced-motion: reduce) { .screen img { transition: none; } }
+</style>
+</head>
+<body>
+
+<header class="navbar">
+  <a class="bar-button left" href="https://github.com/atomsprout/portquarry">GitHub</a>
+  <h1>PortQuarry</h1>
+  <button class="bar-button right" id="language" type="button" aria-label="Switch language">中文</button>
+</header>
+
+<section class="hero">
+  <div>
+    <h2>
+      <span data-lang="en">The original iOS 6, running inside an app.</span>
+      <span data-lang="zh">原版 iOS 6，运行在一个应用里。</span>
+    </h2>
+    <p data-lang="en">PortQuarry runs the unmodified iOS 6.0 userland — dyld, UIKit, CoreAnimation, Settings, Photos — on a modern iPhone or Mac. An ARMv7 interpreter executes the code, a small kernel layer answers its system calls, and nothing is compiled at run time.</p>
+    <p data-lang="zh">PortQuarry 在现代 iPhone 和 Mac 上运行未经修改的 iOS 6.0 用户态程序：dyld、UIKit、CoreAnimation、「设置」、「照片」。ARMv7 解释器执行代码，一个小型内核层应答系统调用，运行时不生成任何机器码。</p>
+    <div class="buttons">
+      <a class="glossy" href="https://github.com/atomsprout/portquarry/releases">
+        <span data-lang="en">Download</span><span data-lang="zh">下载</span>
+      </a>
+      <a class="glossy grey" href="https://github.com/atomsprout/portquarry">
+        <span data-lang="en">Source</span><span data-lang="zh">源码</span>
+      </a>
+    </div>
+    <div class="fine" data-lang="en">iOS 16 or later on arm64 · macOS 13 or later on Apple Silicon · unsigned builds</div>
+    <div class="fine" data-lang="zh">arm64 设备上的 iOS 16 及以上 · Apple Silicon 上的 macOS 13 及以上 · 未签名构建</div>
+  </div>
+
+  <div>
+    <div class="phone">
+      <div class="screen" id="screen" aria-live="polite">
+        <img src="assets/settings.png" class="on" alt="Original iOS 6 Settings"
+             data-en="Settings, a moment after launch" data-zh="「设置」，启动后不久">
+        <img src="assets/general.png" alt="Settings, General page"
+             data-en="General, reached by a touch" data-zh="触摸进入「通用」">
+        <img src="assets/photos.png" alt="Original iOS 6 Photos"
+             data-en="Photos, with its own library service" data-zh="「照片」，由原版图库服务支持">
+        <img src="assets/flappy-menu.png" alt="Flappy Bird title screen"
+             data-en="Flappy Bird 1.2 at 60 frames a second" data-zh="Flappy Bird 1.2，每秒 60 帧">
+        <img src="assets/flappy-ready.png" alt="Flappy Bird, Get Ready"
+             data-en="Get Ready" data-zh="Get Ready">
+        <img src="assets/flappy-over.png" alt="Flappy Bird, Game Over"
+             data-en="Game Over, as expected" data-zh="不出所料，Game Over">
+      </div>
+      <button class="home" id="home" type="button" aria-label="Next screen"></button>
+    </div>
+    <div class="caption" id="caption"></div>
+  </div>
+</section>
+
+<main class="table">
+  <div class="wrap">
+
+    <div class="group-header"><span data-lang="en">Measured</span><span data-lang="zh">实测</span></div>
+    <div class="group figures">
+      <div class="figure"><b>60 fps</b>
+        <span data-lang="en">Flappy Bird on an iPhone 14</span><span data-lang="zh">iPhone 14 上的 Flappy Bird</span></div>
+      <div class="figure"><b>0</b>
+        <span data-lang="en">mismatches in 91.8 million blocks checked against Unicorn</span>
+        <span data-lang="zh">与 Unicorn 对拍 9183 万个代码块的不一致数</span></div>
+      <div class="figure"><b>7 s</b>
+        <span data-lang="en">Settings to first frame on a Mac; 24 s on Unicorn</span>
+        <span data-lang="zh">Mac 上「设置」到首帧；Unicorn 为 24 秒</span></div>
+      <div class="figure"><b>0</b>
+        <span data-lang="en">lines of JIT</span><span data-lang="zh">行 JIT 代码</span></div>
+    </div>
+    <div class="group-footer" data-lang="en">Figures are from 28 November 2026, on firmware 10A403 for the iPhone 4.</div>
+    <div class="group-footer" data-lang="zh">数据测于 2026 年 11 月 28 日，固件为 iPhone 4 的 10A403。</div>
+
+    <div class="group-header"><span data-lang="en">What runs</span><span data-lang="zh">能运行什么</span></div>
+    <ul class="group">
+      <li class="cell"><div class="icon i-grey">⚙</div>
+        <div class="text"><div class="title"><span data-lang="en">Settings</span><span data-lang="zh">设置</span></div>
+          <div class="sub" data-lang="en">Launches, draws and responds to touch on a real iPhone.</div>
+          <div class="sub" data-lang="zh">在实体 iPhone 上启动、绘制并响应触摸。</div></div>
+        <div class="switch on"><span>ON</span></div></li>
+      <li class="cell"><div class="icon i-orange">✿</div>
+        <div class="text"><div class="title"><span data-lang="en">Photos</span><span data-lang="zh">照片</span></div>
+          <div class="sub" data-lang="en">The original library daemon builds its database; albums can be created and reopened.</div>
+          <div class="sub" data-lang="zh">原版图库守护进程建立数据库，可以新建并重新打开相簿。</div></div>
+        <div class="switch on"><span>ON</span></div></li>
+      <li class="cell"><div class="icon i-green">▶</div>
+        <div class="text"><div class="title">Flappy Bird 1.2</div>
+          <div class="sub" data-lang="en">Bring your own decrypted copy. OpenGL ES and OpenAL calls go to the host.</div>
+          <div class="sub" data-lang="zh">需自备未加密的副本。OpenGL ES 和 OpenAL 调用交给宿主。</div></div>
+        <div class="switch on"><span>ON</span></div></li>
+      <li class="cell"><div class="icon i-blue">✦</div>
+        <div class="text"><div class="title">Safari</div>
+          <div class="sub" data-lang="en">Loads pages and runs JavaScript on the Mac; public sites are not yet verified on a phone.</div>
+          <div class="sub" data-lang="zh">在 Mac 上能加载页面并运行 JavaScript；公网页面尚未在手机上验收。</div></div>
+        <div class="badge"><span data-lang="en">Partial</span><span data-lang="zh">部分</span></div></li>
+      <li class="cell"><div class="icon i-purple">▦</div>
+        <div class="text"><div class="title"><span data-lang="en">Home screen</span><span data-lang="zh">主屏</span></div>
+          <div class="sub" data-lang="en">SpringBoard unlocks and launches apps on the Mac. The iOS app starts each app on its own for now.</div>
+          <div class="sub" data-lang="zh">SpringBoard 在 Mac 上可解锁并启动应用。iOS 应用目前逐个独立启动。</div></div>
+        <div class="switch off"><span>OFF</span></div></li>
+    </ul>
+
+    <div class="group-header"><span data-lang="en">How it works</span><span data-lang="zh">工作方式</span></div>
+    <ul class="group">
+      <li class="cell"><div class="icon i-teal">λ</div>
+        <div class="text"><div class="title"><span data-lang="en">An interpreter, not a translator</span><span data-lang="zh">解释执行，不做翻译</span></div>
+          <div class="sub" data-lang="en">ARM, Thumb-2, VFPv3 and NEON are decoded and executed one instruction at a time, in Rust. iOS forbids generating code, so there is none.</div>
+          <div class="sub" data-lang="zh">ARM、Thumb-2、VFPv3 和 NEON 由 Rust 逐条解码执行。iOS 禁止生成代码，所以这里没有。</div></div></li>
+      <li class="cell"><div class="icon i-red">⌁</div>
+        <div class="text"><div class="title"><span data-lang="en">Only the kernel is replaced</span><span data-lang="zh">只替换内核</span></div>
+          <div class="sub" data-lang="en">System calls, Mach ports and a handful of daemons are answered by a small layer. Everything above them is the firmware's own code.</div>
+          <div class="sub" data-lang="zh">系统调用、Mach 端口和少数守护进程由一个小型层应答。其上的一切都是固件自己的代码。</div></div></li>
+      <li class="cell"><div class="icon i-blue">≡</div>
+        <div class="text"><div class="title"><span data-lang="en">Checked against a reference</span><span data-lang="zh">与参照实现对拍</span></div>
+          <div class="sub" data-lang="en">Every block Unicorn runs can be replayed by the interpreter and compared, register by register and byte by byte.</div>
+          <div class="sub" data-lang="zh">Unicorn 执行的每个代码块都可以由解释器重放，再逐寄存器、逐字节比较。</div></div></li>
+      <li class="cell"><div class="icon i-grey">◍</div>
+        <div class="text"><div class="title"><span data-lang="en">The firmware stays read-only</span><span data-lang="zh">固件保持只读</span></div>
+          <div class="sub" data-lang="en">Guest writes land in a separate data volume. You supply the firmware; the project does not distribute it.</div>
+          <div class="sub" data-lang="zh">来宾的写入落在单独的数据卷。固件由你提供，项目不分发固件。</div></div></li>
+    </ul>
+
+    <div class="group-header"><span data-lang="en">Try it</span><span data-lang="zh">试一试</span></div>
+    <div class="pad">
+      <div class="pad-top"><span data-lang="en">Notes</span><span data-lang="zh">备忘录</span></div>
+<pre data-lang="en"><span class="note"># Build the interpreter and run the tests</span>
+make cpu-test test-interpreter
+
+<span class="note"># Original Settings on the interpreter, on a Mac</span>
+PYTHONPATH="$PWD/cpu/python" make settings-first-frame \
+  FIRMWARE_ROOT=/path/to/10A403/mount
+
+<span class="note"># The iOS app, in the Simulator</span>
+make ios-simulator IOS_SIMULATOR=booted
+
+<span class="note"># Both packages: a macOS disk image and an iOS .ipa</span>
+make release
+</pre>
+<pre data-lang="zh"><span class="note"># 构建解释器并运行测试</span>
+make cpu-test test-interpreter
+
+<span class="note"># 在 Mac 上用解释器运行原版「设置」</span>
+PYTHONPATH="$PWD/cpu/python" make settings-first-frame \
+  FIRMWARE_ROOT=/path/to/10A403/mount
+
+<span class="note"># 在模拟器里运行 iOS 应用</span>
+make ios-simulator IOS_SIMULATOR=booted
+
+<span class="note"># 两个产物：macOS 磁盘映像和 iOS .ipa</span>
+make release
+</pre>
+    </div>
+
+  </div>
+</main>
+
+<footer>
+  <p data-lang="en">PortQuarry is an independent experiment and is not affiliated with Apple. iOS, iPhone and Safari are trademarks of Apple Inc. Firmware and apps are supplied by the person running them.</p>
+  <p data-lang="zh">PortQuarry 是独立的实验项目，与 Apple 无关。iOS、iPhone 和 Safari 是 Apple Inc. 的商标。固件和应用由使用者自行提供。</p>
+  <p><a href="https://github.com/atomsprout">AtomSprout</a></p>
+</footer>
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var language = document.getElementById('language');
+  var images = Array.prototype.slice.call(document.querySelectorAll('#screen img'));
+  var caption = document.getElementById('caption');
+  var index = 0;
+  var timer = null;
+
+  function describe() {
+    caption.textContent = images[index].getAttribute(root.classList.contains('zh') ? 'data-zh' : 'data-en');
+  }
+  function show(next) {
+    images[index].classList.remove('on');
+    index = (next + images.length) % images.length;
+    images[index].classList.add('on');
+    describe();
+  }
+  function schedule() {
+    clearInterval(timer);
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      timer = setInterval(function () { show(index + 1); }, 3200);
+    }
+  }
+  function setLanguage(chinese) {
+    root.classList.toggle('zh', chinese);
+    root.lang = chinese ? 'zh-Hans' : 'en';
+    language.textContent = chinese ? 'English' : '中文';
+    describe();
+  }
+  language.addEventListener('click', function () { setLanguage(!root.classList.contains('zh')); });
+  document.getElementById('home').addEventListener('click', function () { show(index + 1); schedule(); });
+  setLanguage((navigator.language || '').toLowerCase().indexOf('zh') === 0);
+  schedule();
+})();
+</script>
+</body>
+</html>
