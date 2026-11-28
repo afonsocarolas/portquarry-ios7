@@ -14,7 +14,8 @@ extern void thread_entry(void);
 #define LONG_CALL(trap, ...) guest_long_call((trap), (const u32[11]){__VA_ARGS__})
 #define ADDR(value) ((u32)(value))
 
-enum { USER_FILTER = -10, ADD_CLEAR = 0x21, TRIGGER = 0x01000000 };
+enum { USER_FILTER = -10, SIGNAL_FILTER = -6, ADD_CLEAR = 0x21, TRIGGER = 0x01000000 };
+enum { DARWIN_THREAD_PRIORITY = 3, DARWIN_BACKGROUND = 0x1000 };
 
 struct event32 {
     u32 ident;
@@ -93,6 +94,43 @@ static void event_roundtrip(void) {
            && result64.udata == change64.udata && !result64.ext[0] && !result64.ext[1], 17);
     expect(CALL(363, a, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 18);
     expect(CALL(6, a) == 0 && CALL(6, b) == 0, 19);
+}
+
+static void signal_roundtrip(void) {
+    const int terminate = 15;
+    u32 pid = CALL(20, 0);
+    const u32 ignore[4] = {1, 0, 0, 0};
+    const u32 defaults[4] = {0};
+    expect(CALL(37, pid, 0) == 0 && CALL(37, pid, 32) == -1
+           && CALL(37, pid + 1, terminate) == -1 && CALL(37, pid, terminate) == -1, 178);
+    expect(CALL(46, terminate, ADDR(ignore), 0) == 0, 179);
+    int a = CALL(362, 0), b = CALL(362, 0), alias = CALL(41, a);
+    expect(a >= 3 && b >= 3 && alias >= 3, 180);
+    struct event32 note32 = {15, SIGNAL_FILTER, 0x45, 0, 0, 0x321};
+    struct event64 note64 = {15, SIGNAL_FILTER, 0x11, 0, 0, 0x1234567890ULL, {0, 0}};
+    expect(CALL(363, a, ADDR(&note32), 1, ADDR(&result32), 1, ADDR(immediate)) == 1
+           && result32.flags == 0x4000 && result32.data == 0, 181);
+    expect(CALL(369, b, ADDR(&note64), 1, 0, 0, 0, 0) == 0, 182);
+    expect(CALL(363, a, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 183);
+    expect(CALL(37, pid, terminate) == 0 && CALL(37, pid, terminate) == 0, 184);
+    expect(CALL(363, alias, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 1
+           && result32.filter == SIGNAL_FILTER && result32.ident == 15 && result32.flags == 0x65
+           && result32.data == 2 && result32.fflags == 0 && result32.udata == 0x321, 185);
+    expect(CALL(369, b, 0, 0, ADDR(&result64), 1, 0, ADDR(immediate)) == 1
+           && result64.filter == SIGNAL_FILTER && result64.ident == 15 && result64.flags == 0x31
+           && result64.data == 2 && result64.udata == 0x1234567890ULL, 186);
+    expect(CALL(363, a, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0, 187);
+
+    note32.flags = 0x8;  // EV_DISABLE
+    expect(CALL(363, a, ADDR(&note32), 1, 0, 0, 0) == 0 && CALL(37, pid, terminate) == 0, 188);
+    expect(CALL(363, a, 0, 0, ADDR(&result32), 1, ADDR(immediate)) == 0
+           && CALL(369, b, 0, 0, ADDR(&result64), 1, 0, ADDR(immediate)) == 0, 189);
+    note32.flags = 0x4;  // EV_ENABLE
+    note32.udata = 0x654;
+    expect(CALL(363, a, ADDR(&note32), 1, ADDR(&result32), 1, ADDR(immediate)) == 1
+           && result32.data == 1 && result32.udata == 0x654, 190);
+    expect(CALL(46, terminate, ADDR(defaults), 0) == 0
+           && CALL(6, alias) == 0 && CALL(6, a) == 0 && CALL(6, b) == 0, 191);
 }
 
 static void vm_and_timer_roundtrip(void) {
@@ -297,6 +335,9 @@ static const struct event32 handshake_trigger = {95, USER_FILTER, 0, TRIGGER, 0,
 
 static void child(u32 argument) {
     expect(argument == 0x7788 && CALL(372, 0) == 2, 22);
+    expect(CALL(100, DARWIN_THREAD_PRIORITY, 0) == 0
+           && CALL(96, DARWIN_THREAD_PRIORITY, 0, DARWIN_BACKGROUND) == 0
+           && CALL(100, DARWIN_THREAD_PRIORITY, 0) == 1, 192);
     stage = 1;
     expect(CALL(-36, unlock) == 0, 23);
     stage = 2;
@@ -344,6 +385,13 @@ static void semaphore_roundtrip(void) {
     expect(CALL(366, ADDR(thread_entry), 0, 4096, 0, 0, 0, 0) == 0, 26);
     expect(CALL(360, ADDR(child), 0x7788, 0x12000, 0, 0) > 0, 27);
     expect(stage == 1 && CALL(372, 0) == 1, 28);
+    expect(CALL(100, DARWIN_THREAD_PRIORITY, 0) == 0
+           && CALL(100, DARWIN_THREAD_PRIORITY, 1) == -1
+           && CALL(96, DARWIN_THREAD_PRIORITY, 1, DARWIN_BACKGROUND) == -1, 193);
+    expect(CALL(96, DARWIN_THREAD_PRIORITY, 0, DARWIN_BACKGROUND) == 0
+           && CALL(100, DARWIN_THREAD_PRIORITY, 0) == 1
+           && CALL(96, DARWIN_THREAD_PRIORITY, 0, 0) == 0
+           && CALL(100, DARWIN_THREAD_PRIORITY, 0) == 0, 194);
     u32 thread_list[32] = {0x1513, 24, CALL(-28, 0), CALL(-26, 0), 0, 3402};
     expect(CALL(-31, ADDR(thread_list), 3, 24, sizeof thread_list, thread_list[3], 0, 0) == 0
            && thread_list[5] == 3502 && thread_list[6] == 1 && thread_list[8] == 2 && thread_list[12] == 2, 92);
@@ -429,6 +477,7 @@ void start(void) {
     process_dirty_roundtrip();
     guarded_file_roundtrip();
     event_roundtrip();
+    signal_roundtrip();
     vm_and_timer_roundtrip();
     mach_timer_roundtrip();
     allocate_roundtrip();

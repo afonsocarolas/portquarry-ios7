@@ -14,6 +14,7 @@ TIMESPEC32 = struct.Struct('<ii')
 EVFILT_READ = -1
 EVFILT_WRITE = -2
 EVFILT_PROC = -5
+EVFILT_SIGNAL = -6
 EVFILT_TIMER = -7
 EVFILT_MACHPORT = -8
 EVFILT_FS = -9
@@ -42,6 +43,7 @@ MEMORYSTATUS_PRESSURE_MASK = (NOTE_MEMORYSTATUS_PRESSURE_NORMAL | NOTE_MEMORYSTA
 MACH_RCV_MSG = 0x02
 MACH_RCV_OPTIONS = MACH_RCV_MSG | 0x04 | 0xff000000  # Include MACH_RCV_LARGE and the trailer.
 MAX_EVENTS = 1024
+DARWIN_NSIG = 32
 
 
 @dataclass
@@ -93,6 +95,14 @@ class ProcessNote:
     enabled: bool = True
 
 
+@dataclass
+class SignalNote:
+    flags: int
+    udata: int
+    enabled: bool = True
+    pending: int = 0
+
+
 class EventQueue:
     def __init__(self, port_sets, mach_event, descriptor, processes, *, mach_receive=None):
         self.backend = select.kqueue()
@@ -104,6 +114,7 @@ class EventQueue:
         self.socket_notes = {}
         self.socket_idents = {}
         self.process_notes = {}
+        self.signal_notes = {}
         self.port_sets = port_sets
         self.mach_event = mach_event
         self.mach_receive = mach_receive
@@ -136,7 +147,8 @@ class EventQueue:
         mach = sum(self.mach_event(name) is not None for name, note in self.mach_notes.items() if note.enabled)
         nested = sum(bool(count) for _, _, count in self.ready_child_queues())
         processes = sum(1 for _ in self.exited_processes())
-        return vm + mach + nested + processes + bool(select.select([self.backend], [], [], 0)[0])
+        signals = sum(bool(note.pending) for note in self.signal_notes.values() if note.enabled)
+        return vm + mach + nested + processes + signals + bool(select.select([self.backend], [], [], 0)[0])
 
     def exited_processes(self):
         for pid, note in self.process_notes.items():
@@ -173,6 +185,12 @@ class EventQueue:
             # The guest invokes this when its address space is exhausted.
             pressure = NOTE_VM_PRESSURE if filt == EVFILT_VM else NOTE_MEMORYSTATUS_PRESSURE_CRITICAL
             note.pending |= note.interest & pressure
+
+    def deliver_signal(self, number):
+        note = self.signal_notes.get(number)
+        if note is not None:
+            max_count = (1 << (31 if self.layout is KEVENT32 else 63)) - 1
+            note.pending = min(note.pending + 1, max_count)
 
     def change_vm(self, ident, filt, flags, fflags, udata):
         key = ident, filt
@@ -214,6 +232,8 @@ class EventQueue:
             return errno.EBADF if target is None else errno.EINVAL
         if filt == EVFILT_PROC:
             return self.change_proc(ident, flags, fflags, udata)
+        if filt == EVFILT_SIGNAL:
+            return self.change_signal(ident, flags, udata)
         if filt == EVFILT_FS:
             # The guest's system and data mounts stay attached for its lifetime.
             if flags & EV_DELETE:
@@ -279,6 +299,27 @@ class EventQueue:
             note.enabled = True
         if flags & EV_DISABLE:
             note.enabled = False
+        return 0
+
+    def change_signal(self, number, flags, udata):
+        if not 1 <= number < DARWIN_NSIG:
+            return errno.EINVAL
+        note = self.signal_notes.get(number)
+        if flags & EV_DELETE:
+            if note is None:
+                return errno.ENOENT
+            del self.signal_notes[number]
+            return 0
+        if note is None:
+            if not flags & EV_ADD:
+                return errno.ENOENT
+            note = SignalNote(flags | EV_CLEAR, udata)
+            self.signal_notes[number] = note
+        note.udata = udata
+        if flags & EV_DISABLE:
+            note.enabled = False
+        elif flags & EV_ENABLE:
+            note.enabled = True
         return 0
 
     def change_mach_port(self, ident, flags, fflags, udata, extensions):
@@ -425,6 +466,18 @@ class EventQueue:
             self.write(cpu, address, count, (pid, EVFILT_PROC, flags, interest, data, note.udata))
             count += 1
             del self.process_notes[pid]
+        for number, note in tuple(self.signal_notes.items()):
+            if count == capacity:
+                break
+            if not (note.enabled and note.pending):
+                continue
+            self.write(cpu, address, count, (number, EVFILT_SIGNAL, note.flags, 0, note.pending, note.udata))
+            count += 1
+            note.pending = 0
+            if note.flags & EV_ONESHOT:
+                del self.signal_notes[number]
+            elif note.flags & EV_DISPATCH:
+                note.enabled = False
         if count < capacity:
             for fd, note, pending in tuple(self.ready_child_queues()):
                 self.write(cpu, address, count, (fd, EVFILT_READ, note.flags, 0, pending, note.udata))

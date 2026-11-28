@@ -39,7 +39,7 @@ from unicorn.arm_const import (
 )
 
 from display_frame import DisplayFrame
-from event_queue import EventQueue, EventWait, KEVENT32, KEVENT64
+from event_queue import DARWIN_NSIG, EventQueue, EventWait, KEVENT32, KEVENT64
 from firmware_profile import (
     BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, ios6_board_capabilities, read_firmware_profile,
 )
@@ -179,6 +179,10 @@ SEMAPHORE_DESTROY = 3419
 MEMORY_SIZE = 512 * 1024 * 1024
 MAX_IO = 1024 * 1024
 UNMASKABLE_SIGNALS = (1 << (9 - 1)) | (1 << (17 - 1))
+DARWIN_SIG_IGN = 1
+PRIO_DARWIN_THREAD = 3
+PRIO_DARWIN_PROCESS = 4
+PRIO_DARWIN_BG = 0x1000
 O_CLOEXEC = 0x01000000
 GUARD_CLOSE = 1 << 0
 GUARD_DUP = 1 << 1
@@ -236,6 +240,7 @@ class GuestThread:
     returned: bool = False
     signal_mask: int = 0
     signals_disabled: bool = False
+    background: bool = False
     startup: tuple | None = None
     terminated: bool = False
     event_wait: EventWait | None = None
@@ -757,6 +762,9 @@ class Emulator:
                             or (self.trust_service is not None and self.trust_service.pending)
                             or (self.audio_queue is not None and self.audio_queue.active))
             quantum = min(limit, THREAD_QUANTUM) if self.ready or pending_wake else limit
+            if self.ready and thread.background:
+                # Leave background work runnable, with a smaller share of the guest CPU.
+                quantum = min(quantum, THREAD_QUANTUM // 2)
             self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
             if self.exit_status is not None or self.reached_checkpoint():
                 return
@@ -1197,11 +1205,13 @@ class Emulator:
                 self.log(f'BSD access({name!r}, 0x{mode:x})')
                 self.filesystem.access(name, mode)
                 return 0, False
+            case 37:  # kill
+                return self.send_guest_signal(*args[:2])
             case 41:  # dup
                 return self.duplicate_fd(args[0], 0)
             case 46:  # sigaction
                 signal, new, old = args[:3]
-                if not 1 <= signal < 32 or UNMASKABLE_SIGNALS & (1 << (signal - 1)):
+                if not 1 <= signal < DARWIN_NSIG or UNMASKABLE_SIGNALS & (1 << (signal - 1)):
                     return errno.EINVAL, True
                 if old:
                     handler, _, mask, flags = self.signal_actions.get(signal, (0, 0, 0, 2))
@@ -1316,6 +1326,15 @@ class Emulator:
                 elif self.file_status[fd] & 3:
                     os.fsync(file.fileno())
                 return 0, False
+            case 96:  # setpriority
+                which, who, priority = args[:3]
+                if which != PRIO_DARWIN_THREAD:
+                    return errno.ENOTSUP, True
+                if who:
+                    return errno.EINVAL, True
+                self.thread.background = priority == PRIO_DARWIN_BG
+                self.log(f'BSD setpriority(thread={self.thread.tid}, background={int(self.thread.background)})')
+                return 0, False
             case 97:  # socket
                 family, kind, protocol = args[:3]
                 fd = self.free_fd()
@@ -1339,7 +1358,9 @@ class Emulator:
                 return self.socket_connect(*args[:3])
             case 100:  # getpriority
                 which, who = args[:2]
-                if which != 4:  # PRIO_DARWIN_PROCESS
+                if which == PRIO_DARWIN_THREAD:
+                    return (errno.EINVAL, True) if who else (int(self.thread.background), False)
+                if which != PRIO_DARWIN_PROCESS:
                     return errno.ENOTSUP, True
                 if who not in (0, self.pid) and self.guest_processes.get(who, -1) is not None:
                     return errno.ESRCH, True
@@ -2564,6 +2585,22 @@ class Emulator:
             return 0, False
         self.log(f'BSD {"kevent" if syscall == 363 else "kevent64"}(fd={fd}) -> {count}')
         return count, False
+
+    def send_guest_signal(self, pid, signal):
+        if not 0 <= signal < DARWIN_NSIG:
+            return errno.EINVAL, True
+        if not 0 < pid < 2**31:
+            return errno.ENOTSUP, True  # Process group delivery.
+        if self.guest_processes.get(pid, -1) is not None:
+            return errno.ESRCH, True
+        if signal == 0:
+            return 0, False
+        # An explicit SIG_IGN needs no ARM signal frame. Kqueues still receive it.
+        if pid != self.pid or self.signal_actions.get(signal, (0,))[0] != DARWIN_SIG_IGN:
+            return errno.ENOTSUP, True
+        for queue in {file for file in self.files.values() if isinstance(file, EventQueue)}:
+            queue.deliver_signal(signal)
+        return 0, False
 
     def file_attributes(self, name, attributes, output, capacity, options):
         bitmap_count, _, common, volume, directory, file, fork = struct.unpack(
