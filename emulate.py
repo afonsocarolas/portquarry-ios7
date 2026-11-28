@@ -64,7 +64,7 @@ from guest_power import (
     Battery, GuestPower, add_battery_arguments,
 )
 from guest_openal import GuestOpenAL
-from guest_photo_privacy import (ASSETSD_PROCESS, PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
+from guest_photo_privacy import (ASSETSD_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
                                  GuestPhotoPrivacy, guest_privacy_service, photos_database_write_result)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
@@ -608,7 +608,7 @@ class Emulator:
         if service is not None:
             database_writer = False
             if (self.process_path == ASSETSD_PROCESS
-                    or (self.process_path == PHOTOS_PROCESS and self.photos_bridge is not None
+                    or (self.process_path in (PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS) and self.photos_bridge is not None
                         and self.filesystem.shared_volume)):
                 try:
                     program = os.fsdecode(self.process_path[:-1])
@@ -1537,7 +1537,7 @@ class Emulator:
             case 197:
                 start, size, protection, flags = args[:4]
                 # MAP_JIT is used for anonymous buffers in the emulated CPU's address space.
-                anonymous = flags in (0x1002, 0x1012, 0x1802)
+                anonymous = flags in (0x1001, 0x1002, 0x1012, 0x1802)
                 if not size or protection & ~UC_PROT_ALL or not (anonymous or flags in (1, 2, 0x12)):
                     raise ValueError(f'{self.location(self.trap_pc)}: unsupported mmap flags or address 0x{flags:x}, 0x{start:x}')
                 fixed = bool(flags & 0x10)  # MAP_FIXED
@@ -1767,6 +1767,18 @@ class Emulator:
                     return errno.EBADF, True
                 self.write_statfs64(output, path, is_data)
                 return 0, False
+            case 347:  # getfsstat64
+                output, capacity, flags = args[:3]
+                if flags not in (0, 1, 2, 4) or capacity & 0x80000000:
+                    return errno.EINVAL, True
+                mounts = ((self.root, False), (self.guest_path('/private/var'), True))
+                record_size = struct.calcsize('<Ii5Q6I16s1024s1024s32x')
+                count = len(mounts) if not output else min(len(mounts), capacity // record_size)
+                for index in range(count if output else 0):
+                    path, is_data = mounts[index]
+                    self.write_statfs64(output + index * record_size, path, is_data)
+                self.log(f'BSD getfsstat64(count={count}, flags={flags})')
+                return count, False
             case 357:  # getaudit_addr, a default unaudited ARMv7 session
                 address, length = args[:2]
                 if length < 48:
@@ -2725,20 +2737,28 @@ class Emulator:
                  f'dir=0x{directory:x}, file=0x{file:x}, fork=0x{fork:x}, options=0x{options:x})')
         if bitmap_count != 5 or capacity < 4:
             return errno.EINVAL, True
-        if options & ~5 or common & ~0x3ceab or directory & ~4 or file & ~0x600 or volume or fork:
+        supported_common = 0x8803ceab | 0x8627de2f
+        if (options & ~13 or (options & 8 and not common & 0x80000000)
+                or common & ~supported_common or directory & ~5
+                or file & ~0x3601 or volume or fork):
             return errno.ENOTSUP, True
         guest_file = self.guest_path(path, follow_final=not options & 1)  # FSOPT_NOFOLLOW
         status = guest_file.lstat()
         fixed = bytearray()
-        extra = b''
-        if common & 0x81:  # ATTR_CMN_NAME or ATTR_CMN_PAROBJID
+        references = []
+        is_directory = stat.S_ISDIR(status.st_mode)
+        if common & 0x80000000:  # ATTR_CMN_RETURNED_ATTRS
+            fixed.extend(struct.pack('<5I', common, volume, directory if is_directory else 0,
+                                     0 if is_directory else file, fork))
+        if common & 0x0c000081:  # Name, parent object/ID or full path
             absolute = Path(self.filesystem.absolute_name(path, follow_final=not options & 1))
         if common & 1:  # ATTR_CMN_NAME
-            name = os.fsencode(absolute.name or '/') + b'\0'
-            extra = name + bytes(-len(name) % 4)
-            fixed.extend(struct.pack('<2I', 0, len(name)))
+            references.append((len(fixed), os.fsencode(absolute.name or '/') + b'\0'))
+            fixed.extend(bytes(8))
         if common & 2:  # ATTR_CMN_DEVID
             fixed.extend(struct.pack('<I', status.st_dev & 0xffffffff))
+        if common & 4:  # ATTR_CMN_FSID
+            fixed.extend(struct.pack('<2I', status.st_dev & 0xffffffff, status.st_dev >> 32))
         if common & 8:  # ATTR_CMN_OBJTYPE
             vnode_types = {stat.S_IFREG: 1, stat.S_IFDIR: 2, stat.S_IFBLK: 3, stat.S_IFCHR: 4,
                            stat.S_IFLNK: 5, stat.S_IFSOCK: 6, stat.S_IFIFO: 7}
@@ -2749,7 +2769,8 @@ class Emulator:
             parent = self.guest_path(str(absolute.parent)).stat()
             fixed.extend(struct.pack('<2I', parent.st_ino & 0xffffffff, getattr(parent, 'st_gen', 0)))
         birth = getattr(status, 'st_birthtime_ns', status.st_mtime_ns)
-        for flag, timestamp in ((0x200, birth), (0x400, status.st_mtime_ns), (0x800, status.st_ctime_ns)):
+        for flag, timestamp in ((0x200, birth), (0x400, status.st_mtime_ns),
+                                (0x800, status.st_ctime_ns), (0x1000, status.st_atime_ns)):
             if common & flag:
                 fixed.extend(struct.pack('<2I', *divmod(timestamp, 1_000_000_000)))
         if common & 0x4000:  # ATTR_CMN_FNDRINFO
@@ -2758,18 +2779,43 @@ class Emulator:
         for flag, value in ((0x8000, user), (0x10000, group), (0x20000, status.st_mode)):
             if common & flag:
                 fixed.extend(struct.pack('<I', value))
-        if stat.S_ISDIR(status.st_mode):
+        if common & 0x40000:  # ATTR_CMN_FLAGS
+            fixed.extend(struct.pack('<I', getattr(status, 'st_flags', 0)))
+        if common & 0x200000:  # ATTR_CMN_USERACCESS
+            access = 7 if self.filesystem.base_path(path, follow_final=not options & 1).is_relative_to(
+                self.root / 'private/var') else 5
+            fixed.extend(struct.pack('<I', access))
+        if common & 0x02000000:  # ATTR_CMN_FILEID
+            fixed.extend(struct.pack('<Q', status.st_ino))
+        if common & 0x04000000:  # ATTR_CMN_PARENTID
+            parent = self.guest_path(str(absolute.parent)).stat()
+            fixed.extend(struct.pack('<Q', parent.st_ino))
+        if common & 0x08000000:  # ATTR_CMN_FULLPATH
+            references.append((len(fixed), os.fsencode(str(absolute)) + b'\0'))
+            fixed.extend(bytes(8))
+        if is_directory:
+            if directory & 1:  # ATTR_DIR_LINKCOUNT
+                fixed.extend(struct.pack('<I', status.st_nlink))
             if directory & 4:  # ATTR_DIR_MOUNTSTATUS
                 base = self.filesystem.base_path(path, follow_final=not options & 1)
                 is_mount = base.relative_to(self.root).parts in ((), ('private', 'var'))
                 fixed.extend(struct.pack('<I', int(is_mount)))
         else:
+            if file & 1:  # ATTR_FILE_LINKCOUNT
+                fixed.extend(struct.pack('<I', status.st_nlink))
             if file & 0x200:  # ATTR_FILE_DATALENGTH
                 fixed.extend(struct.pack('<Q', status.st_size))
             if file & 0x400:  # ATTR_FILE_DATAALLOCSIZE
                 fixed.extend(struct.pack('<Q', status.st_blocks * 512))
-        if extra:
-            struct.pack_into('<I', fixed, 0, len(fixed))  # Offset from the name's attrreference_t.
+            if file & 0x1000:  # ATTR_FILE_RSRCLENGTH
+                fixed.extend(struct.pack('<Q', 0))
+            if file & 0x2000:  # ATTR_FILE_RSRCALLOCSIZE
+                fixed.extend(struct.pack('<Q', 0))
+        extra = bytearray()
+        for offset, value in references:
+            struct.pack_into('<2I', fixed, offset, len(fixed) + len(extra) - offset, len(value))
+            extra.extend(value)
+            extra.extend(bytes(-len(value) % 4))
         size = 4 + len(fixed) + len(extra)
         reported = size if options & 4 else min(capacity, size)  # FSOPT_REPORT_FULLSIZE
         self.cpu.mem_write(output, (struct.pack('<I', reported) + fixed + extra)[:capacity])

@@ -29,6 +29,8 @@ PHOTOS_EXECUTABLES = {
     PHOTOS_PROCESS: '0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f',
     ASSETSD_PROCESS: 'fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d',
 }
+SETTINGS_PHOTOS_PROCESS = b'/Applications/Preferences.app/Preferences\0'
+SETTINGS_PHOTOS_DIGEST = '099154cdbc65d7b7f590400fe451ae5652bb5fd036329351e87d9d0370156e06'
 ADDRESS_BOOK_EXECUTABLES = {
     b'/System/Library/Frameworks/AddressBook.framework/Support/ABDatabaseDoctor\0':
         '490b719fa3367994da9a6641d5dda2413acd2a375edab49ccec817900272ecad',
@@ -38,6 +40,8 @@ ADDRESS_BOOK_EXECUTABLES = {
 
 
 def guest_privacy_service(path, image):
+    if path == SETTINGS_PHOTOS_PROCESS and hashlib.sha256(image).hexdigest() == SETTINGS_PHOTOS_DIGEST:
+        return PHOTOS_SERVICE
     for service, executables in ((PHOTOS_SERVICE, PHOTOS_EXECUTABLES), (ADDRESS_BOOK_SERVICE, ADDRESS_BOOK_EXECUTABLES)):
         if (expected := executables.get(path)) is not None and hashlib.sha256(image).hexdigest() == expected:
             return service

@@ -69,3 +69,9 @@ assert reply[MSG_HEADER.size:] == NDR + struct.pack('<IQ2I', 0, other_target, UC
 assert bytes(cpu.mem_read(other_target, 1)) == b'X'
 
 print('PASS: stock ARM32 vm_remap copies an isolated guest page and preserves the 64-bit reply ABI')
+
+shared, error = runtime.bsd(197, [0, PAGE_SIZE, UC_PROT_ALL, 0x1001, 0xffffffff, 0, 0])
+assert not error
+cpu.mem_write(shared, b'wallpaper buffer')
+assert bytes(cpu.mem_read(shared, 16)) == b'wallpaper buffer'
+print('PASS: anonymous shared mappings provide writable guest wallpaper buffers')

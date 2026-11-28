@@ -1,5 +1,6 @@
 """Relay the inline iOS 6 Photos Gatekeeper transport between stock guests."""
 
+import os
 import struct
 from collections import deque
 from dataclasses import dataclass
@@ -109,7 +110,7 @@ class GuestPhotosBridge:
     def attach_photos(self, runtime, image):
         if self._photos is not None or self._closed or not self.ready.is_set():
             raise ValueError('the Photos bridge requires a running native assetsd and one Photos client')
-        _verify_image(runtime, image, PHOTOS_PATH)
+        _verify_image(runtime, image, os.fsdecode(runtime.process_path[:-1]))
         if runtime is self._assetsd or runtime.pid == self._assetsd.pid or GATEKEEPER_SERVICE in runtime.bootstrap_services:
             raise ValueError('Photos requires its own task and an unused Gatekeeper service name')
         self._photos = runtime
