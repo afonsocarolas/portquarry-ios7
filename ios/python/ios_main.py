@@ -129,9 +129,24 @@ def capture_output(directory):
     sys.stdout = sys.stderr = log
 
 
+def network_probe(host):
+    """Report whether this app can resolve and reach a host, to tell host problems from guest ones."""
+    import socket
+    try:
+        addresses = sorted({item[4][0] for item in socket.getaddrinfo(host, 80, type=socket.SOCK_STREAM)})
+        print(f'network probe: {host} resolves to {addresses}')
+        with socket.create_connection((host, 80), timeout=8) as connection:
+            connection.sendall(f'HEAD / HTTP/1.0\r\nHost: {host}\r\n\r\n'.encode())
+            print(f'network probe: {connection.recv(64).splitlines()[0]!r}')
+    except OSError as error:
+        print(f'network probe: {host} failed: {error!r}')
+
+
 def main():
     if os.environ.get('PQ_CAPTURE'):
         capture_output(os.environ['PQ_CAPTURE'])
+    if os.environ.get('PQ_NETWORK_PROBE'):
+        network_probe(os.environ['PQ_NETWORK_PROBE'])
     command_fd = int(os.environ['PQ_COMMAND_FD'])
     input_fd = int(os.environ['PQ_INPUT_FD'])
     status('ready', python=sys.version.split()[0])
