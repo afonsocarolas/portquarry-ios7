@@ -1610,6 +1610,22 @@ class Emulator:
                 return self.psynch_rwlock(syscall, *args[:5])
             case 309:  # psynch_rw_unlock2 is unsupported in this Darwin ABI.
                 return errno.ENOTSUP, True
+            case 323 if len(args) >= 6 and tuple(args[:4]) == (1, 10, 4, 3):
+                # process_policy(PROCESS, SET, RESOURCE_USAGE, RUSAGE_CPU, attributes, pid, 0)
+                address, target = args[4:6]
+                if self.guest_processes.get(target, -1) is not None:
+                    return errno.ESRCH, True
+                if target != self.pid:
+                    return errno.ENOTSUP, True
+                attributes = struct.Struct('<IIQQ')  # action, percentage, interval in seconds, deadline
+                regions = self.vm_regions(address, attributes.size)
+                if not address or not regions or not all(protection & UC_PROT_READ for _, _, protection in regions):
+                    return errno.EFAULT, True
+                action, _, _, _ = attributes.unpack(self.cpu.mem_read(address, attributes.size))
+                if action > 5:  # PROC_POLICY_RSRCACT_NOTIFY_EXC is the last resource action.
+                    return errno.EINVAL, True
+                self.log(f'BSD process_policy(pid={target}, CPU resource action={action}) -> ENOTSUP')
+                return errno.ENOTSUP, True
             case 327:
                 self.log('BSD issetugid() -> 0')
                 return 0, False

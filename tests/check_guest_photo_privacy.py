@@ -4,7 +4,7 @@ import struct
 import sys
 from pathlib import Path
 
-from unicorn import UC_PROT_ALL, UC_PROT_READ
+from unicorn import UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emulate import Emulator, MACH_SEND, MACH_SEND_INVALID_DATA, MSG_HEADER
@@ -95,3 +95,19 @@ assert cpu.mem_read(0x2000, 8) == b'\x99' * 8
 assert check_write(native_arguments) == (0, False)
 assert cpu.mem_read(decision, 8) == bytes(8)
 print('PASS: only the verified stock assetsd query allows its isolated Photos database write')
+
+cpu.mem_map(0x3000, 0x1000, UC_PROT_WRITE)
+attributes = 0x1fd0
+cpu_policy = [1, 10, 4, 3, attributes, runtime.pid, 0]
+for parameters in ((5, 100, 120, 0), (5, 0xfe, 0, 0)):
+    record = struct.pack('<IIQQ', *parameters)
+    cpu.mem_write(attributes, record)
+    assert runtime.bsd(323, cpu_policy) == (errno.ENOTSUP, True)
+    assert bytes(cpu.mem_read(attributes, len(record))) == record
+assert runtime.bsd(100, [3, 0]) == (0, False)
+assert runtime.bsd(323, [*cpu_policy[:5], runtime.pid + 1, 0]) == (errno.ESRCH, True)
+for unreadable in (0, 0x3000, 0x2ff8, 0x4000):
+    assert runtime.bsd(323, [*cpu_policy[:4], unreadable, runtime.pid, 0]) == (errno.EFAULT, True)
+cpu.mem_write(attributes, struct.pack('<IIQQ', 6, 100, 120, 0))
+assert runtime.bsd(323, cpu_policy) == (errno.EINVAL, True)
+print('PASS: the stock Photos CPU monitor requests return ENOTSUP without changing guest priority')
