@@ -185,6 +185,14 @@ def run_guest(command, input_fd):
         Path(data_dir).mkdir(parents=True, exist_ok=True)
     drain(input_fd)
     status('running', title=command.get('title', 'Guest'))
+    if command.get('home'):
+        from home_session import HomeSession
+
+        home_title = command.get('title', 'Guest')
+        session = HomeSession(root, _FRAME, apps=command.get('apps', ()), data_dir=data_dir,
+                              network=bool(command.get('network')), sound=bool(command.get('sound')),
+                              on_title=lambda title: status('running', title=title or home_title))
+        return session.run(input_fd)
     with tempfile.TemporaryDirectory(prefix='portquarry-frame-') as scratch:
         frame = Path(scratch) / 'frame.png'
         with (prepare_app(Path(app), ios_version=profile.version) if app else nullcontext()) as bundle:

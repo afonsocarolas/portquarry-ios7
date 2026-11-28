@@ -125,6 +125,19 @@ final class GuestSession: ObservableObject {
                     self.touch("down", x: point[0], y: point[1])
                     Thread.sleep(forTimeInterval: 0.15)
                     self.touch("up", x: point[0], y: point[1])
+                case "swipe":
+                    // swipe:x1,y1,x2,y2 drags in a straight line, as when sliding to unlock.
+                    let values = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
+                    guard values.count == 4 else { continue }
+                    self.touch("down", x: values[0], y: values[1])
+                    Thread.sleep(forTimeInterval: 0.16)
+                    for step in 1...16 {
+                        self.touch("move", x: values[0] + (values[2] - values[0]) * step / 16,
+                                   y: values[1] + (values[3] - values[1]) * step / 16)
+                        Thread.sleep(forTimeInterval: 0.11)
+                    }
+                    Thread.sleep(forTimeInterval: 0.6)
+                    self.touch("up", x: values[2], y: values[3])
                 case "home":
                     self.button("home", down: true)
                     Thread.sleep(forTimeInterval: 0.09)
@@ -173,6 +186,14 @@ final class GuestSession: ObservableObject {
         guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
         data.append(0x0a)
         commandPipe.fileHandleForWriting.write(data)
+    }
+
+    /// The original lock screen and Home screen; apps open from their icons.
+    func runHome(network: Bool, sound: Bool) {
+        guard let firmware else { return }
+        image = nil
+        send(["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path, "network": network,
+              "sound": sound, "apps": applications.map(\.path), "data_dir": dataDirectory.path])
     }
 
     func runSettings(network: Bool) {

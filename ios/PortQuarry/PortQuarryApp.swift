@@ -73,7 +73,17 @@ struct LauncherView: View {
                         ProgressView(value: progress) { Text(label) }
                     }
                 }
-                Section("Original apps") {
+                Section {
+                    Button {
+                        session.runHome(network: network, sound: sound)
+                    } label: {
+                        Label("Home Screen", systemImage: "square.grid.3x3.fill").font(.headline)
+                    }
+                    .disabled(session.firmware == nil || busy)
+                } footer: {
+                    Text("Starts the original lock screen. Slide to unlock, open apps from their icons, and press the Home button below the screen to go back.")
+                }
+                Section("Open one app directly") {
                     Button("Settings") { session.runSettings(network: network) }
                     Button("Safari") {
                         let address = safariAddress.trimmingCharacters(in: .whitespaces)
@@ -165,6 +175,7 @@ struct LauncherView: View {
             autorunDone = true
             if let script = environment["PQ_SCRIPT"] { session.runScript(script) }
             switch environment["PQ_AUTORUN"] {
+            case "home": session.runHome(network: network, sound: sound)
             case "settings": session.runSettings(network: network)
             case "safari": session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true, url: environment["PQ_URL"])
             case "photos": session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network)

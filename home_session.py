@@ -274,10 +274,9 @@ class HomeSession:
                         entry.interrupt()
                 self.board.send(line)
             elif fields[0] == b'touch':
-                if entry is None:
-                    self.board.send(line)
-                elif self.shown == entry.key:
-                    entry.send(line)
+                # Until an app has drawn something the Home screen is still what the user sees and touches;
+                # SpringBoard also starts apps on its own, in the background.
+                (entry if entry is not None and self.shown == entry.key else self.board).send(line)
 
     def catalogue(self, bundles):
         self.catalog = {SETTINGS: ('com.apple.Preferences', 'Settings', None)}
