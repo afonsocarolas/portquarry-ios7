@@ -28,7 +28,7 @@ from xml.parsers.expat import ExpatError
 
 from unicorn import (
     Uc, UcError, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_INTR,
-    UC_HOOK_MEM_INVALID, UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE,
+    UC_HOOK_MEM_INVALID, UC_PROT_ALL, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE,
 )
 from unicorn.arm_const import (
     UC_CPU_ARM_CORTEX_A9, UC_ARM_REG_C1_C0_2, UC_ARM_REG_CPSR, UC_ARM_REG_FPEXC,
@@ -44,7 +44,7 @@ from firmware_profile import (
     BOARD_PROFILE, CAPABILITIES, IOS5, IOS6, SYSTEM_VERSION, ios6_board_capabilities, read_firmware_profile,
 )
 from guest_audio_queue import GuestAudioQueue
-from guest_files import GuestDirectory, GuestFiles
+from guest_files import RECORD_LOCK_END, RECORD_LOCK_EOF, GuestDirectory, GuestFiles, RecordLock
 from guest_gles import GuestGLES
 from guest_installation import (
     INSTALL_MESSAGE, INSTALL_SERVICE, XPC_CONNECT, XPC_MESSAGE, GuestInstallation,
@@ -321,13 +321,14 @@ class Emulator:
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
-                 host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False, battery=Battery()):
+                 host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False, battery=Battery(),
+                 data_volume=None):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
         self.cpu.reg_write(UC_ARM_REG_FPEXC, 0x40000000)
         self.cpu.reg_write(UC_ARM_REG_CPSR, 0x10)  # user mode, ARM state
-        self.filesystem = GuestFiles(root)
+        self.filesystem = GuestFiles(root, data_volume=data_volume)
         self.installed_apps = installed_apps
         self.app_home = app_home
         self.guest_environment = tuple(guest_environment)
@@ -694,10 +695,10 @@ class Emulator:
                 self.trust_service.close()
             for file in set(self.files.values()):
                 file.close()
-            for view in self.file_views:
+            for view in tuple(self.file_views):
                 for start, end in view.ranges:
                     self.cpu.mem_unmap(start, end - start)
-                view.buffer.close()
+                self.close_file_view(view)
             self.shared_memory.close()
             for backing in self.remap_backings:
                 for start, end in backing.mappings:
@@ -1165,7 +1166,7 @@ class Emulator:
                     elif directory:
                         return errno.ENOTDIR, True
                     elif stat.S_ISREG(mode):
-                        self.files[fd] = path.open('rb')
+                        self.files[fd] = self.filesystem.open_readable(name, path)
                     else:
                         return errno.ENOENT, True
                 self.file_status[fd] = flags & 0xf
@@ -1304,7 +1305,7 @@ class Emulator:
                 end = address + length
                 for view in self.file_views:
                     if any(address < high and low < end for low, high in view.ranges):
-                        view.buffer.flush()
+                        view.flush()
                 self.log(f'BSD msync(0x{address:x}, 0x{length:x}, flags=0x{flags:x})')
                 return 0, False
             case 73:
@@ -1547,6 +1548,8 @@ class Emulator:
                         if self.file_status[handle] & 3 != 2:
                             return errno.EACCES, True
                         address = self.map_file_view(file, offset, size, protection)
+                    elif flags == 1 and file in self.filesystem.data_files and not protection & UC_PROT_EXEC:
+                        address = self.map_file_view(file, offset, size, protection, readonly=True)
                     else:
                         address = self.map_file(file, offset, size, protection, fixed=start if fixed else None)
                     self.log(f'BSD mmap(fd={handle}, offset=0x{offset:x}, size=0x{size:x}) -> 0x{address:x}')
@@ -1855,6 +1858,9 @@ class Emulator:
     def close_fd(self, fd):
         file = self.files.pop(fd)
         self.guarded_fds.pop(fd, None)
+        if self.filesystem.shared_volume and isinstance(file, (io.FileIO, io.BufferedReader)):
+            info = os.fstat(file.fileno())
+            self.filesystem.data_volume.record_locks.release(self.filesystem, (info.st_dev, info.st_ino))
         if isinstance(file, NetworkSocket):
             for queue in set(item for item in self.files.values() if isinstance(item, EventQueue)):
                 queue.close_descriptor(fd)
@@ -1993,18 +1999,58 @@ class Emulator:
                     self.file_status[descriptor] = status
             return 0, False
         if command in (7, 8, 9):  # F_GETLK, F_SETLK, F_SETLKW
-            if not isinstance(self.files[fd], (io.FileIO, io.BufferedReader)):
+            file = self.files[fd]
+            if not isinstance(file, (io.FileIO, io.BufferedReader)):
                 return errno.EBADF, True
-            _, _, _, mode, whence = struct.unpack('<qqihh', self.cpu.mem_read(arg, 24))
+            if self.filesystem.shared_volume:
+                regions = self.vm_regions(arg, 24)
+                if not arg or not regions or not all(flags & UC_PROT_READ for _, _, flags in regions):
+                    return errno.EFAULT, True
+            start, length, _, mode, whence = struct.unpack('<qqihh', self.cpu.mem_read(arg, 24))
             if mode not in (1, 2, 3) or whence not in (0, 1, 2):
                 return errno.EINVAL, True
+            if command != 7 and ((mode == 3 and not self.file_status[fd] & 3)
+                                 or (mode == 1 and self.file_status[fd] & 3 == 1)):
+                return errno.EBADF, True
+            if self.filesystem.shared_volume:
+                return self.record_lock(file, command, arg, start, length, mode, whence)
             if command == 7:
                 # Record locks owned by this same guest process never conflict.
                 self.cpu.mem_write(arg + 20, struct.pack('<h', 2))  # F_UNLCK
-            elif (mode == 3 and not self.file_status[fd] & 3) or (mode == 1 and self.file_status[fd] & 3 == 1):
-                return errno.EBADF, True
             return 0, False
         return errno.ENOTSUP, True
+
+    def record_lock(self, file, command, arg, start, length, mode, whence):
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            return errno.EBADF, True
+        if whence == 1:
+            start += file.tell()
+        elif whence == 2:
+            start += info.st_size
+        first = start + min(0, length)
+        end = start + max(0, length) if length else RECORD_LOCK_EOF
+        if first < 0:
+            return errno.EINVAL, True
+        if start >= RECORD_LOCK_END or (length and end > RECORD_LOCK_END):
+            return errno.EOVERFLOW, True
+        key = info.st_dev, info.st_ino
+        locks = self.filesystem.data_volume.record_locks
+        requested = RecordLock(self.filesystem, self.pid, first, end, mode)
+        conflict = locks.conflict(key, requested) if mode != 2 else None
+        if command == 7:  # F_GETLK
+            if not self.guest_output_is_writable(arg, 24):
+                return errno.EFAULT, True
+            if conflict is None:
+                self.cpu.mem_write(arg + 20, struct.pack('<h', 2))  # F_UNLCK
+            else:
+                size = 0 if conflict.end == RECORD_LOCK_EOF else conflict.end - conflict.first
+                self.cpu.mem_write(arg, struct.pack('<qqihh', conflict.first, size, conflict.pid, conflict.mode, 0))
+        elif conflict is not None:
+            return (errno.EAGAIN if command == 8 else errno.ENOTSUP), True
+        else:
+            locks.replace(key, requested)
+        return 0, False
 
     def flock(self, fd, operation):
         mode = operation & ~4  # LOCK_NB
@@ -2840,21 +2886,40 @@ class Emulator:
             raise
         return address
 
-    def map_file_view(self, file, offset, length, protection):
+    def map_file_view(self, file, offset, length, protection, *, readonly=False):
         size = (length + PAGE - 1) & -PAGE
-        view = FileView(file, offset, size)
+        view = FileView(file, offset, size, readonly=readonly)
         try:
-            address = self.map_anonymous(size, protection, shared_pointer=view.pointer)
+            address = (self.map_file(file, offset, size, protection) if readonly else
+                       self.map_anonymous(size, protection, shared_pointer=view.pointer))
         except (OSError, UcError):
-            view.buffer.close()
+            view.close()
             raise
-        view.ranges.append((address, address + size))
+        try:
+            view.attach(self.cpu, address, size)
+        except UcError:
+            view.close()
+            self.deallocate_memory(address, size)
+            raise
+        if readonly:
+            self.vm_max_protection.update((page, UC_PROT_READ) for page in range(address, address + size, PAGE))
         self.file_views.append(view)
+        self.filesystem.data_volume.file_views.add(view)
         return address
+
+    def close_file_view(self, view):
+        self.file_views.remove(view)
+        self.filesystem.data_volume.file_views.remove(view)
+        view.close()
+
+    def refresh_readonly_file_views(self):
+        for view in self.file_views:
+            if view.read_descriptor is not None:
+                view.flush()
 
     def check_file_resize(self, info, length):
         identity = info.st_dev, info.st_ino
-        if any(view.identity == identity and length < view.end for view in self.file_views):
+        if any(view.identity == identity and length < view.end for view in self.filesystem.data_volume.file_views):
             raise OSError(errno.EBUSY, 'cannot truncate a file across an active shared mapping')
 
     def sysctl(self, name, count, output, size_pointer, new, new_size):
@@ -3373,8 +3438,7 @@ class Emulator:
         for view in tuple(self.file_views):
             view.remove(low, high)
             if not view.ranges:
-                self.file_views.remove(view)
-                view.buffer.close()
+                self.close_file_view(view)
         for port, entry in tuple(self.memory_entries.items()):
             entry.remove(low, high)
             self.release_unused_memory_entry(port)

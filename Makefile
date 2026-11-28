@@ -166,6 +166,7 @@ test: demo build/workqueue-probe build/runtime-probe network-test
 	uv run python tests/check_event_queue.py
 	uv run python tests/check_lockdown.py
 	uv run python tests/check_guest_files.py
+	uv run --with unicorn==2.1.4 python tests/check_guest_shared_volume.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_stat.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_vm_remap.py
 	uv run python tests/check_guest_app_bundle.py

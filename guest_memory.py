@@ -7,6 +7,8 @@ import os
 import stat
 from tempfile import TemporaryFile
 
+from unicorn import UC_HOOK_MEM_READ
+
 
 def mappings_after_unmap(ranges, first, end):
     remaining = []
@@ -22,18 +24,66 @@ def mappings_after_unmap(ranges, first, end):
 
 
 class FileView:
-    def __init__(self, file, offset, size):
+    def __init__(self, file, offset, size, *, readonly=False):
         info = os.fstat(file.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise OSError(errno.ENODEV, 'shared mapping requires a regular file')
         self.identity = info.st_dev, info.st_ino
-        self.end = offset + size
-        if self.end > info.st_size:
+        self.offset = offset
+        if offset + size > info.st_size:
             raise OSError(errno.EINVAL, 'shared mapping extends past the guest file')
-        host_offset = offset // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
-        self.buffer = mmap.mmap(file.fileno(), self.end - host_offset, access=mmap.ACCESS_WRITE, offset=host_offset)
-        self.pointer = ctypes.addressof(ctypes.c_char.from_buffer(self.buffer, offset - host_offset))
+        self.read_descriptor = os.dup(file.fileno()) if readonly else None
+        self.buffer = None
+        self.pointer = None
+        if not readonly:
+            host_offset = offset // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
+            self.buffer = mmap.mmap(file.fileno(), offset + size - host_offset,
+                                    access=mmap.ACCESS_WRITE, offset=host_offset)
+            self.pointer = ctypes.addressof(ctypes.c_char.from_buffer(self.buffer, offset - host_offset))
+        self.cpu = None
+        self.address = None
+        self.hook = None
         self.ranges = []
+
+    @property
+    def end(self):
+        return self.offset + max(end for _, end in self.ranges) - self.address
+
+    def attach(self, cpu, address, size):
+        self.cpu = cpu
+        self.address = address
+        self.ranges.append((address, address + size))
+        if self.read_descriptor is not None:
+            self.hook = cpu.hook_add(UC_HOOK_MEM_READ, self.refresh_read, begin=address, end=address + size - 1)
+
+    def refresh_read(self, cpu, _access, address, size, _value, _data):
+        for first, end in self.ranges:
+            low, high = max(first, address), min(end, address + size)
+            if low < high:
+                self.refresh(low, high)
+
+    def refresh(self, first, end):
+        # The descriptor remains read-only. Unicorn only sees its own shadow
+        # pages, so a host-side copyout cannot write through to the file.
+        for address in range(first, end, 65536):
+            length = min(65536, end - address)
+            data = os.pread(self.read_descriptor, length, self.offset + address - self.address)
+            self.cpu.mem_write(address, data.ljust(length, b'\0'))
+
+    def flush(self):
+        if self.buffer is not None:
+            self.buffer.flush()
+        else:
+            for low, high in self.ranges:
+                self.refresh(low, high)
+
+    def close(self):
+        if self.hook is not None:
+            self.cpu.hook_del(self.hook)
+        if self.read_descriptor is not None:
+            os.close(self.read_descriptor)
+        if self.buffer is not None:
+            self.buffer.close()
 
     def remove(self, first, end):
         self.ranges = mappings_after_unmap(self.ranges, first, end)
