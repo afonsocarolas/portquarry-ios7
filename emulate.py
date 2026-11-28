@@ -77,6 +77,7 @@ from guest_socket import (AF_INET, AF_INET6, AF_LOCAL, MSG_DONTWAIT, NONBLOCK, L
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
 from guest_webbookmarks import BOOKMARKS_SERVICE, GuestWebBookmarks
 from guest_wifi import GuestWiFi, WIFI_SERVICE
+from guest_workspace import SETTINGS, SETTINGS_PROGRAM, WORKSPACE_SERVICE, GuestWorkspace
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 from mobile_display import DISPLAY_CLASS, DISPLAY_NOTIFY_PORT, IO_NOTIFICATION, IO_NOT_SUPPORTED, MobileDisplay
 
@@ -381,6 +382,7 @@ class Emulator:
         self.backboard_check_in_port = None
         self.backboard_display_port = None
         self.backboard_hid_port = None
+        self.workspace = None
         self.trust_service = None
         self.installation = None
         self.install_port = None
@@ -389,7 +391,8 @@ class Emulator:
         self.photos_bridge = None
         self.checkpoint_signal_wait = False
         self.status_bar = None
-        self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None, initial_event=initial_event)
+        self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None,
+                                      app_ready=self.app_ready if launch_job else None, initial_event=initial_event)
                            if input_fd is not None or initial_event is not None else None)
         self.display = None
         self.surfaces = None
@@ -3049,6 +3052,9 @@ class Emulator:
         if self.firmware == IOS6 and self.process_name == b'SpringBoard':
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
+            self.workspace = GuestWorkspace(self.allocate_port(), self.send_workspace_message,
+                                            self.launch_workspace_settings, self.log)
+            self.bootstrap_services[WORKSPACE_SERVICE] = self.workspace.port
 
     def load_trust_service(self):
         try:
@@ -3092,6 +3098,30 @@ class Emulator:
                 self.guest_processes[pid] = status
                 del self.launch_jobs[label]
                 self.log(f'guest app {pid} exited with wait status {status}')
+                if self.workspace is not None:
+                    try:
+                        self.workspace.app_exit(pid, status)
+                    except (ValueError, BufferError) as error:
+                        self.log(f'BackBoard workspace exit delivery failed: {error}')
+
+    def app_ready(self, pid):
+        if self.workspace is not None and pid in self.guest_processes and self.guest_processes[pid] is None:
+            try:
+                self.workspace.app_ready(pid)
+            except (ValueError, BufferError) as error:
+                self.log(f'BackBoard workspace readiness delivery failed: {error}')
+
+    def launch_workspace_settings(self):
+        if self.launch_job is None:
+            return 0
+        label = f'UIKitApplication:{SETTINGS}[backboard]'
+        self.log(f'BackBoard workspace requested {label!r}, executable={SETTINGS_PROGRAM!r}')
+        pid = self.launch_job(label, SETTINGS_PROGRAM, self.shared_memory)
+        if 0 < pid <= 32767:
+            self.launch_jobs[label] = {'Label': label, 'PID': pid, 'Program': SETTINGS_PROGRAM}
+            self.guest_processes[pid] = None
+            return pid
+        return 0
 
     def handle_launch_request(self, request):
         if request == 'GetJobs':
@@ -3223,6 +3253,10 @@ class Emulator:
                 self.web_bookmarks.close_channel(name)
             if self.photo_privacy is not None:
                 self.photo_privacy.channels.pop(name, None)
+            if self.workspace is not None:
+                alias = self.workspace.close_channel(name)
+                if reply_port := self.send_once.get(alias):
+                    self.destroy_port(reply_port)
             self.mach_timers.pop(name, None)
             self.send_once = {alias: port for alias, port in self.send_once.items() if port != name}
             self.notifications.remove_port(name)
@@ -3783,6 +3817,38 @@ class Emulator:
                 return MACH_SEND_INVALID_DEST
             self.terminate_thread(0, 0, remote, 0)
             return 0
+        if self.workspace is not None:
+            payload = data[MSG_HEADER.size:]
+            if remote == self.workspace.port and self.send_rights[remote]:
+                if bits != 0x80000013 or local or message_id != XPC_CONNECT:
+                    return MACH_SEND_INVALID_DATA
+                return self.open_xpc_channel(payload, self.workspace.channels)
+            if remote in self.workspace.channels:
+                if bits != 0x13 or local or message_id != XPC_MESSAGE or not self.send_rights[remote]:
+                    return MACH_SEND_INVALID_DATA
+                try:
+                    self.workspace.request(remote, payload)
+                except ValueError as error:
+                    self.log(f'BackBoard workspace request refused: {error}')
+                    return MACH_SEND_INVALID_DATA
+                except BufferError:
+                    return MACH_SEND_TIMED_OUT
+                return 0
+            if remote in self.workspace.handoffs:
+                if bits != 18 or local or message_id != XPC_REPLY:
+                    return MACH_SEND_INVALID_DATA
+                server_receiver = self.send_once.get(remote)
+                if server_receiver is None:
+                    return MACH_SEND_INVALID_DEST
+                status = self.send_local_mach(data, bits, remote, local, message_id, options)
+                if status:
+                    return status
+                self.destroy_port(server_receiver)
+                try:
+                    self.workspace.finish_handoff(remote, payload)
+                except (ValueError, BufferError) as error:
+                    self.log(f'BackBoard workspace receiver reply failed: {error}')
+                return 0
         if self.wifi is not None and self.wifi.handles(remote) and self.send_rights[remote]:
             return self.wifi.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
         if self.web_bookmarks is not None:
@@ -3879,6 +3945,23 @@ class Emulator:
             return MACH_SEND_INVALID_DATA
         # The virtual iPhone has no motion source. Registration completes without events.
         return 0
+
+    def send_workspace_message(self, channel, payload, *, with_reply=False):
+        receiver = self.workspace.channels[channel]
+        port = self.receive_rights.get(receiver)
+        if port is None or receiver in self.transferred_receivers:
+            raise ValueError('workspace receiver died')
+        if len(port.messages) >= port.queue_limit:
+            raise BufferError('workspace receiver is full')
+        alias = 0
+        if with_reply:
+            reply_port = self.allocate_receive_right()
+            alias = self.allocate_port()
+            self.send_once[alias] = reply_port
+        bits = 0x1112 if with_reply else 0x1100
+        header = MSG_HEADER.pack(bits, MSG_HEADER.size + len(payload), alias, receiver, 0, XPC_MESSAGE)
+        self.enqueue_mach_message(port, header + payload)
+        return alias
 
     def backboard_check_in(self, body):
         if len(body) != 16:

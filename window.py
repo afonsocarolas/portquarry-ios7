@@ -87,6 +87,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
         _, path = app_paths(bundle)
         app_catalog[f'{path}/{bundle.executable.name}'] = (bundle.identifier, bundle.name, bundle.path)
     apps = {}
+    pending_app_frames = set()
+    displayed_app_pids = set()
     visible_app = None
     last_pid = 42
 
@@ -178,7 +180,10 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
             apps[program] = (pid, app_frame, process)
             last_pid = pid
         visible_app = program
-        return apps[program][0]
+        pid = apps[program][0]
+        if profile == IOS6:
+            pending_app_frames.add(pid)
+        return pid
 
     def poll_launches():
         try:
@@ -216,12 +221,21 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 continue
             exit_status = (code & 0xff) << 8 if code >= 0 else -code
             send(f'app_exit {pid} {exit_status}\n', guest)
+            pending_app_frames.discard(pid)
+            displayed_app_pids.discard(pid)
             del apps[program]
             if visible_app == program:
                 visible_app = None
 
     def button(name):
         nonlocal visible_app
+        if visible_app is not None:
+            pid, _, process = apps[visible_app]
+            if pid in pending_app_frames and pid not in displayed_app_pids:
+                try:
+                    process.terminate()
+                except ProcessLookupError:
+                    pass
         visible_app = None
         send(f'{name} down\n', guest)
         root.after(90, lambda: send(f'{name} up\n', guest))
@@ -277,6 +291,12 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 screen.itemconfigure(screen_image, image=active_photo)
                 status.set(title)
                 seen = stamp
+        if visible_app is not None:
+            pid, app_frame, _ = apps[visible_app]
+            if pid in pending_app_frames and seen is not None and seen[0] == app_frame:
+                send(f'app_ready {pid}\n', guest)
+                pending_app_frames.remove(pid)
+                displayed_app_pids.add(pid)
         if (code := guest.poll()) is not None and visible_app is None:
             status.set(f'Guest exited · {code}')
         root.after(80, refresh_frame)
