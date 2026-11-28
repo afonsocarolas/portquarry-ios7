@@ -20,6 +20,10 @@
 
 在原版 UIKit 的 `UIApplication sendEvent:`（`0x34d8d68c`）和 `UIWindow sendEvent:`（`0x34d9fd60`）入口做只读跟踪：正常的首个「+」和「取消」均在按下、抬起时送达相应窗口。取消后的失败点击有一次直到抬起后才到 `UIApplication`，且没有送达任何 `UIWindow`；下一次点击则正常送达窗口。另一轮把触点身份固定后，失败点击也送达了窗口但没有打开对话框。两种轨迹都支持“输入已经进入来宾，失败发生在 UIKit 处理阶段”，但尚不足以证明是同一个窗口状态故障。等待按下事件被 `UIWindow` 处理后再发送抬起的实验也超时，不能据此实现事件握手。
 
+进一步解析 iOS 6 原版 UIKit 的 `UIApplication` 交互屏蔽标志：对象偏移 `0x58` 的第 17–20 位是 `beginIgnoringInteractionEvents`／`endIgnoringInteractionEvents` 管理的计数。一次失败运行中，取消后的首次「+」按下事件送达 GraphicsServices 时计数仍为 `1`，直到该次按下以后 UIKit 才调用 `endIgnoringInteractionEvents`；其抬起事件进入 `UIApplication sendEvent:`，但未进入 `UIWindow sendEvent:`。第二次「+」在计数归零后正常进入 `UIControl sendAction:` 和 `addAlbum:`。因此至少有一类失败是原版 UIKit 在弹窗过渡期间拒绝触摸，画面回到相簿列表不等于交互已恢复。
+
+曾试验在 UIKit 屏蔽交互时暂缓注入触摸，单次诊断能在取消后一次重开，但完整 `--cancel-reopen` 回归仍失败；另一轮取消触摸在暂缓五秒后仍落入屏蔽期。自动补发空白触摸也只在少数诊断中通过，严格回归失败。两种试验均已撤回，未纳入产品。后续需弄清动画计时、交互屏蔽计数与窗口显示为何偶尔不同步，再考虑修复；仅靠延长等待或合成额外触摸会让用户操作不可预测。
+
 截图、通过和失败的运行摘要，以及压缩后的来宾日志保存在本机 `~/Library/Application Support/PortQuarry/Builds/0.2.0-home-system-apps-321/Evidence/Photos Cancel Reopen/`。测试完成后已删除 `build/` 内重复输出。
 
 ## 静态检查边界
