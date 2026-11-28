@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["unicorn==2.1.4"]
+# ///
 """Create an album, restart original iOS 6 Photos, and open that saved album."""
 import argparse
 from pathlib import Path
