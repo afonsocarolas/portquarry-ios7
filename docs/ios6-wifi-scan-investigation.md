@@ -1,4 +1,4 @@
-# iOS 6 Wi-Fi 扫描界面调查（未完成）
+# iOS 6 虚拟 Wi-Fi 网络行
 
 目标是让原版「设置 → Wi-Fi」准确显示 PortQuarry 提供的 Mac 网络路由。现有 Wi-Fi 开关和 Safari 联网已实测；这里讨论的是原版页面中的网络列表。
 
@@ -8,10 +8,12 @@
 
 实验回调已经进入原版 `MobileWiFi` 的 `WiFiDeviceClientDispatchScanResults`，并触发原版 `AirPortSettings` 的 `_scanCompletedWithResults:`、`scanComplete:` 和 `setNetworks:animated:scanComplete:`。立即发送回调时，`setNetworks:` 因 `_scanning` 为 0 提前返回；延后约 0.5 秒发送后，它越过这道检查并进入网络处理分支。因此实现时必须在扫描 RPC 返回后再投递结果。
 
-## 尚未通过的界面验证
+## 界面验证与剩余边界
 
-即使回调延后，原版页面仍显示 `Choose a Network…` 和 `Other…`，没有显示虚拟网络行。分别试过含 `SSID_STR`、`BSSID`、`RSSI`、`CHANNEL` 的网络记录，以及再添加 `SSID` 原始字节和 `CAPABILITIES` 的记录；也试过当前网络返回空字典。原版界面都没有显示网络行。不能据此声称原版 Wi-Fi 选网已实现。
+延后回调后，原版页面为 `PortQuarry Host` 创建了设置项并调用 `insertSpecifier:atIndex:animated:`，但没有提交新显示帧。原因是窗口抓取只在客体提交显示表面后触发；这个原版列表更新没有该提交。针对已校验哈希的 iOS 6 `Preferences`，在原版 `setNetworks:animated:scanComplete:` 完成列表更新时安排下一次 UIKit 窗口抓取。原版设置页现在会自动显示 `PortQuarry Host`。一次完整自动测试得到 ON 时显示、OFF 时消失、恢复 ON 后重新显示的三张原版截图。
 
-下一步应追踪 `setNetworks:` 中扫描数组的数量及其过滤条件，确认 `WiFiNetworkCreate` 对记录字段的要求，并在原版设置页显示网络行后，再测试 Wi-Fi 关闭、恢复和 Safari 路由一致性。回调还应在客户端关闭或 Wi-Fi 关闭时取消。不要把 Mac 的真实无线网络列表伪装成可在来宾中逐个连接的物理接入点；PortQuarry 当前提供的是宿主路由。
+截图：[开启](ios6-wifi-host-on.png) · [关闭](ios6-wifi-host-off.png) · [重新开启](ios6-wifi-host-restored.png)。
 
-本次实验的临时重建二进制、详细日志和探针截图已清理；此文保留可复现的协议线索。
+虚拟网络行表示 PortQuarry 提供的 Mac 路由，不是可扫描、入网的真实无线接入点。关闭 Wi-Fi 会取消待发送的扫描结果并断开客体 TCP、UDP 和 DNS；重新开启后列表恢复。当前列表可见不等于原版“点选网络并建立关联”已跑通：这条交互仍需继续实现和验收。不要把 Mac 的真实无线网络列表伪装成可在客体中逐个连接的物理接入点。
+
+临时重建二进制和详细探针日志不属于交付物；保留自动回归的三张状态截图作为验证依据。

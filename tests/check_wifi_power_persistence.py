@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 from check_photos import tap as tap_acknowledged
 from check_settings_frame import ROW_SIZE
-from check_settings_wifi import switch_enabled, wait_for, wifi_screen
+from check_settings_wifi import host_network_visible, switch_enabled, wait_for, wifi_screen
 from check_safari_http import check as check_safari_http
 
 
@@ -31,16 +31,18 @@ def settings(root, data_dir, output, *, initially_on, turn_on, executable=None):
             wait_for(guest, frame, lambda pixels: pixels[282 * ROW_SIZE + 1 + 400 * 3] > 235,
                      'Settings root', 110)
             time.sleep(8)
-            tap_acknowledged(guest, log_path, 90, 141)
+            tap_acknowledged(guest, log_path, 90, 141, timeout=55)
             wait_for(guest, frame,
-                     lambda pixels: wifi_screen(pixels) and switch_enabled(pixels) == initially_on,
+                     lambda pixels: wifi_screen(pixels) and switch_enabled(pixels) == initially_on
+                     and host_network_visible(pixels) == initially_on,
                      f'Wi-Fi initially {initially_on}', 60)
             copyfile(frame, output / 'initial.png')
             if turn_on is not None and turn_on != initially_on:
                 time.sleep(3)
-                tap_acknowledged(guest, log_path, 258, 97)
+                tap_acknowledged(guest, log_path, 258, 97, timeout=55)
                 wait_for(guest, frame,
                          lambda pixels: wifi_screen(pixels) and switch_enabled(pixels) == turn_on
+                         and host_network_visible(pixels) == turn_on
                          and f'MobileWiFi virtual route power {"on" if turn_on else "off"}'.encode()
                          in log_path.read_bytes(),
                          f'Wi-Fi changed to {turn_on}', 55)

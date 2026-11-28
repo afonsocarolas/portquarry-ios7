@@ -203,6 +203,12 @@ def install_uikit_window_capture(runtime, executable):
     cpu.hook_add(UC_HOOK_CODE, install, begin=MAKE_KEY_AND_VISIBLE, end=MAKE_KEY_AND_VISIBLE)
     cpu.hook_add(UC_HOOK_CODE, resume, begin=stub + INSTALL_RETURN, end=stub + INSTALL_RETURN)
     cpu.hook_add(UC_HOOK_CODE, throttle, begin=callback, end=callback)
+    if label == 'Settings':
+        # The stock Wi-Fi pane inserts scan rows without submitting a display
+        # surface. Capture its finished UIKit table on the next run-loop idle.
+        def wifi_rows_updated(cpu, address, size, data):
+            runtime.uikit_frame_pending = True
+        cpu.hook_add(UC_HOOK_CODE, wifi_rows_updated, begin=0x3745e1d0, end=0x3745e1d0)
     bitmap_ready = stub + (PHOTOS_BITMAP_READY if visible_windows else BITMAP_READY)
     cpu.hook_add(UC_HOOK_CODE, capture, begin=bitmap_ready, end=bitmap_ready)
     if visible_windows:

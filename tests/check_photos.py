@@ -64,7 +64,7 @@ def shows_typed_title(pixels):
             and matching_pixels(pixels, (407, 377, 510, 415), lambda r, g, b: min(r, g, b) > 220) >= 500)
 
 
-def tap(guest, log_path, x, y, *, wait_for_up=True):
+def tap(guest, log_path, x, y, *, wait_for_up=True, timeout=TOUCH_TIMEOUT):
     # Let UIKit receive the down event before sending up. A busy run loop can
     # hold both phases of a host-timed click until the same native receive batch.
     with log_path.open('rb') as trace:
@@ -73,7 +73,7 @@ def tap(guest, log_path, x, y, *, wait_for_up=True):
             input_event(guest, f'touch {phase} {x} {y}')
             if phase == 'up' and not wait_for_up:
                 break
-            deadline = time.monotonic() + TOUCH_TIMEOUT
+            deadline = time.monotonic() + timeout
             while guest.poll() is None and time.monotonic() < deadline:
                 if any(line.startswith(TOUCH_RECEIVED) for line in trace):
                     break

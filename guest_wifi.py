@@ -1,6 +1,7 @@
 """MobileWiFi power control for the guest's explicitly enabled host route."""
 import plistlib
 import struct
+import time
 from dataclasses import dataclass
 
 from unicorn import UC_PROT_READ, UC_PROT_WRITE, UcError
@@ -18,10 +19,16 @@ WIFI_SET_CLIENT_TYPE = 69719
 WIFI_SET_EVENT_MASK = 69720
 WIFI_DEVICE_GET_POWER = 69726
 WIFI_DEVICE_SET_POWER = 69727
+WIFI_DEVICE_COPY_CURRENT_NETWORK = 69728
+WIFI_DEVICE_SCAN_ASYNC = 69730
 WIFI_DEVICE_SET_EVENT_MASK = 69736
+WIFI_SCAN_RESULTS = 96961
 WIFI_DEVICE_EVENT = 96965
 
 INTERFACE_NAME = 'en0'
+HOST_NETWORK = {'SSID_STR': 'PortQuarry Host', 'SSID': b'PortQuarry Host',
+                'BSSID': '02:50:51:00:00:01', 'RSSI': -40, 'CHANNEL': 1,
+                'CAPABILITIES': 1}
 DEVICE_POWER_MASK = 1
 NDR = b'\0\0\0\0\x01\0\0\0'
 MACH_HEADER = struct.Struct('<6I')
@@ -39,13 +46,15 @@ class WiFiClient:
 
 
 class GuestWiFi:
-    def __init__(self, runtime, disconnect, *, powered=True, save_power=None):
+    def __init__(self, runtime, disconnect, *, powered=True, save_power=None, clock=time.monotonic):
         self.runtime = runtime
         self.disconnect = disconnect
         self.port = runtime.allocate_port()
         self.clients = {}
         self.powered = powered
         self.save_power = save_power
+        self.clock = clock
+        self.pending_scans = {}
 
     def handles(self, port):
         return port == self.port or port in self.clients
@@ -59,10 +68,11 @@ class GuestWiFi:
             return INVALID_DATA
 
         if message_id == WIFI_CLOSE and bits == 0x13 and not local and not data:
+            self.pending_scans.pop(client.callback, None)
             del self.clients[port]
             return 0
         if local:
-            return self.query(bits, local, message_id, data)
+            return self.query(client, bits, local, message_id, data)
         if message_id == WIFI_SET_POWER and bits == 0x13 and len(data) == 12 and data[:8] == NDR:
             return self.set_power(int.from_bytes(data[8:], 'little'))
         if message_id in (WIFI_DEVICE_SET_POWER, WIFI_DEVICE_SET_EVENT_MASK):
@@ -96,7 +106,7 @@ class GuestWiFi:
         body = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
         return self.reply(destination, local, message_id, body, complex=True)
 
-    def query(self, bits, local, message_id, data):
+    def query(self, client, bits, local, message_id, data):
         destination = self.runtime.receive_rights[local]
         if len(destination.messages) >= destination.queue_limit:
             return SEND_TIMED_OUT
@@ -106,6 +116,15 @@ class GuestWiFi:
             return self.plist_reply(destination, local, message_id, data)
         if message_id == WIFI_COPY_NETWORKS and bits == 0x1513 and len(data) == 12 and data[:8] == NDR:
             return self.plist_reply(destination, local, message_id, [])
+        if (message_id == WIFI_DEVICE_COPY_CURRENT_NETWORK and bits == 0x80001513
+                and self.interface_request(data)):
+            return self.plist_reply(destination, local, message_id, {})
+        if (message_id == WIFI_DEVICE_SCAN_ASYNC and bits == 0x80001513
+                and self.scan_request(data)):
+            status = self.reply(destination, local, message_id, NDR + struct.pack('<II', 0, 0))
+            if status == 0 and self.powered:
+                self.pending_scans.setdefault(client.callback, (client, self.clock() + 0.5))
+            return status
         if ((message_id == WIFI_GET_POWER and bits == 0x1513 and not data) or
                 (message_id == WIFI_DEVICE_GET_POWER and bits == 0x80001513 and self.interface_request(data))):
             return self.reply(destination, local, message_id, NDR + struct.pack('<II', 0, self.powered))
@@ -128,6 +147,22 @@ class GuestWiFi:
         except (ValueError, UcError):
             return False
 
+    def scan_request(self, data):
+        if len(data) != 44 or data[28:36] != NDR or struct.unpack_from('<I', data)[0] != 2:
+            return False
+        sizes = struct.unpack_from('<II', data, 36)
+        decoded = []
+        for offset, declared in zip((4, 16), sizes):
+            pointer, size, dealloc, copy, _, kind = MACH_OOL.unpack_from(data, offset)
+            if kind != 1 or copy != 1 or dealloc > 1 or not 0 < size == declared <= 4096:
+                return False
+            try:
+                decoded.append(plistlib.loads(bytes(self.runtime.cpu.mem_read(pointer, size)),
+                                             fmt=plistlib.FMT_BINARY))
+            except (ValueError, UcError):
+                return False
+        return decoded[0] == INTERFACE_NAME and isinstance(decoded[1], dict)
+
     def set_power(self, powered):
         if powered not in (0, 1):
             return INVALID_DATA
@@ -137,6 +172,7 @@ class GuestWiFi:
         if self.save_power is not None:
             self.save_power(self.powered)
         if not self.powered:
+            self.pending_scans.clear()
             self.disconnect()
         self.runtime.log(f'MobileWiFi virtual route power {"on" if self.powered else "off"}')
         self.notify_power()
@@ -173,6 +209,35 @@ class GuestWiFi:
             header = MACH_HEADER.pack(0x80001100, MACH_HEADER.size + len(body), 0, client.callback, 0,
                                       WIFI_DEVICE_EVENT)
             self.runtime.enqueue_mach_message(mailbox, header + body)
+
+    def notify_scan(self, client):
+        mailbox = self.runtime.receive_rights.get(client.callback)
+        if mailbox is None or len(mailbox.messages) >= mailbox.queue_limit:
+            return False
+        interface = plistlib.dumps(INTERFACE_NAME, fmt=plistlib.FMT_BINARY)
+        networks = plistlib.dumps([HOST_NETWORK], fmt=plistlib.FMT_BINARY)
+        try:
+            interface_region = self.out_of_line(interface)
+            networks_region = self.out_of_line(networks)
+        except OSError:
+            return False
+        body = struct.pack('<I', 2) + interface_region + networks_region + NDR
+        body += struct.pack('<III', len(interface), len(networks), 0)
+        header = MACH_HEADER.pack(0x80001100, MACH_HEADER.size + len(body), 0, client.callback, 0,
+                                  WIFI_SCAN_RESULTS)
+        self.runtime.enqueue_mach_message(mailbox, header + body)
+        return True
+
+    def pump(self):
+        if not self.powered:
+            self.pending_scans.clear()
+            return
+        now = self.clock()
+        for callback, (client, deadline) in tuple(self.pending_scans.items()):
+            if callback not in self.runtime.receive_rights or client not in self.clients.values():
+                self.pending_scans.pop(callback, None)
+            elif now >= deadline and self.notify_scan(client):
+                self.pending_scans.pop(callback, None)
 
     def reply(self, destination, local, message_id, body, *, complex=False):
         bits = 0x80001200 if complex else 0x1200

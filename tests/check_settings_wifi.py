@@ -29,6 +29,17 @@ def switch_enabled(pixels):
     return blue > 400
 
 
+def host_network_visible(pixels):
+    # The right half of the original "PortQuarry Host" label occupies this
+    # otherwise blank part of the first scan row.
+    dark = 0
+    for y in range(350, 385):
+        row = y * ROW_SIZE + 1
+        dark += sum(max(pixels[row + x * 3:row + x * 3 + 3]) < 100
+                    for x in range(220, 380))
+    return dark > 500
+
+
 def tap(guest, x, y):
     guest.stdin.write(f'touch down {x} {y}\n'.encode())
     guest.stdin.flush()
@@ -68,13 +79,15 @@ def check(root, output, *, executable=None, data_dir=None):
                      'Settings root', 110)
             time.sleep(8)
             tap(guest, 90, 141)
-            wait_for(guest, frame, lambda pixels: wifi_screen(pixels) and switch_enabled(pixels),
-                     'Wi-Fi ON', 70)
+            wait_for(guest, frame,
+                     lambda pixels: wifi_screen(pixels) and switch_enabled(pixels)
+                     and host_network_visible(pixels), 'Wi-Fi ON with host route row', 70)
             shutil.copyfile(frame, output / 'on.png')
             time.sleep(3)
             tap(guest, 258, 97)
             wait_for(guest, frame,
                      lambda pixels: wifi_screen(pixels) and not switch_enabled(pixels)
+                     and not host_network_visible(pixels)
                      and b'MobileWiFi virtual route power off' in log_path.read_bytes(),
                      'Wi-Fi OFF', 55)
             shutil.copyfile(frame, output / 'off.png')
@@ -82,6 +95,7 @@ def check(root, output, *, executable=None, data_dir=None):
             tap(guest, 258, 97)
             wait_for(guest, frame,
                      lambda pixels: wifi_screen(pixels) and switch_enabled(pixels)
+                     and host_network_visible(pixels)
                      and b'MobileWiFi virtual route power on' in log_path.read_bytes(),
                      'Wi-Fi restored', 55)
             shutil.copyfile(frame, output / 'restored.png')
@@ -92,7 +106,7 @@ def check(root, output, *, executable=None, data_dir=None):
                     guest.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     guest.kill()
-    print('PASS: original iOS 6 Settings changed guest Wi-Fi ON → OFF → ON')
+    print('PASS: original iOS 6 Settings showed host route and changed Wi-Fi ON → OFF → ON')
 
 
 if __name__ == '__main__':

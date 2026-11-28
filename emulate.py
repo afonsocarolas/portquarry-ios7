@@ -764,6 +764,8 @@ class Emulator:
         self.thread.entry = entry
         self.ready.append(self.thread)
         while True:
+            if self.wifi is not None:
+                self.wifi.pump()
             if self.photos_bridge is not None:
                 self.photos_bridge.pump(self)
             self.deliver_host_events()
@@ -940,6 +942,8 @@ class Emulator:
         deadlines.extend(ticks / 1_000_000_000 for ticks in self.mach_timers.values() if ticks is not None)
         deadlines.extend(thread.switch_deadline for thread in self.sleeping)
         deadlines.extend(thread.semaphore_deadline for thread in self.timed_semaphores)
+        if self.wifi is not None:
+            deadlines.extend(deadline for _, deadline in self.wifi.pending_scans.values())
         if self.display is not None:
             deadlines.extend(self.display.refresh_deadlines())
         if self.status_bar is not None and self.status_bar.deadline is not None:
