@@ -25,6 +25,32 @@ jobs:
           make macos-package
           make macos-package-smoke
 
+  interpreter:
+    runs-on: ${{ vars.PORTQUARRY_PACKAGE_RUNNER || vars.PORTQUARRY_RUNNER || 'macos-26' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Test the ARMv7 interpreter
+        run: make cpu-test
+      - name: Run the ARMv7 probes on the interpreter
+        run: make test-interpreter
+      - name: Build the unsigned iOS package
+        run: |
+          rustup target add aarch64-apple-ios
+          command -v xcodegen >/dev/null || brew install xcodegen
+          make ios-ipa
+      - name: Run original iOS 6 Settings on the interpreter
+        if: ${{ vars.PORTQUARRY_IOS6_ROOT != '' }}
+        env:
+          FIRMWARE_ROOT: ${{ vars.PORTQUARRY_IOS6_ROOT }}
+        run: |
+          PYTHONPATH="$PWD/cpu/python" make settings-first-frame settings-interaction-smoke \
+            SETTINGS_FRAME=build/ios6-settings-interpreter.png
+          uv run python tests/check_settings_frame.py build/ios6-settings-interpreter.png
+
   original-firmware:
     if: ${{ vars.PORTQUARRY_FIRMWARE_ROOT != '' || vars.PORTQUARRY_IOS6_ROOT != '' }}
     runs-on: ${{ vars.PORTQUARRY_RUNNER || 'macos-26' }}

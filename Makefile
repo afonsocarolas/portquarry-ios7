@@ -19,6 +19,33 @@ NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 macos-package:
 	uv run --managed-python --python 3.14.7 --script tools/package-macos.py --version "$(PACKAGE_VERSION)"
 
+# The ARMv7 interpreter in cpu/ replaces Unicorn wherever its Python front end comes first on the path.
+INTERPRETER_PATH = $(CURDIR)/cpu/python$(if $(PYTHONPATH),:$(PYTHONPATH))
+IOS_SIMULATOR ?= booted
+IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
+
+.PHONY: cpu cpu-test test-interpreter ios-python ios-simulator ios-ipa release
+cpu:
+	cd cpu && cargo build --release
+
+cpu-test:
+	cd cpu && cargo test --release
+
+test-interpreter: cpu
+	PYTHONPATH="$(INTERPRETER_PATH)" $(MAKE) test
+
+ios-python:
+	ios/scripts/fetch-python.sh
+
+# IOS_ENVIRONMENT passes PQ_NAME=value pairs to the app, e.g. PQ_FIRMWARE_ROOT and PQ_AUTORUN.
+ios-simulator: ios-python
+	ios/scripts/run-simulator.sh "$(IOS_SIMULATOR)" $(IOS_ENVIRONMENT)
+
+ios-ipa: ios-python
+	ios/scripts/build-ipa.sh "$(IOS_PACKAGE)"
+
+release: macos-package ios-ipa
+
 .PHONY: macos-package-with-ios6
 macos-package-with-ios6:
 	uv run --managed-python --python 3.14.7 --script tools/package-macos.py --version "$(PACKAGE_VERSION)" \

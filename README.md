@@ -2,6 +2,8 @@
 
 PortQuarry 是一个早期 iOS 用户态模拟实验。在 Apple Silicon 上，通过 Unicorn 执行 iPhone 4（GSM）的 ARM 用户态程序，复用原版固件的 `dyld` 和共享缓存。Python 实现启动栈、部分 Darwin BSD 调用、Mach 端口和系统服务消息。iOS 5.0（9A334）提供可操作的锁屏和主屏，iOS 6.0（10A403）正在接入。
 
+除 Unicorn 外，仓库自带一个 Rust 写的 ARMv7 解释器，不依赖 JIT。它让同一套内核层运行在 iOS 应用里：原版 iOS 6「设置」和 Flappy Bird 已在实体 iPhone 14 和 iOS 模拟器中运行。详见 [ARMv7 解释器](docs/interpreter.md) 和 [iOS 应用](docs/ios-app.md)。
+
 ## 实测
 
 | 目标 | 结果 |
@@ -24,6 +26,17 @@ SpringBoard、launchd 和各应用分别运行在独立的来宾进程环境里�
 ## macOS 本地测试包
 
 在 Apple Silicon Mac 上运行 `make macos-package`，构建可拖入「应用程序」的 DMG。包内带有运行所需的 Python 和 ARM 模拟引擎。使用时自行提供原版固件。构建方式、启动入口和验证步骤见 [macOS 安装包说明](docs/macos-install.md)。
+
+## iOS 应用与解释器
+
+```sh
+make cpu-test test-interpreter     # 解释器单元测试，并在解释器上重跑 make test
+make ios-simulator IOS_SIMULATOR=<UDID> \
+  IOS_ENVIRONMENT='PQ_FIRMWARE_ROOT=/path/to/10A403/mount PQ_AUTORUN=settings'
+make release                       # macOS DMG 与未签名的 iOS IPA
+```
+
+解释器在原版「设置」启动全程与 Unicorn 逐块对拍，约 9183 万个代码块没有不一致；同一场景下总耗时约 7 秒，Unicorn 约 24 秒。iOS 应用已在一台实体 iPhone 14 和模拟器上验收。构建方式、固件导入和已知边界见 [iOS 应用](docs/ios-app.md)。
 
 ## 在这台 Mac 上复跑
 

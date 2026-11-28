@@ -1,0 +1,101 @@
+# iOS 应用
+
+`ios/` 是 PortQuarry 的 iOS 外壳：SwiftUI 界面、嵌入的 CPython 3.14 和 [ARMv7 解释器](interpreter.md)。Python 内核层与 Mac 版是同一份源码，在应用内的专用线程上运行，不使用 JIT，也不启动子进程。
+
+2026-11-28 实测，固件为 iPhone3,1 iOS 6.0 (10A403)：
+
+| 环境 | 结果 |
+| --- | --- |
+| 实体 iPhone 14（iOS 17.3.1） | 应用内导入 1.57 GB 固件归档约 40 秒。原版「设置」在启动后 6–12 秒内显示首页，脚本触摸进入「通用」。Flappy Bird 1.2 显示标题画面，脚本点击开始并起飞，撞水管后进入 Game Over；标题与游戏中应用统计为 60 帧／秒 |
+| iOS 27.2 模拟器（iPhone 18 Pro Max） | 同样的流程通过，另外验证了关闭「设置」后接着启动 Flappy Bird |
+
+真机上的画面由应用存到「文稿／Diagnostics」后取回，下面后两张是实体 iPhone 上的来宾帧。
+
+![原版 iOS 6 设置运行在 iOS 应用内](ios-app-settings.png)
+![原版 Flappy Bird 运行在 iOS 应用内](ios-app-flappy.png)
+![实体 iPhone 上的原版设置「通用」页](ios-device-settings.png)
+![实体 iPhone 上的 Flappy Bird Game Over](ios-device-flappy.png)
+
+## 构建
+
+需要 Xcode、Rust（含 `aarch64-apple-ios` 与 `aarch64-apple-ios-sim` 目标）和 XcodeGen。
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+make ios-python      # 下载并校验 BeeWare 的 Python 3.14 iOS 支持包（约 37 MB）
+make ios-simulator IOS_SIMULATOR=<模拟器 UDID>
+make ios-ipa         # build/dist/PortQuarry-<版本>-iOS-arm64-unsigned.ipa
+make release         # macOS DMG 与 iOS IPA
+```
+
+`make ios-ipa` 生成未签名的 arm64 包，安装前需要用自己的签名身份重新签名。工程不含任何团队和描述文件。本机已有覆盖目标设备的开发描述文件（例如团队的通配符描述文件）和对应证书时，可以直接签名安装，不会在开发者账号上新建任何内容：
+
+```sh
+ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
+```
+
+也可以在 Xcode 中打开 `ios/PortQuarry.xcodeproj`（由 `xcodegen generate` 生成），为目标选择开发团队后运行到设备，或把 IPA 交给侧载工具签名。
+
+构建阶段脚本 `ios/scripts/install-runtime.sh` 为当前平台编译解释器并装成 `pqcpu.framework`，安装 Python 标准库和扩展模块，再把仓库顶层的 Python 源码、`cpu/python/unicorn` 和 `ios/python/ios_main.py` 复制到应用包的 `app/` 目录。
+
+## 提供固件和应用
+
+固件和游戏均由使用者自行提供，应用包内没有 Apple 的文件。
+
+1. 在 Mac 上挂载 10A403 根镜像，打包成归档：
+
+   ```sh
+   uv run python tools/pack-ios-firmware.py /path/to/10A403/mount ios6-root.tar
+   ```
+
+   实测归档约 1.57 GB、48,856 项，没有仅大小写不同的文件名。
+2. 把 `ios6-root.tar` 放进应用的「文稿」目录（Finder 文件共享或「文件」App），在应用里点 `Import`。模拟器实测解包约 15 秒。固件保存在应用的 Application Support 目录。
+3. 未加密的 `.ipa` 放进「文稿／Apps」，会出现在 `Imported apps` 列表。
+
+模拟器调试时可以跳过导入，直接指向 Mac 上的挂载目录：
+
+```sh
+make ios-simulator IOS_SIMULATOR=<UDID> \
+  IOS_ENVIRONMENT='PQ_FIRMWARE_ROOT=/path/to/10A403/mount PQ_AUTORUN=settings'
+make ios-simulator IOS_SIMULATOR=<UDID> \
+  IOS_ENVIRONMENT='PQ_FIRMWARE_ROOT=/path/to/10A403/mount PQ_APP=/path/to/FlappyBird.ipa PQ_AUTORUN=app'
+```
+
+## 无人值守检查
+
+真机上没有截图和点按工具，应用提供几个环境变量供自动化使用：
+
+| 变量 | 作用 |
+| --- | --- |
+| `PQ_AUTOIMPORT` | 没有固件时自动导入「文稿」里的第一个归档 |
+| `PQ_AUTORUN` | `settings` 或 `app`，就绪后自动启动 |
+| `PQ_SCRIPT` | 脚本化输入，例如 `wait:30;tap:87,366;home`，坐标是来宾的点 |
+| `PQ_CAPTURE` | 把最新一帧、状态和 Python 日志写到「文稿／Diagnostics」 |
+
+```sh
+xcrun devicectl device process launch --device <UDID> --terminate-existing \
+  --environment-variables '{"PQ_CAPTURE":"1","PQ_AUTORUN":"settings"}' dev.portquarry.ios
+xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer \
+  --domain-identifier dev.portquarry.ios --source Documents/Diagnostics/frame.png --destination frame.png
+```
+
+## 工作方式
+
+| 部分 | 做法 |
+| --- | --- |
+| 画面 | Python 把来宾提交的 BGRA 帧交给 Swift 的回调，界面直接显示，不再编码 PNG |
+| 输入 | 触摸和 Home 键以 `window.py` 相同的文本行写入管道 |
+| 停止 | `Close` 在 Python 线程里触发 `KeyboardInterrupt`，会话收尾后回到列表，可以接着启动别的来宾 |
+| 图形 | 导入的应用通过 `host_gl.py` 的 EAGL 后端使用宿主 OpenGL ES；每个来宾上下文对应一个同版本的宿主上下文 |
+| 数据 | 来宾设置和应用存档保存在 Application Support 的设备目录 |
+
+## 已知边界
+
+| 项目 | 现状 |
+| --- | --- |
+| 真机 | 只在一台 iPhone 14（iOS 17.3.1）上验收过，触摸由脚本注入，没有人工长时间游玩。其他机型、系统版本和内存占用未测 |
+| 来宾联网 | 默认关闭。开启后 Flappy Bird 在启动阶段触发来宾 `malloc` 报错并中止；同样的现象在 Mac 上用 Unicorn 挂对拍钩子时也出现，对拍没有发现指令差异，原因在联网模拟层，尚未定位。Safari 始终联网 |
+| 游戏声音 | OpenAL 桥沿用 Mac 的实现，模拟器里没有验证出声；来宾日志有 `OALAudioSession` 设置类别失败的提示 |
+| 主屏 | 应用内只提供独立启动的「设置」、Safari、「照片」和导入的应用。SpringBoard 主屏依赖每个应用一个进程，尚未改成进程内多来宾 |
+| OpenGL ES | 宿主的 OpenGL ES 已被 Apple 标记为弃用，目前在 iOS 17.3.1 真机和 iOS 27.2 模拟器上可用。真机 GPU 不接受 BGRA 回读，iOS 后端固定用 RGBA 回读再换通道 |
+| 帧传输 | 游戏画面先由 `glReadPixels` 读回再交给界面，没有直接渲染到屏幕 |
