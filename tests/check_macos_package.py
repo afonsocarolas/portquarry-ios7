@@ -64,9 +64,9 @@ def main():
                 print(f'Firmware smoke evidence: {output}', flush=True)
                 battery_reference = check_installed_settings(executable, firmware, output, home, env)
                 check_safari(firmware, executable, environment=env, diagnostics=output / 'Safari')
-                check_photos(firmware, output / 'Photos', executable=executable, environment=env)
                 check_home(firmware, output / 'Home Screen', executable=executable, environment=env,
                            battery_reference=battery_reference)
+                check_photos(firmware, output / 'Photos', executable=executable, environment=env)
             if args.ios6_root.is_file() and firmware.exists():
                 raise ValueError('The iOS firmware image did not detach.')
 
