@@ -31,6 +31,8 @@ def check():
     runtime = Runtime()
     wifi = SimpleNamespace(powered=True, joined=False, pending_joins={}, pending_links={})
     configd = GuestConfigd(runtime, wifi)
+    assert configd.value('Setup:/Network/Service/PortQuarry/Interface')['DeviceName'] == 'en0'
+    assert configd.value('Setup:/Network/Service/PortQuarry/IPv4')['ConfigMethod'] == 'DHCP'
     assert configd.send(configd.port, 0x80001513, 301, CONFIG_OPEN,
                         request(runtime, b'Preferences', b'')) == 0
     reply = runtime.receive_rights[301].messages.pop()

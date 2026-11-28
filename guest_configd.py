@@ -194,10 +194,15 @@ class GuestConfigd:
     def value(self, key):
         if key == 'State:/Network/Interface':
             return {'Interfaces': ['en0', 'lo0']}
+        if key == 'Setup:/Network/Service/PortQuarry/Interface':
+            return {'DeviceName': 'en0', 'Hardware': 'AirPort', 'Type': 'Ethernet'}
+        if key == 'Setup:/Network/Service/PortQuarry/IPv4':
+            return {'ConfigMethod': 'DHCP'}
+        address = {'Addresses': ['192.0.2.2'], 'SubnetMasks': ['255.255.255.0'],
+                   'Router': '192.0.2.1', 'InterfaceName': 'en0',
+                   'ARPResolvedHardwareAddress': '02:50:51:00:00:01'}
         if not self.wifi.powered or not self.wifi.joined:
             return None
-        address = {'Addresses': ['192.0.2.2'], 'SubnetMasks': ['255.255.255.0'],
-                   'Router': '192.0.2.1', 'InterfaceName': 'en0'}
         if key == 'State:/Network/Interface/en0/IPv4':
             return address
         if key == 'State:/Network/Interface/en0/AirPort':

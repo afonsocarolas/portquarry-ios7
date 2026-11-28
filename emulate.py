@@ -79,6 +79,8 @@ from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
 from guest_webbookmarks import BOOKMARKS_SERVICE, GuestWebBookmarks
 from guest_wifi import GuestWiFi, WIFI_SERVICE
 from guest_configd import GuestConfigd, CONFIGD_SERVICE
+from guest_sc_helper import (GuestSystemConfigurationHelper, SERVICE as SC_HELPER_SERVICE,
+                             seed_host_wifi_service)
 from guest_workspace import SETTINGS, SETTINGS_PROGRAM, WORKSPACE_SERVICE, GuestWorkspace
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 from mobile_display import DISPLAY_CLASS, DISPLAY_NOTIFY_PORT, IO_NOTIFICATION, IO_NOT_SUPPORTED, MobileDisplay
@@ -388,6 +390,7 @@ class Emulator:
         self.audio_queue = None
         self.wifi = None
         self.configd = None
+        self.sc_helper = None
         self.trust_anchors = trust_anchors
         self.security_port = None
         self.backboard_check_in_port = None
@@ -3150,8 +3153,11 @@ class Emulator:
                                   save_power=lambda powered: setattr(volume, 'wifi_powered', powered))
             self.bootstrap_services[WIFI_SERVICE] = self.wifi.port
             if self.experimental_configd:
+                seed_host_wifi_service(self.filesystem)
                 self.configd = GuestConfigd(self, self.wifi)
                 self.bootstrap_services[CONFIGD_SERVICE] = self.configd.port
+                self.sc_helper = GuestSystemConfigurationHelper(self)
+                self.bootstrap_services[SC_HELPER_SERVICE] = self.sc_helper.port
         self.surfaces = GuestSurfaces(
             lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),
             self.cpu.mem_write,
@@ -3994,6 +4000,8 @@ class Emulator:
             return self.wifi.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
         if self.configd is not None and self.configd.handles(remote) and self.send_rights[remote]:
             return self.configd.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
+        if self.sc_helper is not None and self.sc_helper.handles(remote) and self.send_rights[remote]:
+            return self.sc_helper.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
         if self.web_bookmarks is not None:
             if remote == self.web_bookmarks.port and self.send_rights[remote]:
                 if bits != 0x80000013 or local or message_id != XPC_CONNECT:

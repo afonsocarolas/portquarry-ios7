@@ -60,7 +60,7 @@ def wait_for(guest, frame, predicate, label, timeout):
     raise RuntimeError(f'{label} was not observed (guest exit {guest.poll()})')
 
 
-def check(root, output, *, executable=None, data_dir=None):
+def check(root, output, *, executable=None, data_dir=None, experimental_configd=False):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     frame.unlink(missing_ok=True)
@@ -71,6 +71,8 @@ def check(root, output, *, executable=None, data_dir=None):
                '--input-stdin', '--network', '--trace', '--timeout', '360']
     if data_dir is not None:
         command.extend(['--data-dir', data_dir])
+    if experimental_configd:
+        command.append('--experimental-configd')
     with log_path.open('wb') as log, subprocess.Popen(
             command,
             stdin=subprocess.PIPE, stdout=log, stderr=log) as guest:
@@ -115,5 +117,8 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--executable', type=Path, help='run an installed PortQuarry launcher')
     parser.add_argument('--data-dir', type=Path, help='keep guest settings between launches')
+    parser.add_argument('--experimental-configd', action='store_true',
+                        help='exercise the original SystemConfiguration helper and dynamic store')
     args = parser.parse_args()
-    check(args.root, args.output, executable=args.executable, data_dir=args.data_dir)
+    check(args.root, args.output, executable=args.executable, data_dir=args.data_dir,
+          experimental_configd=args.experimental_configd)

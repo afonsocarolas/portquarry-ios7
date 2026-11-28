@@ -1,6 +1,6 @@
 # iOS 6 原版 Wi-Fi 关联后的状态更新
 
-2026-11-28 在 iPhone3,1 iOS 6.0 (10A403) 的原版「设置」中复测。点选 `PortQuarry Host` 后，原版 `WiFiManager` 发出关联请求，PortQuarry 报告关联结果、链路事件和 `connected=True`。原版列表仍显示转圈，没有稳定出现连接勾选。Safari 的宿主路由与这个显示问题分开，已通过本地 HTTP 和公网 HTTPS 验收。
+2026-11-28 在 iPhone3,1 iOS 6.0 (10A403) 的原版「设置」中复测。启用 `--experimental-configd` 后，点选 `PortQuarry Host`，原版 `WiFiManager` 发出关联请求，PortQuarry 报告关联结果和链路事件，原版列表显示连接勾选。这条路径暂未默认启用。
 
 ## 定位
 
@@ -10,6 +10,14 @@
 
 Apple 的 [configd 395.11 `SCPLock.c`](https://github.com/apple-oss-distributions/configd/blob/configd-395.11/SystemConfiguration.fproj/SCPLock.c) 表明带授权的 `SCPreferencesLock` 走 `__SCPreferencesLock_helper`；[SCHelper_client.c](https://github.com/apple-oss-distributions/configd/blob/configd-395.11/SystemConfiguration.fproj/helper/SCHelper_client.c) 会先查找 `com.apple.SystemConfiguration.helper`，建立会话、发送授权，再执行锁请求。[SCNetworkSet.c](https://github.com/apple-oss-distributions/configd/blob/configd-395.11/SystemConfiguration.fproj/SCNetworkSet.c) 定义了当前网络集与其服务链接的读取路径。这些源码解释了日志中的调用顺序；具体失败点由原版二进制运行探针确认。
 
-## 下一步
+## 修复与验收
 
-为实验性 configd 路径补齐 SystemConfiguration helper 的最小 Mach 服务及授权、锁、解锁会话；让原版网络集发现 `en0` 的 AirPort 服务，再观察服务级 IPv4 订阅与路由地址回填。验证原版 Wi-Fi 行出现勾选、关闭与恢复、Safari 实际联网后，才能将实验性路径改为默认。虚拟网络只代表 Mac 宿主路由，不应声称可选择真实物理 Wi-Fi。
+为 iOS 6 联网会话补上 SystemConfiguration helper 的最小 Mach 会话，并在来宾写时复制数据卷中生成 `en0` AirPort 服务。原版 `WiFiManager` 因此能发现服务并订阅 `State:/Network/Service/PortQuarry/IPv4`。关联完成后 configd 发布地址、路由器和 `ARPResolvedHardwareAddress`；原版检查该字段后结束转圈并绘制勾选。还补上了 `Setup:/Network/Service/PortQuarry/Interface` 与 IPv4 配置，供原版状态回调读取。
+
+从空数据卷启动原版「设置」的勾选测试通过；实验性路径下，同一进程的 Wi-Fi ON→OFF→ON 测试曾通过一次。启用 helper 后，原版 Safari 仍通过本地 HTTP 请求、WebKit 脚本和页面绘制测试。Helper 当前只实现这些读取与锁会话需要的命令；修改系统网络配置、真实物理 Wi-Fi 选网仍未验收。
+
+![原版 iOS 6 设置中的 PortQuarry Host 连接勾选](ios6-wifi-joined.png)
+
+## 待办：同进程快速恢复 Wi-Fi
+
+连续复测发现 ON→OFF→ON 偶发停在 OFF。失败时原版已经调用 `setEnabled(0)`，`MobileWiFi` 已关闭并送出电源事件，原版 `_powerChanged` 也把缓存的开关状态改为 OFF；第二次触摸事件进入原版进程，但没有触发 `setEnabled(1)`。触摸开关轨道与 OFF 状态的圆形按钮中心都复现过，尚不能归因于触点位置。需检查 UIKit 交互屏蔽、原版开关的触摸目标和动画完成时序，并让 `tests/check_settings_wifi.py --experimental-configd` 连续通过后再考虑默认启用。当前默认联网路径及跨三次启动的 OFF→ON 验证保持原状。

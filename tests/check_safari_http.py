@@ -47,7 +47,8 @@ def paints_fixture(frame):
     return matching >= 6
 
 
-def check(root, executable, *, environment=None, capture=None, diagnostics=None, data_dir=None):
+def check(root, executable, *, environment=None, capture=None, diagnostics=None, data_dir=None,
+          experimental_configd=False):
     requests = Queue()
 
     class Fixture(BaseHTTPRequestHandler):
@@ -80,6 +81,8 @@ def check(root, executable, *, environment=None, capture=None, diagnostics=None,
                    [sys.executable, Path(__file__).resolve().parents[1] / 'system_app.py'])
             if data_dir is not None:
                 cmd += ['--data-dir', str(data_dir)]
+            if experimental_configd:
+                cmd.append('--experimental-configd')
             log = work / 'safari.log'
             with log.open('wb') as output, subprocess.Popen(
                     [*cmd, '--system-app', 'com.apple.mobilesafari', '--root', root, '--frame', frame,
@@ -123,5 +126,7 @@ if __name__ == '__main__':
     parser.add_argument('--executable', type=Path, help='optional installed PortQuarry executable')
     parser.add_argument('--capture', type=Path, help='save the verified native Safari frame')
     parser.add_argument('--data-dir', type=Path, help='read persisted guest Wi-Fi state')
+    parser.add_argument('--experimental-configd', action='store_true')
     args = parser.parse_args()
-    check(args.root, args.executable, capture=args.capture, data_dir=args.data_dir)
+    check(args.root, args.executable, capture=args.capture, data_dir=args.data_dir,
+          experimental_configd=args.experimental_configd)
