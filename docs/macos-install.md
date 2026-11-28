@@ -11,8 +11,6 @@ make macos-package-smoke IOS5_ROOT=/path/to/9A334/mount FIRMWARE_ROOT=/path/to/1
 
 构建需要 Xcode 命令行工具和 `uv`。默认构建允许 `uv` 下载依赖，打包脚本会从网络读取第三方声明文件。普通包输出为 `build/dist/PortQuarry-0.1.0-macOS-arm64.dmg`。本机运行 `make macos-package-with-ios6` 会把 `artifacts/firmware/ios6/iPhone3,1_6.0_10A403-root.dmg` 装入 App，输出 `build/dist/PortQuarry-0.1.0-macOS-arm64-with-ios6.dmg`；启动器会自动选中该镜像和主屏模式。两种包都带配套 SHA-256 文件。内置原版固件的包只供持有该固件的本机测试，勿上传公开下载地址。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 9A334 后会验证原版 iOS 5「设置」及其状态栏。提供 10A403 后会另外验证 iOS 6「设置」、Safari、「照片」和主屏的 640 × 960 画面。两个固件参数也接受尚未挂载的根 DMG。画面和日志保存在 `build/macos-package-smoke/` 下的独立运行目录。
 
-GitHub Actions 可以在独立的 Apple Silicon runner 运行构建和安装检查。仓库变量 `PORTQUARRY_PACKAGE_RUNNER` 指定该 runner，默认沿用现有的 `PORTQUARRY_RUNNER` 或 GitHub 托管的 `macos-26`。配置原版固件目录后，独立的原版固件任务会运行指定版本的完整测试。
-
 ## 离线打包
 
 如果 `uv` 已缓存所需的 Python 版本及依赖，可以用旧版 `PortQuarry.app` 里的 `Contents/Resources/Third-Party Notices` 目录构建本机测试包。

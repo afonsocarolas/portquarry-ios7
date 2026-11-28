@@ -61,7 +61,7 @@ make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT
 
 可以通过 `SIMULATOR_FLAGS='--configured --battery-level 37 --battery-state charging --battery-percentage'` 配置虚拟电池。电量范围为 0–100，供电状态支持 `unplugged`、`charging` 和 `plugged`。默认电量为 100%，状态为 `unplugged`。加入 `--battery-percentage` 可在原版状态栏显示数字百分比。配置在来宾启动时读取。
 
-Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
+测试和打包都在本机运行，仓库没有配置持续集成。发布前依次执行 `make test`、`make cpu-test test-interpreter`，装有固件时再执行 `make firmware-ios6-smoke`。
 
 ## 导入早期 iOS 应用
 
@@ -148,7 +148,7 @@ make firmware-ios6-smoke FIRMWARE_ROOT="$ios6_dir/mount"
 make settings-simulator FIRMWARE_ROOT="$ios6_dir/mount" SETTINGS_FRAME=build/ios6-settings-window.png
 ```
 
-`firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知和首帧、CoreGraphics 像素、原版 libSystem DNS 与 Security.framework，以及「设置」和 Safari 的完整画面。主屏测试拖动原版锁屏滑块，检查 SpringBoard 发布解锁状态并画出图标网格和 Dock。测试还给原版「设置」发送触摸并检查「勿扰模式」和 Wi-Fi 开关。自托管 Actions runner 可设置 `PORTQUARRY_IOS6_ROOT` 验证同版固件。
+`firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知和首帧、CoreGraphics 像素、原版 libSystem DNS 与 Security.framework，以及「设置」和 Safari 的完整画面。主屏测试拖动原版锁屏滑块，检查 SpringBoard 发布解锁状态并画出图标网格和 Dock。测试还给原版「设置」发送触摸并检查「勿扰模式」和 Wi-Fi 开关。
 
 手动验证的页面、开关和仍缺失的系统服务记录在 [iOS 6 设置实测](docs/ios6-settings.md)。
 
