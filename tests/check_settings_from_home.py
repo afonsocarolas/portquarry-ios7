@@ -20,7 +20,7 @@ import window
 
 SETTINGS_ICON = (274, 327)
 WIFI_ROW = (90, 141)
-WIFI_SWITCH = (258, 97)
+WIFI_SWITCH = (285, 97)
 DISPLAY_POINTS = ((25, 85), (25, 140), (55, 190), (145, 140), (253, 97), (296, 350))
 
 
@@ -183,6 +183,11 @@ class WindowSmoke:
         off = lambda pixels: wifi_screen(pixels) and not switch_enabled(pixels)
         changed = yield from self.wait('new input after reopening Settings', lambda: app(off), 80)
         (self.output / 'reopened-wifi-off.png').write_bytes(changed)
+        # A changed frame alone does not prove that Preferences saved the setting.
+        # Leave the guest running until the switch has settled before reopening it.
+        yield 12000
+        settled = yield from self.wait('settled Wi-Fi OFF', lambda: app(off), 15)
+        (self.output / 'reopened-wifi-off-settled.png').write_bytes(settled)
         if tuple(self.app_directory.glob('*.png')) != (app_frame,):
             raise RuntimeError('Opening Settings again created a second guest application')
         print('PASS: iOS 6 Home launched, hid, and reused its original Settings child', flush=True)
