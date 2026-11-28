@@ -1,0 +1,40 @@
+{
+  "name": "PortQuarry",
+  "identifier": "dev.portquarry.source",
+  "subtitle": "The original iOS 6 userland on a modern iPhone",
+  "website": "https://atomsprout.com/portquarry/",
+  "iconURL": "https://atomsprout.com/portquarry/assets/icon.png",
+  "tintColor": "2f5d9b",
+  "apps": [
+    {
+      "name": "PortQuarry",
+      "bundleIdentifier": "dev.portquarry.ios",
+      "developerName": "atomsprout",
+      "subtitle": "Run the original iOS 6 Settings, Safari and old games",
+      "localizedDescription": "PortQuarry runs the original iPhone 4 iOS 6.0 system software by interpreting its ARM code and answering its system calls. The app downloads the firmware from Apple on first use (930 MB) and keeps about 1 GB.",
+      "iconURL": "https://atomsprout.com/portquarry/assets/icon.png",
+      "tintColor": "2f5d9b",
+      "screenshotURLs": [
+        "https://atomsprout.com/portquarry/assets/settings.png",
+        "https://atomsprout.com/portquarry/assets/flappy-ready.png",
+        "https://atomsprout.com/portquarry/assets/photos.png"
+      ],
+      "versions": [
+        {
+          "version": "0.2.0",
+          "date": "2026-11-28",
+          "size": 11605443,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.2.0/PortQuarry-0.2.0-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "The app now downloads and unpacks the iOS 6 firmware itself."
+        }
+      ],
+      "version": "0.2.0",
+      "versionDate": "2026-11-28",
+      "versionDescription": "The app now downloads and unpacks the iOS 6 firmware itself.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.2.0/PortQuarry-0.2.0-iOS-arm64-unsigned.ipa",
+      "size": 11605443
+    }
+  ],
+  "news": []
+}
