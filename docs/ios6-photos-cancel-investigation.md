@@ -12,6 +12,8 @@
 
 后续又按 GraphicsServices 头文件把 iOS 6 按下/抬起阶段从 `1/6` 改成 `0/5`，以及把单指身份固定为 `2`，分别运行了原版「照片」。两项实验都未消除首次失效，已撤回；不能仅凭外部头文件或一次成功就修改所有来宾应用的触摸协议。[GraphicsServices 头文件](https://github.com/theos/headers/blob/master/GraphicsServices/GSEvent.h) · [2013 年 iOS 触摸注入示例](https://blog.lazerwalker.com/objective-c/code/2013/10/16/faking-touch-events-on-ios-for-fun-and-profit.html)
 
+取消后再补发同一触点的终止事件（`cancel`）也被 GraphicsServices 收到，但下一次「+」仍失效；该实验改动已撤回。
+
 在原版 UIKit 的 `UIApplication sendEvent:`（`0x34d8d68c`）和 `UIWindow sendEvent:`（`0x34d9fd60`）入口做只读跟踪：正常的首个「+」和「取消」均在按下、抬起时送达相应窗口。取消后的失败点击有一次直到抬起后才到 `UIApplication`，且没有送达任何 `UIWindow`；下一次点击则正常送达窗口。另一轮把触点身份固定后，失败点击也送达了窗口但没有打开对话框。两种轨迹都支持“输入已经进入来宾，失败发生在 UIKit 处理阶段”，但尚不足以证明是同一个窗口状态故障。等待按下事件被 `UIWindow` 处理后再发送抬起的实验也超时，不能据此实现事件握手。
 
 截图、通过和失败的运行摘要，以及压缩后的来宾日志保存在本机 `~/Library/Application Support/PortQuarry/Builds/0.2.0-home-system-apps-321/Evidence/Photos Cancel Reopen/`。测试完成后已删除 `build/` 内重复输出。

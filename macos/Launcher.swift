@@ -35,7 +35,6 @@ private final class LauncherModel: ObservableObject {
     @Published var application = ""
     @Published var guestEnvironment = ""
     @Published var webAddress = ""
-    @Published var network = false
     @Published var gles = false
     @Published var openAL = false
     @Published var audioQueue = false
@@ -92,7 +91,7 @@ private final class LauncherModel: ObservableObject {
         }
     }
 
-    func launch(batteryLevel: Int, batteryPower: BatteryPower, batteryPercentage: Bool) {
+    func launch(batteryLevel: Int, batteryPower: BatteryPower, batteryPercentage: Bool, network: Bool) {
         let firmwarePath = firmware.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !firmwarePath.isEmpty else {
             status = "Choose a firmware disk image or mounted folder."
@@ -226,6 +225,7 @@ private struct LauncherView: View {
     @AppStorage("batteryLevel") private var batteryLevel = 100
     @AppStorage("batteryState") private var batteryPower = BatteryPower.unplugged
     @AppStorage("batteryPercentage") private var batteryPercentage = false
+    @AppStorage("networkEnabled") private var networkEnabled = true
 
     private var batterySlider: Binding<Double> {
         Binding(get: { Double(batteryLevel) }, set: { batteryLevel = Int($0) })
@@ -285,7 +285,7 @@ private struct LauncherView: View {
                 ForEach(BatteryPower.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             Toggle("Show battery percentage", isOn: $batteryPercentage)
-            Toggle("Allow this session to use the Mac network", isOn: $model.network)
+            Toggle("Allow guest network access", isOn: $networkEnabled)
             Divider()
             HStack(spacing: 12) {
                 Text(model.status).foregroundStyle(.secondary)
@@ -293,7 +293,7 @@ private struct LauncherView: View {
                 Button("Show Log") { model.showLog() }.disabled(model.log == nil)
                 Button("Launch") {
                     model.launch(batteryLevel: batteryLevel, batteryPower: batteryPower,
-                                 batteryPercentage: batteryPercentage)
+                                 batteryPercentage: batteryPercentage, network: networkEnabled)
                 }
                 .keyboardShortcut(.defaultAction).disabled(model.busy)
             }
