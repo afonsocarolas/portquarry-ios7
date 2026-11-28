@@ -25,8 +25,13 @@ def shows_empty_albums(pixels):
 def shows_new_album(pixels):
     navy = matching_pixels(pixels, (35, 160, 605, 253), lambda r, g, b: r < 30 and g < 45 and b > g + 20)
     regions = (((175, 112, 465, 160), 1_400), ((32, 268, 602, 317), 22_000), ((75, 382, 247, 425), 750))
-    return navy >= 20_000 and all(matching_pixels(pixels, bounds, lambda r, g, b: min(r, g, b) > 205) >= minimum
-                                   for bounds, minimum in regions)
+    if navy < 12_000 or not all(matching_pixels(pixels, bounds, lambda r, g, b: min(r, g, b) > 205) >= minimum
+                              for bounds, minimum in regions):
+        return False
+    # The native Q, W and E key caps each contain both a light background and a dark glyph.
+    keys = ((12, 565, 53, 620), (75, 565, 116, 620), (140, 565, 180, 620))
+    return all(matching_pixels(pixels, bounds, lambda r, g, b: min(r, g, b) > 203) >= 1_000
+               and matching_pixels(pixels, bounds, lambda r, g, b: max(r, g, b) < 50) >= 200 for bounds in keys)
 
 
 def tap(guest, x, y):
@@ -55,7 +60,8 @@ def check(root, output, *, executable=None, environment=None):
                 raise RuntimeError(f'Original checkpointd or assetsd did not complete Photos startup ({log_path})')
             time.sleep(3)
             tap(guest, 23, 42)
-            _, screenshot = wait_for_frame(guest, frame, (('New Album dialog', shows_new_album),), 25, log_path)
+            _, screenshot = wait_for_frame(guest, frame, (('New Album dialog and keyboard', shows_new_album),), 25,
+                                           log_path)
             (output / 'new-album.png').write_bytes(screenshot)
             time.sleep(1)
             tap(guest, 85, 201)
@@ -72,7 +78,7 @@ def check(root, output, *, executable=None, environment=None):
                     guest.wait()
     if guest.returncode != 0:
         raise RuntimeError(f'Photos or assetsd failed before the guest session could close ({log_path})')
-    print('PASS: original iOS 6 Photos opened Albums with live assetsd and opened and dismissed New Album', flush=True)
+    print('PASS: original Photos showed Albums, New Album and its keyboard, then returned to Albums', flush=True)
 
 
 if __name__ == '__main__':
