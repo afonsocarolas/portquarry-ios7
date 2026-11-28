@@ -46,7 +46,7 @@ def run(*command):
     subprocess.run(command, cwd=ROOT, check=True)
 
 
-def include_notices(destination):
+def include_notices(destination, notices_dir):
     destination.mkdir()
     stdlib = Path(sys.base_prefix) / 'lib' / 'python3.12'
     shutil.copyfile(stdlib / 'LICENSE.txt', destination / 'Python-LICENSE.txt')
@@ -58,10 +58,14 @@ def include_notices(destination):
         path = next(path for path in info.files if path.name == filename and '.dist-info/' in path.as_posix())
         shutil.copyfile(info.locate_file(path), destination / target)
     for filename, (url, digest) in THIRD_PARTY.items():
-        with urlopen(url, timeout=30) as response:
-            data = response.read(4 * 1024 * 1024 + 1)
+        if notices_dir is None:
+            source = urlopen(url, timeout=30)
+        else:
+            source = (notices_dir / filename).open('rb')
+        with source:
+            data = source.read(4 * 1024 * 1024 + 1)
         if hashlib.sha256(data).hexdigest() != digest:
-            raise ValueError(f'downloaded source or license did not match its checksum: {filename}')
+            raise ValueError(f'third-party source or license did not match its checksum: {filename}')
         (destination / filename).write_bytes(data)
 
 
@@ -87,7 +91,9 @@ def sign_application(app, workspace, identity):
     run(*signing, '--options', 'runtime', app)
 
 
-def build(workspace, version, identity):
+def build(workspace, version, identity, *, notices_dir=None):
+    notices = workspace / 'Third-Party Notices'
+    include_notices(notices, notices_dir)
     dist = workspace / 'dist'
     run(sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
         '--name', 'PortQuarry', '--osx-bundle-identifier', 'org.portquarry.PortQuarry',
@@ -107,7 +113,7 @@ def build(workspace, version, identity):
     metadata.update(CFBundleShortVersionString=version, CFBundleVersion=version,
                     CFBundleExecutable=launcher.name, LSMinimumSystemVersion='13.0')
     info.write_bytes(plistlib.dumps(metadata))
-    include_notices(contents / 'Resources' / 'Third-Party Notices')
+    notices.rename(contents / 'Resources' / notices.name)
     sign_application(app, workspace, identity)
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
     run(launcher, '--package-check')
@@ -126,6 +132,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True, help='bundle version as major.minor.patch')
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--notices-dir', type=Path, metavar='PATH',
+                        help='read the four checksum-pinned third-party files from this local directory')
     parser.add_argument('--sign-identity', metavar='IDENTITY', help='Developer ID Application signing identity')
     args = parser.parse_args()
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
@@ -138,7 +146,10 @@ def main():
 
     # Build outside synced folders, which can add Finder metadata to unsigned bundles.
     with TemporaryDirectory(prefix='portquarry-package-', dir='/tmp') as temporary:
-        image = build(Path(temporary).resolve(), args.version, args.sign_identity)
+        try:
+            image = build(Path(temporary).resolve(), args.version, args.sign_identity, notices_dir=args.notices_dir)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f'package-macos: {error}\n')
         output_directory.mkdir(parents=True, exist_ok=True)
         output = output_directory.resolve() / image.name
         shutil.copyfile(image, output)
