@@ -38,8 +38,6 @@ private final class LauncherModel: ObservableObject {
     @Published var gles = false
     @Published var openAL = false
     @Published var audioQueue = false
-    @Published var batteryLevel = 100.0
-    @Published var batteryPower = BatteryPower.unplugged
     @Published private(set) var status = "Choose iPhone 4 GSM firmware."
     @Published private(set) var log: URL?
     @Published private(set) var busy = false
@@ -93,7 +91,7 @@ private final class LauncherModel: ObservableObject {
         }
     }
 
-    func launch() {
+    func launch(batteryLevel: Int, batteryPower: BatteryPower, batteryPercentage: Bool) {
         let firmwarePath = firmware.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !firmwarePath.isEmpty else {
             status = "Choose a firmware disk image or mounted folder."
@@ -103,7 +101,8 @@ private final class LauncherModel: ObservableObject {
             .appendingPathComponent("portquarry-session-\(UUID())", isDirectory: true)
         let frame = session.appendingPathComponent("frame.png")
         var arguments = ["--window", "--root", firmwarePath, "--frame", frame.path,
-                         "--battery-level", String(Int(batteryLevel)), "--battery-state", batteryPower.rawValue]
+                         "--battery-level", String(batteryLevel), "--battery-state", batteryPower.rawValue]
+        if batteryPercentage { arguments.append("--battery-percentage") }
         switch mode {
         case .settings:
             arguments.append("--settings")
@@ -218,6 +217,13 @@ private final class LauncherModel: ObservableObject {
 
 private struct LauncherView: View {
     @ObservedObject var model: LauncherModel
+    @AppStorage("batteryLevel") private var batteryLevel = 100
+    @AppStorage("batteryState") private var batteryPower = BatteryPower.unplugged
+    @AppStorage("batteryPercentage") private var batteryPercentage = false
+
+    private var batterySlider: Binding<Double> {
+        Binding(get: { Double(batteryLevel) }, set: { batteryLevel = Int($0) })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -255,23 +261,31 @@ private struct LauncherView: View {
                     Toggle("Experimental iOS 6 AudioQueue music", isOn: $model.audioQueue)
                 }
             }
-            HStack {
-                Text("Battery level")
-                Slider(value: $model.batteryLevel, in: 0...100, step: 1)
-                    .accessibilityLabel("Battery level")
-                    .accessibilityValue("\(Int(model.batteryLevel)) percent")
-                Text("\(Int(model.batteryLevel))%").monospacedDigit().frame(minWidth: 46, alignment: .trailing)
+            HStack(spacing: 8) {
+                Slider(value: batterySlider, in: 0...100, step: 1) { Text("Battery level") }
+                    .accessibilityValue("\(batteryLevel) percent")
+                Stepper(value: $batteryLevel, in: 0...100) {
+                    Text("\(batteryLevel)%").monospacedDigit().frame(minWidth: 42, alignment: .trailing)
+                }
+                .fixedSize()
+                .accessibilityLabel("Adjust battery by one percent")
+                .accessibilityValue("\(batteryLevel) percent")
             }
-            Picker("Battery state", selection: $model.batteryPower) {
+            Picker("Battery state", selection: $batteryPower) {
                 ForEach(BatteryPower.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            Toggle("Show battery percentage", isOn: $batteryPercentage)
             Toggle("Allow this session to use the Mac network", isOn: $model.network)
             Divider()
             HStack(spacing: 12) {
                 Text(model.status).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 Button("Show Log") { model.showLog() }.disabled(model.log == nil)
-                Button("Launch") { model.launch() }.keyboardShortcut(.defaultAction).disabled(model.busy)
+                Button("Launch") {
+                    model.launch(batteryLevel: batteryLevel, batteryPower: batteryPower,
+                                 batteryPercentage: batteryPercentage)
+                }
+                .keyboardShortcut(.defaultAction).disabled(model.busy)
             }
         }
         .padding(20)

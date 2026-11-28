@@ -60,6 +60,27 @@ def status_bar_visible(pixels):
     return True
 
 
+def check_battery_artwork(low, medium, charging):
+    def pixel(pixels, x, y):
+        start = y * ROW_SIZE + 1 + x * 3
+        return pixels[start:start + 3]
+
+    def fill_columns(pixels):
+        # Compare the battery interior with its unfilled right edge, excluding the border.
+        return sum(sum(max(abs(a - b) for a, b in zip(pixel(pixels, x, y), pixel(pixels, 624, y))) >= 45
+                       for y in range(13, 23)) >= 6 for x in range(596, 623))
+
+    def lightning_shadow(pixels):
+        # The stock charging symbol casts a dark shadow inside the otherwise filled icon.
+        return sum(all(a - b >= 35 for a, b in zip(pixel(pixels, 601, y), pixel(pixels, x, y)))
+                   for y in range(16, 22) for x in range(607, 614))
+
+    if not 2 <= fill_columns(low) <= 8 or not 16 <= fill_columns(medium) <= 25:
+        raise ValueError('The stock battery icon did not show distinct 12% and 73% fill levels')
+    if lightning_shadow(medium) > 3 or lightning_shadow(charging) < 20:
+        raise ValueError('The stock battery icon did not show a charging lightning bolt')
+
+
 if __name__ == '__main__':
     try:
         check(Path(sys.argv[1]))

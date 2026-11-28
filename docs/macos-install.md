@@ -18,7 +18,7 @@ GitHub Actions 可以在独立的 Apple Silicon runner 运行构建和安装检�
 2. 选择 iPhone 4 GSM 的已挂载固件文件夹，或选择尚未挂载的根 DMG。也可用 `Prepare IPSW` 从自己下载的原版恢复包生成根 DMG。该入口需要对应的根文件系统 key。支持 9A334 和 10A403。 [原版恢复包与校验](../README.md#准备固件)
 3. 选择 `Settings`、`Home Screen`、`Safari (iOS 6)`、`Photos (iOS 6)` 或 `Local App`，点按 `Launch`。`Home Screen` 显示原版 SpringBoard，可拖动锁屏滑块进入主屏。iOS 6 主屏支持打开「设置」，按 Home 返回后可重新打开同一页面。打开 Safari 时可填写初始 HTTP 或 HTTPS 地址。`Photos (iOS 6)` 会启动原版「照片」，图库由原版后台服务在临时来宾数据卷中建立。选择 `Local App` 时使用可导入的 ARMv6／ARMv7 `.ipa` 或 `.app`。运行重建的 iNetHack 时可将 `NETHACKOPTIONS=!legacy` 填入 `Guest environment`。
 4. 来宾需要联网时，勾选使用 Mac 网络的选项。原版 iOS 6 设置的 Wi-Fi 开关可控制当前来宾的虚拟网络。 [iOS 6 联网实测](ios6-network-games.md)
-5. 启动前用 `Battery level` 设置 0–100% 的虚拟电量，用 `Battery state` 选择未接电、充电中或接电但不充电。默认 100% 且未接电。设置随本次会话生效，虚拟电量在运行中保持固定。iOS 5／6 的「设置」和 iOS 6 Safari 用原版状态栏显示电池图标和本机时间。
+5. 启动前用 `Battery level` 设置 0–100% 的虚拟电量，用 `Battery state` 选择未接电、充电中或接电但不充电。勾选 `Show battery percentage` 可在原版状态栏显示数字百分比。启动器会记住上次选择，每次启动的来宾会读取当时的设定。原版充电图标会显示闪电，数字百分比仍显示设定的电量。
 
 在 10A403 上运行 Flappy Bird 1.2 或 Touch & Go 1.1 时，在 `Local App` 下勾选 `Experimental iOS 6 OpenGL ES`。另外可启用 OpenAL 音效，Touch & Go 可启用 AudioQueue 背景音乐。 [iOS 6 游戏实测](ios6-network-games.md)
 

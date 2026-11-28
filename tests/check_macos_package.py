@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory, mkdtemp
 
 from check_photos import check as check_photos
 from check_safari_http import check as check_safari
-from check_settings_frame import check as check_settings_frame, read_retina_frame, status_bar_visible
+from check_settings_frame import check as check_settings_frame, check_battery_artwork, read_retina_frame, status_bar_visible
 from check_springboard_home import check as check_home
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -52,7 +52,7 @@ def main():
             output = Path(mkdtemp(prefix='run-ios5-', dir=args.output.resolve()))
             print(f'iOS 5 firmware smoke evidence: {output}', flush=True)
             with open_firmware(args.ios5_root) as firmware:
-                check_installed_settings(executable, firmware, output, home, env, ('37', 'charging'))
+                check_installed_settings(executable, firmware, output, home, env)
             if args.ios5_root.is_file() and firmware.exists():
                 raise ValueError('The iOS 5 firmware image did not detach.')
         if args.ios6_root:
@@ -60,7 +60,7 @@ def main():
                 args.output.mkdir(parents=True, exist_ok=True)
                 output = Path(mkdtemp(prefix='run-', dir=args.output.resolve()))
                 print(f'Firmware smoke evidence: {output}', flush=True)
-                check_installed_settings(executable, firmware, output, home, env, ('12', 'unplugged'))
+                check_installed_settings(executable, firmware, output, home, env)
                 check_safari(firmware, executable, environment=env, diagnostics=output / 'Safari')
                 check_photos(firmware, output / 'Photos', executable=executable, environment=env)
                 check_home(firmware, output / 'Home Screen', executable=executable, environment=env)
@@ -68,22 +68,27 @@ def main():
                 raise ValueError('The iOS firmware image did not detach.')
 
 
-def check_installed_settings(executable, firmware, output, home, environment, battery):
-    frame = output / 'settings.png'
-    log_path = output / 'settings.log'
-    level, state = battery
-    with log_path.open('wb') as log:
-        result = subprocess.run([executable, '--system-app', '--root', firmware, '--frame', frame,
-                                 '--battery-level', level, '--battery-state', state, '--timeout', '145',
-                                 '--stop-on-frame'], env=environment, cwd=home, stdout=log,
-                                stderr=subprocess.STDOUT, timeout=155)
-    if result.returncode != 0:
-        raise RuntimeError(f'Installed Settings exited {result.returncode} ({log_path})\n'
-                           + log_path.read_text(errors='replace')[-3000:])
-    check_settings_frame(frame)
-    if not status_bar_visible(read_retina_frame(frame)):
-        raise RuntimeError(f'Installed Settings did not draw the clock and battery ({frame})')
-    print('PASS: installed app rendered the original Settings frame, clock and battery', flush=True)
+def check_installed_settings(executable, firmware, output, home, environment):
+    frames = []
+    for level, state in (('12', 'unplugged'), ('73', 'unplugged'), ('73', 'charging')):
+        frame = output / f'settings-{level}-{state}.png'
+        log_path = frame.with_suffix('.log')
+        with log_path.open('wb') as log:
+            result = subprocess.run([executable, '--system-app', '--root', firmware, '--frame', frame,
+                                     '--battery-level', level, '--battery-state', state, '--timeout', '145',
+                                     '--stop-on-frame'], env=environment, cwd=home, stdout=log,
+                                    stderr=subprocess.STDOUT, timeout=155)
+        if result.returncode != 0:
+            raise RuntimeError(f'Installed Settings exited {result.returncode} ({log_path})\n'
+                               + log_path.read_text(errors='replace')[-3000:])
+        check_settings_frame(frame)
+        pixels = read_retina_frame(frame)
+        if not status_bar_visible(pixels):
+            raise RuntimeError(f'Installed Settings did not draw the clock and battery ({frame})')
+        frames.append(pixels)
+    check_battery_artwork(*frames)
+    print('PASS: installed Settings rendered the original clock, 12% and 73% battery fill, and charging artwork',
+          flush=True)
 
 
 if __name__ == '__main__':
