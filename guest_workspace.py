@@ -123,6 +123,8 @@ class WorkspaceState:
     locked: bool = False
     suspended: bool = False
     front: str | None = None
+    front_pid: int | None = None
+    snapshot_pid: int | None = None
     pending_launch: tuple[int, bytes] | None = None
     handoff: int | None = None
     assertions: dict[str, str] = field(default_factory=dict)
@@ -155,9 +157,10 @@ class GuestWorkspace:
             self.send(channel, 26, {'suspended': xpc_bool(suspended)})
             state.suspended = suspended
 
-    def change_receiver(self, channel, state, target, will_resume):
+    def change_receiver(self, channel, state, target, will_resume, pid=None):
         self.emit(channel, receiver_change(18, state.front, target, {'willResume': xpc_bool(will_resume)}))
         state.front = target
+        state.front_pid = pid
         self.trace(f'BackBoard workspace receiver is {target or "Home"}')
         if will_resume:
             self.set_suspended(channel, state, False)
@@ -216,6 +219,7 @@ class GuestWorkspace:
             if state.handoff is None:
                 self.return_home(channel, state, token, settings, deactivation)
             return
+        state.snapshot_pid = None
         bundle = read_string(target)
         if bundle != SETTINGS or state.locked or state.suspended or state.pending_launch is not None:
             self.emit(channel, activation_response(token, bundle=bundle, failed=True))
@@ -237,12 +241,20 @@ class GuestWorkspace:
         if will_resume:
             self.emit(channel, activation_response(token, will_resume=True))
         if deactivation != XPC_NULL:
+            state.snapshot_pid = state.front_pid
             self.change_receiver(channel, state, None, will_resume)
             return
         request = receiver_change(17, state.front, None, {'activationToken': token})
         alias = self.emit(channel, request, with_reply=True)
         self.handoffs[alias] = channel, will_resume
         state.handoff = alias
+
+    def take_home_snapshot(self):
+        for state in self.states.values():
+            if state.snapshot_pid is not None:
+                pid, state.snapshot_pid = state.snapshot_pid, None
+                return pid
+        return None
 
     def finish_handoff(self, alias, payload):
         channel, will_resume = self.handoffs.pop(alias)
@@ -260,7 +272,7 @@ class GuestWorkspace:
             if state.pending_launch is None or state.pending_launch[0] != pid:
                 continue
             self.send(channel, 22, {'bundleIdentifier': xpc_string(SETTINGS), 'processInfo': process_info(SETTINGS, pid)})
-            self.change_receiver(channel, state, SETTINGS, False)
+            self.change_receiver(channel, state, SETTINGS, False, pid)
             state.pending_launch = None
             self.ready.add(pid)
             self.trace(f'BackBoard activated original Settings (pid {pid})')
@@ -269,6 +281,8 @@ class GuestWorkspace:
         was_ready = pid in self.ready
         self.ready.discard(pid)
         for channel, state in self.states.items():
+            if state.snapshot_pid == pid:
+                state.snapshot_pid = None
             if state.pending_launch is not None and state.pending_launch[0] == pid:
                 _, token = state.pending_launch
                 state.pending_launch = None

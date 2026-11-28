@@ -137,6 +137,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
         )
         if args.configured:
             command.append('--configured')
+        if profile == IOS6:
+            command.extend(['--workspace-frame-directory', str(app_directory)])
         for bundle in bundles:
             command.extend(['--installed-app', str(bundle.path)])
     if args.trace:

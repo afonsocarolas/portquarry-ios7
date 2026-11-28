@@ -8,6 +8,7 @@ from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R5, UC_AR
 
 from guest_input import SYSTEM_APP_EVENT_SERVICE
 from guest_photo_privacy import PHOTOS_EXECUTABLES, PHOTOS_PROCESS
+from guest_settings_snapshot import install_settings_snapshot
 from macho import PAGE
 
 
@@ -80,6 +81,8 @@ def install_uikit_window_capture(runtime, executable):
         return
     if hashlib.sha256(executable.read_bytes()).hexdigest() != digest:
         return
+    if springboard and runtime.workspace_frame_directory is not None:
+        install_settings_snapshot(runtime, runtime.workspace_frame_directory)
     # SpringBoard first presents the original boot logo through its display IOSurface.
     runtime.uikit_window_presents_frames = not springboard
     cpu = runtime.cpu

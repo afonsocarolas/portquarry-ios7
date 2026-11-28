@@ -2,8 +2,10 @@
 import struct
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from display_frame import DisplayFrame, read_bgra_frame
 from emulate import Emulator, MACH_SEND, MACH_SEND_INVALID_DATA, MSG_HEADER, XPC_CONNECT, XPC_MESSAGE, XPC_REPLY
 from guest_workspace import (
     SETTINGS, SETTINGS_PROGRAM, SPRINGBOARD, XPC_HEADER, GuestWorkspace, read_workspace_message,
@@ -77,6 +79,7 @@ assert offer == {'activationToken': token} and not queued
 assert mach(alias, XPC_REPLY, 18, XPC_HEADER + xpc_dictionary({})) == 0
 assert read(18)[0] == {'willResume': xpc_bool(True)}
 assert read(26)[0] == {'suspended': xpc_bool(False)}
+assert runtime.workspace.take_home_snapshot() is None
 
 assert request(1, settings) == 0
 assert launches == [(f'UIKitApplication:{SETTINGS}[backboard]', SETTINGS_PROGRAM)]
@@ -94,6 +97,8 @@ assert not queued
 
 assert request(1, {'activationToken': token, 'deactivationSettings': deactivation}) == 0
 assert read(18)[0] == {'from': xpc_string(SETTINGS), 'willResume': xpc_bool(False)}
+assert runtime.workspace.take_home_snapshot() == 43
+assert runtime.workspace.take_home_snapshot() is None
 assert request(1, settings) == 0
 assert not queued and len(launches) == 2
 runtime.app_ready(43)
@@ -103,10 +108,25 @@ assert read(18)[0]['to'] == xpc_string(SETTINGS)
 assert request(1, settings) == 0
 assert request(1, home) == 0
 assert read(27)[0]['activationToken'] == token
+assert runtime.workspace.take_home_snapshot() is None
 _, alias = read(17, make_reply=True)
 runtime.app_ready(43)
 assert not queued
 runtime.destroy_port(receiver)
 assert alias not in runtime.send_once and alias not in runtime.workspace.handoffs
+
+with TemporaryDirectory() as directory:
+    path = Path(directory) / '43.png'
+    pixels = bytes.fromhex('010203ff 112233ff 405060ff 8090a0ff')
+    assert DisplayFrame(path).capture_bgra(0, 2, 2, 8, lambda _address, size: pixels[:size])
+    assert read_bgra_frame(path, 2, 2) == pixels
+    raw = path.read_bytes()
+    path.write_bytes(raw[:41] + bytes((raw[41] ^ 1,)) + raw[42:])
+    try:
+        read_bgra_frame(path, 2, 2)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('workspace display frame accepted a corrupt IDAT payload')
 
 print('PASS: stock iOS 6 workspace suspend, Home handoff, Settings launch and reuse, and cancellation')

@@ -321,6 +321,7 @@ class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
                  configured=False, on_notification=None, launch_job=None, installed_apps=(),
+                 workspace_frame_directory=None,
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
                  host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False, battery=Battery(),
                  data_volume=None):
@@ -361,6 +362,7 @@ class Emulator:
         self.launch_jobs = {}
         self.guest_processes = {pid: None}
         self.launch_job = launch_job
+        self.workspace_frame_directory = workspace_frame_directory
         self.io_registry = {}
         self.io_devices = {}
         self.io_services = {}
@@ -5042,6 +5044,7 @@ def main():
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     add_battery_arguments(parser)
     parser.add_argument('--launch-control-fd', type=int, help=argparse.SUPPRESS)
+    parser.add_argument('--workspace-frame-directory', type=Path, help=argparse.SUPPRESS)
     parser.add_argument('--installed-app', type=Path, action='append', default=[], metavar='BUNDLE',
                         help='expose a prepared .app bundle to the guest installation service')
     stop = parser.add_mutually_exclusive_group()
@@ -5061,6 +5064,8 @@ def main():
         parser.error('--timeout must be finite and positive')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
+    if args.workspace_frame_directory is not None and args.launch_control_fd is None:
+        parser.error('--workspace-frame-directory requires desktop launch control')
     try:
         trust_anchors = tuple(cert for path in args.trust_anchor for cert in read_trust_anchor(path))
         image = read_image(args.image)
@@ -5120,7 +5125,7 @@ def main():
                 except (OSError, ValueError):
                     return 0
 
-            runner = Emulator(**options, launch_job=launch_job)
+            runner = Emulator(**options, launch_job=launch_job, workspace_frame_directory=args.workspace_frame_directory)
             return runner.run(image, dyld, argv, args.limit)
     except (ValueError, OSError, UcError) as exc:
         print(f'emu: {exc}', file=sys.stderr)
