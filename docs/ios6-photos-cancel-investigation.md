@@ -10,10 +10,16 @@
 
 尝试把「照片」窗口重绘限到每 0.5 秒一次，第一次点击依旧无效，已撤回。临时窗口数量钩子改变了首次弹框的表现，其结果不能作为窗口状态证据，也已撤回。
 
+后续又按 GraphicsServices 头文件把 iOS 6 按下/抬起阶段从 `1/6` 改成 `0/5`，以及把单指身份固定为 `2`，分别运行了原版「照片」。两项实验都未消除首次失效，已撤回；不能仅凭外部头文件或一次成功就修改所有来宾应用的触摸协议。[GraphicsServices 头文件](https://github.com/theos/headers/blob/master/GraphicsServices/GSEvent.h) · [2013 年 iOS 触摸注入示例](https://blog.lazerwalker.com/objective-c/code/2013/10/16/faking-touch-events-on-ios-for-fun-and-profit.html)
+
+在原版 UIKit 的 `UIApplication sendEvent:`（`0x34d8d68c`）和 `UIWindow sendEvent:`（`0x34d9fd60`）入口做只读跟踪：正常的首个「+」和「取消」均在按下、抬起时送达相应窗口。取消后的失败点击有一次直到抬起后才到 `UIApplication`，且没有送达任何 `UIWindow`；下一次点击则正常送达窗口。另一轮把触点身份固定后，失败点击也送达了窗口但没有打开对话框。两种轨迹都支持“输入已经进入来宾，失败发生在 UIKit 处理阶段”，但尚不足以证明是同一个窗口状态故障。等待按下事件被 `UIWindow` 处理后再发送抬起的实验也超时，不能据此实现事件握手。
+
 截图、通过和失败的运行摘要，以及压缩后的来宾日志保存在本机 `~/Library/Application Support/PortQuarry/Builds/0.2.0-home-system-apps-321/Evidence/Photos Cancel Reopen/`。测试完成后已删除 `build/` 内重复输出。
 
 ## 静态检查边界
 
-原版 `MobileSlideShow`（iOS 6.0 10A403，SHA-256 `0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f`）中，`WAlbumViewController::_addSelectionToNewAlbum:` 调用 `PLCreateAlbumAlertView::albumCreationAlertView` 和 `showWithCompletionHandler:`；该方法的调用者是动作菜单回调，并不能证明它就是相簿列表「+」的入口。对应的照片库框架代码位于旧版 dyld 共享缓存中。当前 `ipsw dyld extract` 无法解析这份缓存（`failed to parse cache ... EOF`），因此尚未静态确认该按钮和取消后的 UIKit 命中测试路径。REA 证据：`ev_772b1e4e0b54c1582f8526f46150f59d886e4ba875cb819a21156cf38c47311c`。
+原版 `MobileSlideShow`（iOS 6.0 10A403，SHA-256 `0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f`）中，`WAlbumViewController::_addSelectionToNewAlbum:` 调用 `PLCreateAlbumAlertView::albumCreationAlertView` 和 `showWithCompletionHandler:`；该方法的调用者是动作菜单回调，并不能证明它就是相簿列表「+」的入口。对应的照片库框架代码位于旧版 dyld 共享缓存中。`ipsw dyld extract` 无法解析这份缓存（`failed to parse cache ... EOF`），后续改用缓存映射表检查其代码和数据。REA 证据：`ev_772b1e4e0b54c1582f8526f46150f59d886e4ba875cb819a21156cf38c47311c`。
+
+按旧缓存映射表定位 `PhotoLibrary` 的代码和数据后，静态检查到 `PLAbstractLibraryViewController::addAlbum:`（`0x31eb8dc8`）把本地相簿交给 `_addLocalAlbum:`（`0x31eb902c`），后者创建 `PLCreateAlbumAlertView`。该对话框的 `alertView:didDismissWithButtonIndex:`（`0x31eb598c`）在取消时以空标题调用完成回调，随后清除完成回调引用；本地相簿的完成块也清除自身保存的对话框引用。这是代码路径证据，不代表这些调用在失败运行中都执行。REA 证据：`ev_154d5974f26cfbb4eb532dc4204197763e76e78563b33cae2dc710cd06b103f8`、`ev_86a48c52b43c1f5375eb2a1c20c94a922ed55680629fd02213dae190657720c6`、`ev_cefa8da7a8c4edb8552a2dc601bcfa7ba20ae670215f853c710c4125649c904c`。`UIApplication sendEvent:` 的静态代码先执行 `handleEvent:withNewEvent:`，再遍历事件关联的窗口调用 `sendEvent:`；失败轨迹只到应用入口时，可能是事件没有关联窗口，也可能在此前分支被消费，当前记录不能再细分。REA 证据：`ev_147afdf002b309d4ad78debe7eb8d76a26a90fac2ab37c5ab78cfa674fc73acd`。
 
 下一步要观察 UIKit 命中测试和取消后窗口的生命周期，区分是否有透明窗口先消费触摸。不要仅因按下时长或重绘频率的单次通过就修改全局输入层。

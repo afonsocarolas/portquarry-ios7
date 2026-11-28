@@ -903,10 +903,11 @@ class Emulator:
             header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(body), 0, name, 0, GRAPHICS_EVENT_MESSAGE)
             self.enqueue_mach_message(port, header + body)
             kind, = struct.unpack_from('<I', body)
-            if kind == 3001 and len(body) >= EVENT_RECORD.size + 36:
+            if kind == 3001 and len(body) >= EVENT_RECORD.size + 38:
                 x, y = struct.unpack_from('<ff', body, 16)
                 phase, = struct.unpack_from('<I', body, EVENT_RECORD.size)
-                self.log(f'input GraphicsServices touch phase={phase} x={x:g} y={y:g} -> 0x{name:x}')
+                identity = body[EVENT_RECORD.size + 37]
+                self.log(f'input GraphicsServices touch phase={phase} id={identity} x={x:g} y={y:g} -> 0x{name:x}')
             else:
                 self.log(f'input GraphicsServices event {kind} -> 0x{name:x}')
 
