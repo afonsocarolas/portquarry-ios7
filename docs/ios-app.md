@@ -104,6 +104,17 @@ ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings 'P
 | 图形 | 导入的应用通过 `host_gl.py` 的 EAGL 后端使用宿主 OpenGL ES；每个来宾上下文对应一个同版本的宿主上下文 |
 | 数据 | 来宾设置和应用存档保存在 Application Support 的设备目录 |
 
+## 内存
+
+最低系统是 iOS 16。原版 dyld 共享缓存（242 MB）以只读方式直接映射文件，来宾没有写过的页不计入应用内存，多个来宾实例之间共享。iOS 27.2 模拟器里实测的应用内存占用：
+
+| 场景 | 占用 | 改为映射文件之前 |
+| --- | --- | --- |
+| 原版「设置」 | 约 177 MB | 约 771 MB |
+| Flappy Bird 1.2 | 约 148 MB | 约 344 MB |
+
+真机上的占用没有单独测量；改动后的构建在 iPhone 14 上运行「设置」和 Flappy Bird 正常。内存 2 GB 的设备没有实测。
+
 ## 已知边界
 
 | 项目 | 现状 |

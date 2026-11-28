@@ -6,11 +6,13 @@
 import argparse
 import array
 import base64
+import ctypes
 import errno
 import fcntl
 import io
 import json
 import math
+import mmap
 import os
 import plistlib
 import select
@@ -361,6 +363,7 @@ class Emulator:
         self.file_locks = {}
         self.fd_locks = {}
         self.cache_base = None
+        self.cache_backing = None
         self.receive_rights = {}
         self.port_sets = {}
         self.port_memberships = {}
@@ -544,14 +547,17 @@ class Emulator:
                 if len(mappings) != count or mappings[0][2] != 0:
                     raise ValueError('invalid dyld shared cache mappings')
                 for start, size, file_offset, _, protection in mappings:
-                    if not size or start % PAGE or size % PAGE or start + size > 2**32:
+                    if not size or start % PAGE or size % PAGE or file_offset % PAGE or start + size > 2**32:
                         raise ValueError('invalid dyld shared cache mapping address')
                     if file_offset + size > file_size:
                         raise ValueError('truncated dyld shared cache mapping')
-                    self.cpu.mem_map(start, size, protection & UC_PROT_ALL)
-                    cache.seek(file_offset)
-                    for offset in range(0, size, 1024 * 1024):
-                        self.cpu.mem_write(start + offset, cache.read(min(size - offset, 1024 * 1024)))
+                # One private mapping of the file backs every region. Pages the guest never
+                # writes stay clean and file-backed, so they are shared between guests and
+                # do not count against this process.
+                self.cache_backing = mmap.mmap(cache.fileno(), file_size, access=mmap.ACCESS_COPY)
+                base = ctypes.addressof(ctypes.c_char.from_buffer(self.cache_backing))
+                for start, size, file_offset, _, protection in mappings:
+                    self.cpu.mem_map_ptr(start, size, protection & UC_PROT_ALL, base + file_offset)
             self.cache_base = mappings[0][0]
         self.cpu.mem_write(address, struct.pack('<Q', self.cache_base))
         self.log(f'BSD shared_region_check_np() -> 0x{self.cache_base:08x}')
