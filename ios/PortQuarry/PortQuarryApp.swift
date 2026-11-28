@@ -1,0 +1,172 @@
+import SwiftUI
+
+@main
+struct PortQuarryApp: App {
+    @StateObject private var session = GuestSession.shared
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environmentObject(session)
+                .onAppear { session.start() }
+        }
+    }
+}
+
+struct ContentView: View {
+    @EnvironmentObject private var session: GuestSession
+
+    var body: some View {
+        switch session.phase {
+        case .running(let title):
+            ScreenView(title: title)
+        default:
+            LauncherView()
+        }
+    }
+}
+
+struct LauncherView: View {
+    @EnvironmentObject private var session: GuestSession
+    @AppStorage("guestNetwork") private var network = false
+    @AppStorage("sound") private var sound = true
+    @State private var autorunDone = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Firmware") {
+                    if let firmware = session.firmware {
+                        Label("iOS 6.0 (10A403)", systemImage: "checkmark.circle.fill")
+                        Text(firmware.path).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    } else {
+                        Label("No firmware", systemImage: "exclamationmark.triangle")
+                        Text("Copy a root file system archive made with tools/pack-ios-firmware.py into this app's Documents folder, then import it.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(session.firmwareArchives, id: \.self) { archive in
+                        Button("Import \(archive.lastPathComponent)") { session.importFirmware(archive) }
+                            .disabled(busy)
+                    }
+                    if case .importing(let progress) = session.phase {
+                        ProgressView(value: progress) { Text("Importing firmware") }
+                    }
+                }
+                Section("Original apps") {
+                    Button("Settings") { session.runSettings(network: network) }
+                    Button("Safari") { session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true) }
+                    Button("Photos") { session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network) }
+                }
+                .disabled(session.firmware == nil || busy)
+                Section("Imported apps") {
+                    let applications = session.applications
+                    if applications.isEmpty {
+                        Text("Copy a decrypted .ipa into Documents/Apps.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    ForEach(applications, id: \.self) { application in
+                        Button(application.deletingPathExtension().lastPathComponent) {
+                            session.runApplication(application, network: network, sound: sound)
+                        }
+                    }
+                }
+                .disabled(session.firmware == nil || busy)
+                Section("Options") {
+                    Toggle("Guest network access", isOn: $network)
+                    Toggle("Game sound", isOn: $sound)
+                }
+                if case .failed(let message) = session.phase {
+                    Section("Last session") { Text(message).font(.footnote).foregroundStyle(.red) }
+                }
+                if case .starting = session.phase {
+                    Section { ProgressView("Starting the runtime") }
+                }
+            }
+            .navigationTitle("PortQuarry")
+        }
+        .onChange(of: session.phase) { phase in
+            // Lets automated runs open a guest without touching the launcher.
+            guard phase == .idle, !autorunDone else { return }
+            let environment = ProcessInfo.processInfo.environment
+            if environment["PQ_AUTOIMPORT"] != nil, session.firmware == nil, let archive = session.firmwareArchives.first {
+                session.importFirmware(archive)
+                return
+            }
+            autorunDone = true
+            if let script = environment["PQ_SCRIPT"] { session.runScript(script) }
+            switch environment["PQ_AUTORUN"] {
+            case "settings": session.runSettings(network: network)
+            case "app": if let application = session.applications.first { session.runApplication(application, network: network, sound: sound) }
+            default: break
+            }
+        }
+    }
+
+    private var busy: Bool {
+        switch session.phase {
+        case .idle, .failed: return false
+        default: return true
+        }
+    }
+}
+
+struct ScreenView: View {
+    @EnvironmentObject private var session: GuestSession
+    let title: String
+    private let guestSize = CGSize(width: 320, height: 480)
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Button("Close") { session.stop() }
+                Spacer()
+                Text(title).font(.headline)
+                Spacer()
+                Text("\(session.framesPerSecond) fps").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal)
+            GeometryReader { geometry in
+                let scale = min(geometry.size.width / guestSize.width, geometry.size.height / guestSize.height)
+                let size = CGSize(width: guestSize.width * scale, height: guestSize.height * scale)
+                ZStack {
+                    Color.black
+                    if let image = session.image {
+                        Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
+                .frame(width: size.width, height: size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in touch(value.location, scale: scale, ended: false) }
+                    .onEnded { value in touch(value.location, scale: scale, ended: true) })
+                .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            }
+            Button {
+                session.button("home", down: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { session.button("home", down: false) }
+            } label: {
+                Image(systemName: "square").font(.title2).frame(width: 64, height: 64)
+                    .overlay(Circle().stroke(.secondary, lineWidth: 2))
+            }
+            .accessibilityLabel("Home")
+            .padding(.bottom, 8)
+        }
+        .background(Color(white: 0.08).ignoresSafeArea())
+        .preferredColorScheme(.dark)
+    }
+
+    @State private var touching = false
+
+    private func touch(_ location: CGPoint, scale: CGFloat, ended: Bool) {
+        let x = Int(min(319, max(0, location.x / scale)))
+        let y = Int(min(479, max(0, location.y / scale)))
+        if ended {
+            session.touch("up", x: x, y: y)
+            touching = false
+        } else {
+            session.touch(touching ? "move" : "down", x: x, y: y)
+            touching = true
+        }
+    }
+}

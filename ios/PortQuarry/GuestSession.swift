@@ -1,0 +1,263 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+/// Owns the embedded Python thread and the pipes and callbacks it uses.
+final class GuestSession: ObservableObject {
+    static let shared = GuestSession()
+
+    enum Phase: Equatable {
+        case starting
+        case idle
+        case importing(Double)
+        case running(String)
+        case failed(String)
+    }
+
+    @Published private(set) var phase: Phase = .starting
+    @Published private(set) var image: CGImage?
+    @Published private(set) var framesPerSecond = 0
+    @Published private(set) var firmware: URL?
+
+    private var commandPipe = Pipe()
+    private var inputPipe = Pipe()
+    private var started = false
+    private let frameLock = NSLock()
+    private var pendingFrame: CGImage?
+    private var frameScheduled = false
+    private var frameCount = 0
+    private var frameWindow = Date()
+    private var totalFrames = 0
+    private var captureTimer: Timer?
+
+    let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+
+    var firmwareDirectory: URL { support.appendingPathComponent("Firmware/ios6", isDirectory: true) }
+    var dataDirectory: URL { support.appendingPathComponent("Devices/ios6", isDirectory: true) }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
+        refreshFirmware()
+
+        let resources = Bundle.main.resourcePath!
+        let library = Bundle.main.privateFrameworksPath! + "/pqcpu.framework/pqcpu"
+        setenv("PQCPU_LIBRARY", library, 1)
+        setenv("PQ_COMMAND_FD", String(commandPipe.fileHandleForReading.fileDescriptor), 1)
+        setenv("PQ_INPUT_FD", String(inputPipe.fileHandleForReading.fileDescriptor), 1)
+        setenv("PQ_FRAME_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallback, to: Int.self))), 1)
+        setenv("PQ_STATUS_CALLBACK", String(UInt(bitPattern: unsafeBitCast(statusCallback, to: Int.self))), 1)
+        setenv("TMPDIR", NSTemporaryDirectory(), 1)
+        if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
+            setenv("PQ_CAPTURE", diagnosticsDirectory.path, 1)
+        }
+
+        let thread = Thread {
+            let code = pq_python_run(resources + "/python", resources + "/app", "ios_main")
+            DispatchQueue.main.async { GuestSession.shared.phase = .failed("Python exited with status \(code)") }
+        }
+        thread.name = "PortQuarry guest"
+        thread.stackSize = 64 << 20
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
+            startCapture()
+        }
+    }
+
+    var diagnosticsDirectory: URL { documents.appendingPathComponent("Diagnostics", isDirectory: true) }
+
+    /// For automated checks on devices: keeps the latest frame and a status file in Documents/Diagnostics.
+    private func startCapture() {
+        try? FileManager.default.createDirectory(at: diagnosticsDirectory, withIntermediateDirectories: true)
+        captureTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            var phase = "idle"
+            switch self.phase {
+            case .starting: phase = "starting"
+            case .idle: phase = "idle"
+            case .importing(let progress): phase = "importing \(Int(progress * 100))%"
+            case .running(let title): phase = "running \(title)"
+            case .failed(let message): phase = "failed \(message)"
+            }
+            let status: [String: Any] = ["phase": phase, "fps": self.framesPerSecond, "frames": self.totalFrames,
+                                         "firmware": self.firmware?.path ?? "", "time": Date().timeIntervalSince1970]
+            if let data = try? JSONSerialization.data(withJSONObject: status) {
+                try? data.write(to: self.diagnosticsDirectory.appendingPathComponent("status.json"), options: .atomic)
+            }
+            if let image = self.image {
+                let temporary = self.diagnosticsDirectory.appendingPathComponent("frame.tmp")
+                if let destination = CGImageDestinationCreateWithURL(temporary as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(destination, image, nil)
+                    if CGImageDestinationFinalize(destination) {
+                        _ = try? FileManager.default.replaceItemAt(self.diagnosticsDirectory.appendingPathComponent("frame.png"), withItemAt: temporary)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Plays scripted input such as "wait:8;tap:87,366;home", for automated checks.
+    func runScript(_ script: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            for step in script.split(separator: ";") {
+                let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+                switch parts.first {
+                case "wait":
+                    Thread.sleep(forTimeInterval: Double(parts.last ?? "1") ?? 1)
+                case "tap":
+                    let point = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
+                    guard point.count == 2 else { continue }
+                    self.touch("down", x: point[0], y: point[1])
+                    Thread.sleep(forTimeInterval: 0.15)
+                    self.touch("up", x: point[0], y: point[1])
+                case "home":
+                    self.button("home", down: true)
+                    Thread.sleep(forTimeInterval: 0.09)
+                    self.button("home", down: false)
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    /// A firmware root is a directory that holds the system version property list.
+    func refreshFirmware() {
+        let environment = ProcessInfo.processInfo.environment
+        var candidates = [firmwareDirectory]
+        if let path = environment["PQ_FIRMWARE_ROOT"] { candidates.insert(URL(fileURLWithPath: path), at: 0) }
+        firmware = candidates.first {
+            FileManager.default.fileExists(atPath: $0.appendingPathComponent("System/Library/CoreServices/SystemVersion.plist").path)
+        }
+    }
+
+    var firmwareArchives: [URL] {
+        let items = (try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
+        return items.filter { ["tar", "gz", "tgz"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
+    }
+
+    var applications: [URL] {
+        var found: [URL] = []
+        if let path = ProcessInfo.processInfo.environment["PQ_APP"] { found.append(URL(fileURLWithPath: path)) }
+        for directory in [documents, documents.appendingPathComponent("Apps")] {
+            let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+            found += items.filter { ["ipa", "app"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
+        }
+        return found
+    }
+
+    private func send(_ command: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
+        data.append(0x0a)
+        commandPipe.fileHandleForWriting.write(data)
+    }
+
+    func runSettings(network: Bool) {
+        guard let firmware else { return }
+        image = nil
+        send(["action": "run", "title": "Settings", "firmware": firmware.path, "network": network,
+              "data_dir": dataDirectory.path])
+    }
+
+    func runSystemApp(_ identifier: String, title: String, network: Bool) {
+        guard let firmware else { return }
+        image = nil
+        send(["action": "run", "title": title, "firmware": firmware.path, "system_app": identifier,
+              "network": network, "data_dir": dataDirectory.path])
+    }
+
+    func runApplication(_ url: URL, network: Bool, sound: Bool) {
+        guard let firmware else { return }
+        image = nil
+        send(["action": "run", "title": url.deletingPathExtension().lastPathComponent, "firmware": firmware.path,
+              "app": url.path, "network": network, "sound": sound, "data_dir": dataDirectory.path])
+    }
+
+    func importFirmware(_ archive: URL) {
+        phase = .importing(0)
+        try? FileManager.default.createDirectory(at: firmwareDirectory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        send(["action": "import", "archive": archive.path, "target": firmwareDirectory.path])
+    }
+
+    func stop() {
+        pq_python_interrupt()
+    }
+
+    func touch(_ phase: String, x: Int, y: Int) {
+        inputPipe.fileHandleForWriting.write("touch \(phase) \(x) \(y)\n".data(using: .utf8)!)
+    }
+
+    func button(_ name: String, down: Bool) {
+        inputPipe.fileHandleForWriting.write("\(name) \(down ? "down" : "up")\n".data(using: .utf8)!)
+    }
+
+    // Called on the guest thread.
+    fileprivate func receiveFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int, stride: Int) {
+        let data = Data(bytes: pixels, count: stride * height)
+        guard let provider = CGDataProvider(data: data as CFData),
+              let frame = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return }
+        frameLock.lock()
+        pendingFrame = frame
+        let schedule = !frameScheduled
+        frameScheduled = true
+        frameLock.unlock()
+        guard schedule else { return }
+        DispatchQueue.main.async {
+            self.frameLock.lock()
+            let latest = self.pendingFrame
+            self.frameScheduled = false
+            self.frameLock.unlock()
+            self.image = latest
+            self.frameCount += 1
+            self.totalFrames += 1
+            let elapsed = Date().timeIntervalSince(self.frameWindow)
+            if elapsed >= 1 {
+                self.framesPerSecond = Int((Double(self.frameCount) / elapsed).rounded())
+                self.frameCount = 0
+                self.frameWindow = Date()
+            }
+        }
+    }
+
+    // Called on the guest thread.
+    fileprivate func receiveStatus(_ json: Data) {
+        guard let fields = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
+              let state = fields["state"] as? String else { return }
+        DispatchQueue.main.async {
+            switch state {
+            case "ready", "stopped":
+                self.phase = .idle
+            case "running":
+                self.phase = .running(fields["title"] as? String ?? "Guest")
+            case "importing":
+                self.phase = .importing(fields["progress"] as? Double ?? 0)
+            case "imported":
+                self.refreshFirmware()
+                self.phase = .idle
+            case "failed":
+                self.phase = .failed(fields["message"] as? String ?? "The guest stopped.")
+            default:
+                break
+            }
+        }
+    }
+}
+
+private let frameCallback: @convention(c) (UnsafeRawPointer?, Int32, Int32, Int32) -> Void = { pixels, width, height, stride in
+    guard let pixels else { return }
+    GuestSession.shared.receiveFrame(pixels, width: Int(width), height: Int(height), stride: Int(stride))
+}
+
+private let statusCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { text in
+    guard let text else { return }
+    GuestSession.shared.receiveStatus(Data(bytes: text, count: strlen(text)))
+}

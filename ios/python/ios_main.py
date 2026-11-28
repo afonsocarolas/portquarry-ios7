@@ -1,0 +1,165 @@
+"""Run PortQuarry guests inside the iOS app.
+
+The host app starts this module on a dedicated thread and talks to it through
+two pipes and two C callbacks whose addresses arrive in the environment:
+
+* PQ_COMMAND_FD  one JSON object per line: what to run next
+* PQ_INPUT_FD    touch and button lines, in the format window.py sends
+* PQ_FRAME_CALLBACK   void (*)(const void *bgra, int width, int height, int stride)
+* PQ_STATUS_CALLBACK  void (*)(const char *json)
+
+A running guest is stopped by raising KeyboardInterrupt in this thread.
+"""
+import ctypes
+import json
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+import time
+import traceback
+from contextlib import nullcontext
+from pathlib import Path
+
+_STATUS = ctypes.CFUNCTYPE(None, ctypes.c_char_p)(int(os.environ['PQ_STATUS_CALLBACK']))
+_FRAME = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int)(
+    int(os.environ['PQ_FRAME_CALLBACK']))
+FOREVER = 10 * 365 * 24 * 3600.0
+
+
+def status(state, **fields):
+    _STATUS(json.dumps({'state': state, **fields}).encode())
+
+
+class NativeFrame:
+    """Hands submitted guest frames to the host app; replaces the PNG transport."""
+
+    def __init__(self, path):
+        self.path = path
+        self.last_pixels = None
+
+    def capture(self, surface, read):
+        return self.capture_bgra(surface.address, surface.width, surface.height, surface.stride, read)
+
+    def capture_bgra(self, address, width, height, stride, read):
+        pixels = bytes(read(address, stride * height))
+        if pixels == self.last_pixels:
+            return None
+        painted = any(pixels[0::4]) or any(pixels[1::4]) or any(pixels[2::4])
+        if painted or self.last_pixels is not None:
+            _FRAME(pixels, width, height, stride)
+            self.last_pixels = pixels
+        return painted
+
+
+def drain(descriptor):
+    """Drop input that was queued for an earlier guest."""
+    os.set_blocking(descriptor, False)
+    try:
+        while os.read(descriptor, 4096):
+            pass
+    except BlockingIOError:
+        pass
+    finally:
+        os.set_blocking(descriptor, True)
+
+
+def run_guest(command, input_fd):
+    import emulate
+    from firmware_profile import SYSTEM_VERSION, read_firmware_profile
+    from guest_app_bundle import prepare_app
+    from system_app import run_app
+
+    emulate.DisplayFrame = NativeFrame
+    root = Path(command['firmware'])
+    profile = read_firmware_profile(root / SYSTEM_VERSION.lstrip('/'))
+    app = command.get('app')
+    data_dir = command.get('data_dir')
+    if data_dir:
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+    drain(input_fd)
+    status('running', title=command.get('title', 'Guest'))
+    with tempfile.TemporaryDirectory(prefix='portquarry-frame-') as scratch:
+        frame = Path(scratch) / 'frame.png'
+        with (prepare_app(Path(app), ios_version=profile.version) if app else nullcontext()) as bundle:
+            return run_app(root, frame, bundle=bundle, system_app=command.get('system_app'), input_fd=input_fd,
+                           timeout=FOREVER, network=bool(command.get('network')),
+                           host_gles1=bool(app), host_openal=bool(app) and bool(command.get('sound')),
+                           open_url=command.get('url'), data_dir=Path(data_dir) if data_dir else None)
+
+
+def firmware_member(member, destination):
+    """Keep entries inside the destination and readable; symbolic links stay as stored."""
+    member = tarfile.tar_filter(member, destination)
+    if member.isdir():
+        member = member.replace(mode=(member.mode or 0) | 0o700, deep=False)
+    elif member.isreg():
+        member = member.replace(mode=(member.mode or 0) | 0o600, deep=False)
+    return member
+
+
+def import_firmware(command):
+    """Unpack a root file system archive made by tools/pack-ios-firmware.py."""
+    archive = Path(command['archive'])
+    target = Path(command['target'])
+    partial = target.with_name(target.name + '.partial')
+    shutil.rmtree(partial, ignore_errors=True)
+    partial.mkdir(parents=True)
+    total = archive.stat().st_size
+    last = 0.0
+    with archive.open('rb') as source, tarfile.open(fileobj=source, mode='r|*') as tar:
+        for member in tar:
+            tar.extract(member, partial, filter=firmware_member)
+            now = time.monotonic()
+            if now - last > 0.25:
+                last = now
+                status('importing', progress=source.tell() / max(total, 1))
+    shutil.rmtree(target, ignore_errors=True)
+    partial.rename(target)
+    status('imported', firmware=str(target))
+
+
+def capture_output(directory):
+    """Send Python and guest output to a log file, for checks on devices without a console."""
+    Path(directory).mkdir(parents=True, exist_ok=True)
+    log = open(Path(directory) / 'python.log', 'w', buffering=1, errors='replace')
+    os.dup2(log.fileno(), 1)
+    os.dup2(log.fileno(), 2)
+    sys.stdout = sys.stderr = log
+
+
+def main():
+    if os.environ.get('PQ_CAPTURE'):
+        capture_output(os.environ['PQ_CAPTURE'])
+    command_fd = int(os.environ['PQ_COMMAND_FD'])
+    input_fd = int(os.environ['PQ_INPUT_FD'])
+    status('ready', python=sys.version.split()[0])
+    with os.fdopen(command_fd, 'rb', buffering=0) as commands:
+        buffer = b''
+        while True:
+            try:
+                chunk = commands.read(4096)
+                if not chunk:
+                    return 0
+                buffer += chunk
+                while b'\n' in buffer:
+                    line, buffer = buffer.split(b'\n', 1)
+                    command = json.loads(line)
+                    try:
+                        if command['action'] == 'run':
+                            code = run_guest(command, input_fd)
+                            status('stopped', code=code)
+                        elif command['action'] == 'import':
+                            import_firmware(command)
+                    except KeyboardInterrupt:
+                        status('stopped', code=0)
+                    except BaseException as error:  # noqa: BLE001 - reported to the app
+                        traceback.print_exc()
+                        status('failed', message=f'{type(error).__name__}: {error}')
+            except KeyboardInterrupt:
+                continue
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -3,3 +3,4 @@ __pycache__/
 /firmware/
 /artifacts/
 /.DS_Store
+/ios/PortQuarry.xcodeproj/
