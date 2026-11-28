@@ -1,4 +1,4 @@
-"""Serve stock iOS 6 photo library permission checks inside the isolated guest."""
+"""Serve signed iOS 6 photo and address book preflights in the isolated guest."""
 import hashlib
 import struct
 
@@ -14,10 +14,12 @@ ASSETSD_PATH = '/System/Library/Frameworks/AssetsLibrary.framework/Support/asset
 ASSETSD_PROCESS = ASSETSD_PATH.encode('ascii') + b'\0'
 PHOTOS_DATABASE = '/var/mobile/Media/PhotoData/Photos.sqlite'
 SANDBOX_CHECK = struct.Struct('<Qq4Q')
+PHOTOS_SERVICE = b'kTCCServicePhotos'
+ADDRESS_BOOK_SERVICE = b'kTCCServiceAddressBook'
 PHOTO_PREFLIGHT = {
     b'function': b'TCCAccessRequest',
     b'preflight': True,
-    b'service': b'kTCCServicePhotos',
+    b'service': PHOTOS_SERVICE,
     b'target_token': None,
 }
 # These original iPhone3,1 10A403 images carry Apple's kTCCServicePhotos entitlement.
@@ -26,11 +28,19 @@ PHOTOS_EXECUTABLES = {
         '0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f',
     ASSETSD_PROCESS: 'fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d',
 }
+ADDRESS_BOOK_EXECUTABLES = {
+    b'/System/Library/Frameworks/AddressBook.framework/Support/ABDatabaseDoctor\0':
+        '490b719fa3367994da9a6641d5dda2413acd2a375edab49ccec817900272ecad',
+    b'/System/Library/CoreServices/SpringBoard.app/SpringBoard\0':
+        '2d4681440248d5f916e0c95ce8c517921f22c54b75c2d6c0ea9d9a1d0c1f4a8e',
+}
 
 
-def entitled_to_guest_photos(path, image):
-    expected = PHOTOS_EXECUTABLES.get(path)
-    return expected is not None and hashlib.sha256(image).hexdigest() == expected
+def guest_privacy_service(path, image):
+    for service, executables in ((PHOTOS_SERVICE, PHOTOS_EXECUTABLES), (ADDRESS_BOOK_SERVICE, ADDRESS_BOOK_EXECUTABLES)):
+        if (expected := executables.get(path)) is not None and hashlib.sha256(image).hexdigest() == expected:
+            return service
+    return None
 
 
 def assetsd_write_result(request, address, pid, cstring):
@@ -84,16 +94,16 @@ def read_preflight(message):
 
 
 class GuestPhotoPrivacy:
-    def __init__(self, port, *, assetsd=False):
+    def __init__(self, port, *, service=PHOTOS_SERVICE, assetsd=False):
         self.port = port
         self.channels = {}
         self.assetsd = assetsd
+        self.preflight = {**PHOTO_PREFLIGHT, b'service': service}
 
-    @staticmethod
-    def reply(message, trace):
-        allowed = read_preflight(message) == PHOTO_PREFLIGHT
+    def reply(self, message, trace):
+        allowed = read_preflight(message) == self.preflight
         if allowed:
-            trace('TCC authorized the stock guest process to access its virtual photo library')
+            trace(f'TCC authorized the stock guest preflight for {self.preflight[b"service"].decode()}')
         result = b'result\0\0' + struct.pack('<2I', XPC_BOOL, int(allowed))
         header = XPC_OBJECT_HEADER.pack(XPC_MAGIC, XPC_VERSION, XPC_DICTIONARY, len(result) + 4, 1)
         return header + result

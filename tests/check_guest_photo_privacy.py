@@ -1,4 +1,4 @@
-"""Check the original iOS 6 Photos preflight and scoped database write query."""
+"""Check the original iOS 6 privacy queries and scoped Photos database write."""
 import errno
 import struct
 import sys
@@ -9,7 +9,10 @@ from unicorn import UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from emulate import Emulator, MACH_SEND, MACH_SEND_INVALID_DATA, MSG_HEADER
 from guest_installation import XPC_CONNECT, XPC_MESSAGE
-from guest_photo_privacy import GuestPhotoPrivacy, PHOTOS_EXECUTABLES, entitled_to_guest_photos
+from guest_photo_privacy import (
+    ADDRESS_BOOK_EXECUTABLES, ADDRESS_BOOK_SERVICE, PHOTOS_EXECUTABLES, PHOTOS_SERVICE,
+    GuestPhotoPrivacy, guest_privacy_service,
+)
 
 
 REQUEST = bytes.fromhex(
@@ -21,6 +24,11 @@ REQUEST = bytes.fromhex(
 )
 APPROVED = bytes.fromhex('214350580300000000f000001400000001000000726573756c7400000020000001000000')
 DENIED = APPROVED[:-4] + bytes(4)
+contacts_value = ADDRESS_BOOK_SERVICE + b'\0'
+contacts_offset = REQUEST.index(PHOTOS_SERVICE) - 4
+contacts_request = bytearray(REQUEST[:contacts_offset] + struct.pack('<I', len(contacts_value))
+                             + contacts_value + bytes(-len(contacts_value) % 4))
+struct.pack_into('<I', contacts_request, 12, len(contacts_request) - 16)
 
 runtime = Emulator()
 service = runtime.allocate_port()
@@ -39,15 +47,27 @@ def send(bits, remote, local, message_id, body):
 descriptors = struct.pack('<IIIHBBIIHBB', 2, channel, 0, 0, 16, 0, receiver, 0, 0, 20, 0)
 assert send(0x80000013, service, 0, XPC_CONNECT, descriptors) == 0
 port = runtime.receive_rights[reply_port]
-for request, response in ((REQUEST, APPROVED), (REQUEST.replace(b'Photos', b'Camera'), DENIED)):
+for request, response in ((REQUEST, APPROVED), (REQUEST.replace(b'Photos', b'Camera'), DENIED),
+                          (bytes(contacts_request), DENIED)):
     assert send(0x1513, channel, reply_port, XPC_MESSAGE, request) == 0
     _, reply, _ = port.messages.popleft()
     assert MSG_HEADER.unpack_from(reply) == (0x1200, len(reply), 0, reply_port, 0, 0x20000000)
     assert reply[MSG_HEADER.size:] == response
 assert send(0x1513, channel, reply_port, XPC_MESSAGE, REQUEST[:-4]) == MACH_SEND_INVALID_DATA
 assert not port.messages
-assert all(not entitled_to_guest_photos(path, b'changed executable') for path in PHOTOS_EXECUTABLES)
+assert all(guest_privacy_service(path, b'changed executable') is None
+           for path in PHOTOS_EXECUTABLES | ADDRESS_BOOK_EXECUTABLES)
 print('PASS: only the scoped Photos preflight receives a positive synchronous XPC reply')
+
+known_channels = runtime.photo_privacy.channels
+runtime.photo_privacy = GuestPhotoPrivacy(service, service=ADDRESS_BOOK_SERVICE)
+runtime.photo_privacy.channels = known_channels
+for request, response in ((bytes(contacts_request), APPROVED), (REQUEST, DENIED),
+                          (bytes(contacts_request).replace(b'TCCAccessRequest', b'TCCAccessUnknown'), DENIED)):
+    assert send(0x1513, channel, reply_port, XPC_MESSAGE, request) == 0
+    _, reply, _ = port.messages.popleft()
+    assert reply[MSG_HEADER.size:] == response
+print('PASS: stock AddressBook preflight cannot authorize Photos or an unknown request')
 
 cpu = runtime.cpu
 cpu.mem_map(0x1000, 0x1000, UC_PROT_ALL)
@@ -69,7 +89,7 @@ def check_write(fields, *, address=request, operation_number=2):
 
 
 cpu.mem_write(decision, b'\xff' * 8)
-assert check_write(native_arguments) == (errno.ENOSYS, True)  # Photos preflight capacity alone is insufficient.
+assert check_write(native_arguments) == (errno.ENOSYS, True)  # A TCC contact query has no Photos write access.
 runtime.photo_privacy = GuestPhotoPrivacy(service, assetsd=True)
 for malformed in (
     (decision, runtime.pid + 1, operation, 1, database, 1),

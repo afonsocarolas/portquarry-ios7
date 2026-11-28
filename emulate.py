@@ -65,7 +65,7 @@ from guest_power import (
 )
 from guest_openal import GuestOpenAL
 from guest_photo_privacy import (ASSETSD_PATH, ASSETSD_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
-                                 GuestPhotoPrivacy, assetsd_write_result, entitled_to_guest_photos)
+                                 GuestPhotoPrivacy, assetsd_write_result, guest_privacy_service)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
 from guest_uikit_window import install_uikit_window_capture
@@ -584,14 +584,15 @@ class Emulator:
         self.load_bootstrap_services(argv[0])
         self.load_device_info()
         self.photo_privacy = None
-        if self.firmware == IOS6 and entitled_to_guest_photos(self.process_path, main.data):
+        service = guest_privacy_service(self.process_path, main.data) if self.firmware == IOS6 else None
+        if service is not None:
             assetsd = False
             if self.process_path == ASSETSD_PROCESS:
                 try:
                     assetsd = main.path.resolve() == self.guest_path(ASSETSD_PATH).resolve()
                 except OSError:
                     pass
-            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port(), assetsd=assetsd)
+            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port(), service=service, assetsd=assetsd)
             self.bootstrap_services[TCC_SERVICE] = self.photo_privacy.port
         for application in self.installed_apps:
             if self.installation is None:
