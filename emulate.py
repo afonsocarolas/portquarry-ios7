@@ -50,7 +50,7 @@ from guest_installation import (
     INSTALL_MESSAGE, INSTALL_SERVICE, XPC_CONNECT, XPC_MESSAGE, GuestInstallation,
     installation_xpc_data, installation_xpc_message,
 )
-from guest_input import GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM_EVENT_SERVICE, GuestInput
+from guest_input import EVENT_RECORD, GRAPHICS_EVENT_MESSAGE, SYSTEM_APP_EVENT_SERVICE, SYSTEM_EVENT_SERVICE, GuestInput
 from guest_icons import seed_icon_cache
 from guest_key_store import KEY_STORE_PATH, GuestKeyStore
 from guest_launch import LAUNCH_SOCKET
@@ -903,7 +903,12 @@ class Emulator:
             header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(body), 0, name, 0, GRAPHICS_EVENT_MESSAGE)
             self.enqueue_mach_message(port, header + body)
             kind, = struct.unpack_from('<I', body)
-            self.log(f'input GraphicsServices event {kind} -> 0x{name:x}')
+            if kind == 3001 and len(body) >= EVENT_RECORD.size + 36:
+                x, y = struct.unpack_from('<ff', body, 16)
+                phase, = struct.unpack_from('<I', body, EVENT_RECORD.size)
+                self.log(f'input GraphicsServices touch phase={phase} x={x:g} y={y:g} -> 0x{name:x}')
+            else:
+                self.log(f'input GraphicsServices event {kind} -> 0x{name:x}')
 
     def thread_deadlines(self):
         deadlines = [thread.condition_deadline for condition in self.conditions.values()

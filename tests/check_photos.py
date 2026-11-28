@@ -125,8 +125,16 @@ def check(root, output, *, executable=None, environment=None, data_dir=None, can
                 # A single Plus tap should work after the alert has fully disappeared.
                 time.sleep(5)
                 tap(guest, log_path, 23, 42)
-                _, screenshot = wait_for_frame(
-                    guest, frame, (('New Album dialog reopened after Cancel', shows_new_album),), 45, log_path)
+                try:
+                    _, screenshot = wait_for_frame(
+                        guest, frame, (('New Album dialog reopened after Cancel', shows_new_album),), 25, log_path)
+                except RuntimeError as first_tap_error:
+                    (output / 'first-plus-ignored.png').write_bytes(frame.read_bytes())
+                    tap(guest, log_path, 23, 42)
+                    _, recovered = wait_for_frame(
+                        guest, frame, (('New Album dialog after a second Plus tap', shows_new_album),), 45, log_path)
+                    (output / 'second-plus-recovered.png').write_bytes(recovered)
+                    raise RuntimeError('Photos needed two Plus taps after Cancel') from first_tap_error
                 (output / 'reopened-new-album.png').write_bytes(screenshot)
             time.sleep(2)
             tap(guest, log_path, 16, 295)
