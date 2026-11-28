@@ -128,12 +128,15 @@ def install_uikit_window_capture(runtime, executable):
     visible_windows = label == 'Photos'
     cpu.mem_write(stub, thumb_stub(callback | 1, visible_windows=visible_windows))
     cpu.mem_protect(stub, PAGE, UC_PROT_READ | UC_PROT_EXEC)
+    started = False
     original_context = None
     last_frame = float('-inf')
 
     def install(cpu, address, size, data):
-        nonlocal original_context
-        cpu.hook_del(activation)
+        nonlocal started, original_context
+        if started:
+            return
+        started = True
         original_context = cpu.context_save()
         cpu.reg_write(UC_ARM_REG_PC, stub | 1)
         runtime.thread.yielded = True
@@ -141,7 +144,8 @@ def install_uikit_window_capture(runtime, executable):
 
     def resume(cpu, address, size, data):
         nonlocal original_context
-        cpu.hook_del(installed)
+        if original_context is None:
+            return
         if not cpu.reg_read(UC_ARM_REG_R5):
             runtime.uikit_window_presents_frames = False
         elif not springboard:
@@ -184,8 +188,9 @@ def install_uikit_window_capture(runtime, executable):
                     runtime.reached_frame = True
                     cpu.emu_stop()
 
-    activation = cpu.hook_add(UC_HOOK_CODE, install, begin=MAKE_KEY_AND_VISIBLE, end=MAKE_KEY_AND_VISIBLE)
-    installed = cpu.hook_add(UC_HOOK_CODE, resume, begin=stub + INSTALL_RETURN, end=stub + INSTALL_RETURN)
+    # Keep the native callbacks alive for the Unicorn engine's lifetime.
+    cpu.hook_add(UC_HOOK_CODE, install, begin=MAKE_KEY_AND_VISIBLE, end=MAKE_KEY_AND_VISIBLE)
+    cpu.hook_add(UC_HOOK_CODE, resume, begin=stub + INSTALL_RETURN, end=stub + INSTALL_RETURN)
     cpu.hook_add(UC_HOOK_CODE, throttle, begin=callback, end=callback)
     bitmap_ready = stub + (PHOTOS_BITMAP_READY if visible_windows else BITMAP_READY)
     cpu.hook_add(UC_HOOK_CODE, capture, begin=bitmap_ready, end=bitmap_ready)

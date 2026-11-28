@@ -49,29 +49,37 @@ def prepare_ios6_renderer(runtime, cache_path, entry):
     stub = runtime.map_anonymous(PAGE, UC_PROT_READ | UC_PROT_WRITE)
     cpu.mem_write(stub, code)
     cpu.mem_protect(stub, PAGE, UC_PROT_READ | UC_PROT_EXEC)
+    started = False
     main_context = None
 
     def start(cpu, address, size, data):
-        nonlocal main_context
+        nonlocal started, main_context
+        if started:
+            return
         if runtime.cache_base != 0x30000000:
             raise ValueError('the iOS 6 QuartzCore cache is unavailable at its expected address')
-        cpu.hook_del(activation)
+        started = True
         main_context = cpu.context_save()
         cpu.reg_write(UC_ARM_REG_PC, stub | 1)
         runtime.thread.yielded = True
         cpu.emu_stop()
 
     def resume(cpu, address, size, data):
+        nonlocal main_context
+        if main_context is None:
+            return
         if not cpu.reg_read(UC_ARM_REG_R0) or not runtime.bootstrap_services[RENDER_SERVICE]:
             raise ValueError('iOS 6 QuartzCore did not start its window server')
         runtime.log('started the original iOS 6 QuartzCore window server')
-        cpu.hook_del(completion)
         cpu.context_restore(main_context)
+        main_context = None
         cpu.reg_write(UC_ARM_REG_PC, entry)
         runtime.thread.yielded = True
         cpu.emu_stop()
 
     main_address = entry & ~1
     return_address = stub + len(instructions) * 2
-    activation = cpu.hook_add(UC_HOOK_CODE, start, begin=main_address, end=main_address)
-    completion = cpu.hook_add(UC_HOOK_CODE, resume, begin=return_address, end=return_address)
+    # Unicorn's Python binding releases the native callback immediately on removal.
+    # Keep these one-shot callbacks registered until the engine is torn down.
+    cpu.hook_add(UC_HOOK_CODE, start, begin=main_address, end=main_address)
+    cpu.hook_add(UC_HOOK_CODE, resume, begin=return_address, end=return_address)
