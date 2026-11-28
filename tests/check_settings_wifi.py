@@ -49,14 +49,15 @@ def wait_for(guest, frame, predicate, label, timeout):
     raise RuntimeError(f'{label} was not observed (guest exit {guest.poll()})')
 
 
-def check(root, output):
+def check(root, output, *, executable=None):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     frame.unlink(missing_ok=True)
-    runner = Path(__file__).resolve().parents[1] / 'system_app.py'
+    runner = ([executable, '--system-app'] if executable else
+              [sys.executable, Path(__file__).resolve().parents[1] / 'system_app.py'])
     log_path = output / 'guest.log'
     with log_path.open('wb') as log, subprocess.Popen(
-            [sys.executable, runner, '--root', root, '--frame', frame,
+            [*runner, '--root', root, '--frame', frame,
              '--input-stdin', '--network', '--trace', '--timeout', '360'],
             stdin=subprocess.PIPE, stdout=log, stderr=log) as guest:
         try:
@@ -74,7 +75,7 @@ def check(root, output):
                      and b'MobileWiFi virtual route power off' in log_path.read_bytes(),
                      'Wi-Fi OFF', 55)
             shutil.copyfile(frame, output / 'off.png')
-            time.sleep(3)
+            time.sleep(8)
             tap(guest, 258, 97)
             wait_for(guest, frame,
                      lambda pixels: wifi_screen(pixels) and switch_enabled(pixels)
@@ -95,5 +96,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
+    parser.add_argument('--executable', type=Path, help='run an installed PortQuarry launcher')
     args = parser.parse_args()
-    check(args.root, args.output)
+    check(args.root, args.output, executable=args.executable)

@@ -1,6 +1,6 @@
 # macOS 本地测试包
 
-DMG 面向 Apple Silicon Mac，启动器声明的最低系统版本为 macOS 13.0。安装与原版固件测试已在 macOS 27.2 的 Mac 上通过，macOS 13 和第二台 Mac 的首次启动仍待验收。`make macos-package` 生成供本机测试的临时签名 App。实测开启 Gatekeeper 时，`spctl` 拒绝了该 App 和 DMG。Developer ID 签名包的构建方法见下文。
+DMG 面向 Apple Silicon Mac，启动器声明的最低系统版本为 macOS 13.0。安装与原版固件测试已在 macOS 27.2 的 Mac 上运行，macOS 13 和第二台 Mac 的首次启动仍待验收。打包环境固定为 Python 3.14.7，原版「照片」键盘在 3.12.14 环境多次触发宿主崩溃；3.14.7 仍有间歇性失败，详见 [iOS 6 已知缺口](ios6-network-games.md#ios-6-已知缺口)。`make macos-package` 生成供本机测试的临时签名 App。实测开启 Gatekeeper 时，`spctl` 拒绝了该 App 和 DMG。Developer ID 签名包的构建方法见下文。
 
 ```sh
 make macos-package
@@ -17,7 +17,7 @@ GitHub Actions 可以在独立的 Apple Silicon runner 运行构建和安装检�
 如果 `uv` 已缓存所需的 Python 版本及依赖，可以用旧版 `PortQuarry.app` 里的 `Contents/Resources/Third-Party Notices` 目录构建本机测试包。
 
 ```sh
-uv run --offline --managed-python --python 3.12.14 --script tools/package-macos.py \
+uv run --offline --managed-python --python 3.14.7 --script tools/package-macos.py \
   --version 0.2.0 --notices-dir '/path/to/PortQuarry.app/Contents/Resources/Third-Party Notices'
 ```
 
@@ -40,7 +40,7 @@ uv run --offline --managed-python --python 3.12.14 --script tools/package-macos.
 本机钥匙串已有 Developer ID Application 签名身份时，可以单独构建一份带安全时间戳的 DMG。
 
 ```sh
-uv run --managed-python --python 3.12.14 --script tools/package-macos.py \
+uv run --managed-python --python 3.14.7 --script tools/package-macos.py \
   --version 0.2.0 --sign-identity 'Developer ID Application: 你的签名身份'
 make macos-package-smoke \
   MACOS_PACKAGE=build/dist-signed/PortQuarry-0.2.0-macOS-arm64.dmg \

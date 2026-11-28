@@ -17,10 +17,10 @@ NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 
 .PHONY: macos-package macos-package-smoke
 macos-package:
-	uv run --managed-python --python 3.12.14 --script tools/package-macos.py --version "$(PACKAGE_VERSION)"
+	uv run --managed-python --python 3.14.7 --script tools/package-macos.py --version "$(PACKAGE_VERSION)"
 
 macos-package-smoke:
-	uv run --python 3.12.14 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(IOS5_ROOT),--ios5-root "$(IOS5_ROOT)") $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
+	uv run --python 3.14.7 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(IOS5_ROOT),--ios5-root "$(IOS5_ROOT)") $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
 
 .PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen simulator
 demo: $(GUEST)

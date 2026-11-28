@@ -90,7 +90,9 @@ def check_write(fields, *, address=request, operation_number=2):
 
 cpu.mem_write(decision, b'\xff' * 8)
 assert check_write(native_arguments) == (errno.ENOSYS, True)  # A TCC contact query has no Photos write access.
-runtime.photo_privacy = GuestPhotoPrivacy(service, assetsd=True)
+runtime.photo_privacy = GuestPhotoPrivacy(service, service=ADDRESS_BOOK_SERVICE, database_writer=True)
+assert check_write(native_arguments) == (errno.ENOSYS, True)  # A different privacy service cannot authorize a write.
+runtime.photo_privacy = GuestPhotoPrivacy(service, database_writer=True)
 for malformed in (
     (decision, runtime.pid + 1, operation, 1, database, 1),
     (decision, runtime.pid, operation, 0, database, 1),
@@ -114,7 +116,7 @@ assert check_write((0x2000, *native_arguments[1:]), address=0x1fd0) == (errno.EF
 assert cpu.mem_read(0x2000, 8) == b'\x99' * 8
 assert check_write(native_arguments) == (0, False)
 assert cpu.mem_read(decision, 8) == bytes(8)
-print('PASS: only the verified stock assetsd query allows its isolated Photos database write')
+print('PASS: only the verified stock Photos writers can pass the isolated database check')
 
 cpu.mem_map(0x3000, 0x1000, UC_PROT_WRITE)
 attributes = 0x1fd0

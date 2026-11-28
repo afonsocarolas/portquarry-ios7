@@ -4,10 +4,14 @@
 # ///
 """Verify original iOS 6 Photos against its live guest assetsd."""
 import argparse
+from contextlib import closing
+import os
+import sqlite3
 import subprocess
 import sys
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from check_settings_frame import ROW_SIZE, status_bar_visible
 from check_springboard_home import input_event, matching_pixels, wait_for_frame
@@ -64,9 +68,23 @@ def tap(guest, log_path, x, y):
                     break
                 time.sleep(0.05)
             else:
-                raise RuntimeError(f'Photos did not receive touch {phase} at ({x}, {y}) (log {log_path})')
+                raise RuntimeError(f'Photos did not receive touch {phase} at ({x}, {y}) '
+                                   f'(guest exit {guest.poll()}, log {log_path})')
             if phase == 'down':
                 time.sleep(0.25)
+
+
+def saved_album_title(data_directory, title):
+    databases = list(data_directory.glob('portquarry-fs-*/private/var/mobile/Media/PhotoData/Photos.sqlite'))
+    if len(databases) != 1:
+        return False
+    try:
+        with closing(sqlite3.connect(f'{databases[0].as_uri()}?mode=ro', uri=True, timeout=1)) as database:
+            return database.execute('SELECT COUNT(*) FROM ZGENERICALBUM WHERE ZKIND = 2 AND ZTITLE = ?',
+                                    (title,)).fetchone()[0] == 1
+    except sqlite3.DatabaseError:
+        # The original assetsd can be committing its first database transaction.
+        return False
 
 
 def check(root, output, *, executable=None, environment=None):
@@ -77,9 +95,11 @@ def check(root, output, *, executable=None, environment=None):
     runner = ([executable, '--system-app'] if executable else
               [sys.executable, Path(__file__).resolve().parents[1] / 'system_app.py'])
     command = [*runner, '--root', root, '--system-app', 'com.apple.mobileslideshow', '--frame', frame,
-               '--input-stdin', '--trace', '--timeout', '180']
-    with log_path.open('wb') as log, subprocess.Popen(command, env=environment, stdin=subprocess.PIPE,
-                                                     stdout=log, stderr=log) as guest:
+               '--input-stdin', '--trace', '--timeout', '300']
+    with TemporaryDirectory(prefix='guest-data-', dir=output) as data, log_path.open('wb') as log:
+        guest_environment = dict(os.environ if environment is None else environment, TMPDIR=data)
+        guest = subprocess.Popen(command, env=guest_environment, stdin=subprocess.PIPE,
+                                 stdout=log, stderr=log)
         try:
             _, screenshot = wait_for_frame(guest, frame, (('Photos Albums screen', shows_empty_albums),), 160, log_path)
             (output / 'albums.png').write_bytes(screenshot)
@@ -95,10 +115,20 @@ def check(root, output, *, executable=None, environment=None):
             tap(guest, log_path, 16, 295)
             _, screenshot = wait_for_frame(guest, frame, (('typed New Album title', shows_typed_title),), 30, log_path)
             (output / 'typed-title.png').write_bytes(screenshot)
-            tap(guest, log_path, 96, 196)
-            _, screenshot = wait_for_frame(guest, frame, (('Albums screen after Cancel', shows_empty_albums),), 30,
+            # The framebuffer can show the enabled button before UIKit finishes
+            # processing the key-up event that committed the title.
+            time.sleep(1)
+            tap(guest, log_path, 221, 196)
+            deadline = time.monotonic() + 35
+            while guest.poll() is None and time.monotonic() < deadline:
+                if saved_album_title(Path(data), 'Q'):
+                    break
+                time.sleep(0.25)
+            else:
+                raise RuntimeError(f'Original Photos did not save the Q album in its guest database ({log_path})')
+            _, screenshot = wait_for_frame(guest, frame, (('Albums screen after Save', shows_empty_albums),), 25,
                                            log_path)
-            (output / 'returned-to-albums.png').write_bytes(screenshot)
+            (output / 'saved-album.png').write_bytes(screenshot)
         finally:
             if guest.poll() is None:
                 guest.terminate()
@@ -109,7 +139,7 @@ def check(root, output, *, executable=None, environment=None):
                     guest.wait()
     if guest.returncode != 0:
         raise RuntimeError(f'Photos or assetsd failed before the guest session could close ({log_path})')
-    print('PASS: original Photos entered text with its software keyboard and returned to Albums after Cancel', flush=True)
+    print('PASS: original Photos entered native keyboard text and saved an album in its database', flush=True)
 
 
 if __name__ == '__main__':

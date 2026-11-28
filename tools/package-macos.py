@@ -1,5 +1,5 @@
 # /// script
-# requires-python = "==3.12.14"
+# requires-python = "==3.14.7"
 # dependencies = ["pyinstaller==6.22.3", "unicorn==2.1.4", "pycryptodome==3.23.0"]
 # ///
 """Build an Apple Silicon disk image with the standalone PortQuarry app."""
@@ -48,7 +48,7 @@ def run(*command):
 
 def include_notices(destination, notices_dir):
     destination.mkdir()
-    stdlib = Path(sys.base_prefix) / 'lib' / 'python3.12'
+    stdlib = Path(sys.base_prefix) / 'lib' / f'python{sys.version_info.major}.{sys.version_info.minor}'
     shutil.copyfile(stdlib / 'LICENSE.txt', destination / 'Python-LICENSE.txt')
     for package, filename, target in (
         ('pyinstaller', 'COPYING.txt', 'PyInstaller-COPYING.txt'),

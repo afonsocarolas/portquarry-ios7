@@ -64,8 +64,8 @@ from guest_power import (
     Battery, GuestPower, add_battery_arguments,
 )
 from guest_openal import GuestOpenAL
-from guest_photo_privacy import (ASSETSD_PATH, ASSETSD_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
-                                 GuestPhotoPrivacy, assetsd_write_result, guest_privacy_service)
+from guest_photo_privacy import (ASSETSD_PROCESS, PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
+                                 GuestPhotoPrivacy, guest_privacy_service, photos_database_write_result)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
 from guest_uikit_window import install_uikit_window_capture
@@ -606,13 +606,16 @@ class Emulator:
         self.photo_privacy = None
         service = guest_privacy_service(self.process_path, main.data) if self.firmware == IOS6 else None
         if service is not None:
-            assetsd = False
-            if self.process_path == ASSETSD_PROCESS:
+            database_writer = False
+            if (self.process_path == ASSETSD_PROCESS
+                    or (self.process_path == PHOTOS_PROCESS and self.photos_bridge is not None
+                        and self.filesystem.shared_volume)):
                 try:
-                    assetsd = main.path.resolve() == self.guest_path(ASSETSD_PATH).resolve()
+                    program = os.fsdecode(self.process_path[:-1])
+                    database_writer = main.path.resolve() == self.guest_path(program).resolve()
                 except OSError:
                     pass
-            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port(), service=service, assetsd=assetsd)
+            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port(), service=service, database_writer=database_writer)
             self.bootstrap_services[TCC_SERVICE] = self.photo_privacy.port
         for application in self.installed_apps:
             if self.installation is None:
@@ -1832,17 +1835,17 @@ class Emulator:
             case 381:  # __mac_syscall
                 policy, operation, request = self.cstring(args[0]), args[1], args[2]
                 if (policy == 'Sandbox' and operation == 2 and request
-                        and self.photo_privacy is not None and self.photo_privacy.assetsd):
+                        and self.photo_privacy is not None and self.photo_privacy.database_writer):
                     try:
                         data = self.cpu.mem_read(request, SANDBOX_CHECK.size)
-                        result = assetsd_write_result(data, request, self.pid, self.cstring)
+                        result = photos_database_write_result(data, request, self.pid, self.cstring)
                     except (OSError, UcError):
                         result = None
                     if result is not None:
                         if not self.guest_output_is_writable(result, 8):
                             return errno.EFAULT, True
                         self.cpu.mem_write(result, bytes(8))
-                        self.log('Sandbox approved the stock assetsd virtual Photos database write check')
+                        self.log(f'Sandbox approved the stock {os.fsdecode(self.process_name)} Photos database write check')
                         return 0, False
                 self.log(f'BSD __mac_syscall({policy!r}, op={operation}) -> ENOSYS')
                 return errno.ENOSYS, True

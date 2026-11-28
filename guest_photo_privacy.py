@@ -44,7 +44,7 @@ def guest_privacy_service(path, image):
     return None
 
 
-def assetsd_write_result(request, address, pid, cstring):
+def photos_database_write_result(request, address, pid, cstring):
     result, actor, operation, filter_type, argument, options = SANDBOX_CHECK.unpack(request)
     # The original ARM32 _sandbox_check places its 64-bit result right after the request.
     if (actor != pid or (filter_type, options) != (1, 1) or result != address + SANDBOX_CHECK.size
@@ -95,10 +95,10 @@ def read_preflight(message):
 
 
 class GuestPhotoPrivacy:
-    def __init__(self, port, *, service=PHOTOS_SERVICE, assetsd=False):
+    def __init__(self, port, *, service=PHOTOS_SERVICE, database_writer=False):
         self.port = port
         self.channels = {}
-        self.assetsd = assetsd
+        self.database_writer = database_writer and service == PHOTOS_SERVICE
         self.preflight = {**PHOTO_PREFLIGHT, b'service': service}
 
     def reply(self, message, trace):
