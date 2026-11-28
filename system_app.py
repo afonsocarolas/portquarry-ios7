@@ -16,6 +16,7 @@ from guest_files import GuestFiles, app_paths
 from guest_input import SYSTEM_EVENT_SERVICE, open_url_event
 from guest_installation import GuestInstallation
 from guest_photo_privacy import PHOTOS_PATH
+from guest_photos_bridge import PHOTOS_IDENTIFIER
 from guest_power import Battery, add_battery_arguments
 from guest_status_bar import STATUS_BAR_SERVICE, GuestStatusBar
 from guest_trust import read_trust_anchor
@@ -24,7 +25,6 @@ from macho import read_image
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
 SETTINGS = '/Applications/Preferences.app/Preferences'
-PHOTOS_ID = 'com.apple.mobileslideshow'
 PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 
@@ -71,7 +71,7 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
     if not seed_board_capabilities and (not capabilities or len(capabilities) > 32 * 1024):
         raise ValueError('missing or invalid SpringBoard device capabilities')
 
-    if system_app == PHOTOS_ID and profile != IOS6:
+    if system_app == PHOTOS_IDENTIFIER and profile != IOS6:
         raise ValueError('Photos requires iPhone3,1 iOS 6.0 (10A403) firmware')
     if profile == IOS6 and program == PHOTOS_PATH:
         from guest_files import GuestDataVolume

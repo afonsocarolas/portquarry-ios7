@@ -27,6 +27,7 @@ def prepare_checkpoint(runtime, dyld, instruction_limit):
     executable = read_image(runtime.guest_path(CHECKPOINTD))
     if hashlib.sha256(executable.data).hexdigest() != CHECKPOINTD_SHA256:
         raise ValueError('Photos requires the original iPhone3,1 iOS 6 checkpoint daemon')
+    runtime.checkpoint_signal_wait = True
     request = None
     sent = False
     with closing(runtime.run_steps(executable, dyld, [CHECKPOINTD], instruction_limit,

@@ -61,11 +61,16 @@ def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_bo
 
         with closing(app.run_steps(image, dyld, argv, instruction_limit,
                                    seed_board_capabilities=seed_board_capabilities)) as photos:
+            daemon_active = False
             while True:
+                if daemon_active:
+                    app.refresh_readonly_file_views()
                 try:
                     photos_active = next(photos)
                 except StopIteration as result:
                     return result.value
+                if photos_active:
+                    assetsd.refresh_readonly_file_views()
                 try:
                     daemon_active = next(daemon)
                 except StopIteration as result:

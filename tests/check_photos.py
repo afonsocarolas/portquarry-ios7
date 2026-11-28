@@ -6,10 +6,11 @@
 import argparse
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from check_settings_frame import status_bar_visible
-from check_springboard_home import matching_pixels, wait_for_frame
+from check_springboard_home import input_event, matching_pixels, wait_for_frame
 
 
 def shows_empty_albums(pixels):
@@ -19,6 +20,19 @@ def shows_empty_albums(pixels):
             and matching_pixels(pixels, (61, 350, 240, 545), lambda r, g, b: 185 < r < 220 and b > g + 4 > r) >= 8_000
             and matching_pixels(pixels, (145, 657, 495, 708),
                                 lambda r, g, b: 105 < r < 140 and 115 < g < 160 and 130 < b < 170) >= 1_500)
+
+
+def shows_new_album(pixels):
+    navy = matching_pixels(pixels, (35, 160, 605, 253), lambda r, g, b: r < 30 and g < 45 and b > g + 20)
+    regions = (((175, 112, 465, 160), 1_400), ((32, 268, 602, 317), 22_000), ((75, 382, 247, 425), 750))
+    return navy >= 20_000 and all(matching_pixels(pixels, bounds, lambda r, g, b: min(r, g, b) > 205) >= minimum
+                                   for bounds, minimum in regions)
+
+
+def tap(guest, x, y):
+    input_event(guest, f'touch down {x} {y}')
+    time.sleep(0.25)
+    input_event(guest, f'touch up {x} {y}')
 
 
 def check(root, output, *, executable=None, environment=None):
@@ -39,6 +53,15 @@ def check(root, output, *, executable=None, environment=None):
             if not all(line in contents for line in (b'original checkpointd generated the guest device cache',
                                                      b'original assetsd registered its Photos services')):
                 raise RuntimeError(f'Original checkpointd or assetsd did not complete Photos startup ({log_path})')
+            time.sleep(3)
+            tap(guest, 23, 42)
+            _, screenshot = wait_for_frame(guest, frame, (('New Album dialog', shows_new_album),), 25, log_path)
+            (output / 'new-album.png').write_bytes(screenshot)
+            time.sleep(1)
+            tap(guest, 85, 201)
+            _, screenshot = wait_for_frame(guest, frame, (('Albums screen after Cancel', shows_empty_albums),), 25,
+                                           log_path)
+            (output / 'returned-to-albums.png').write_bytes(screenshot)
         finally:
             if guest.poll() is None:
                 guest.terminate()
@@ -47,7 +70,9 @@ def check(root, output, *, executable=None, environment=None):
                 except subprocess.TimeoutExpired:
                     guest.kill()
                     guest.wait()
-    print('PASS: original iOS 6 Photos drew its empty Albums screen with live assetsd', flush=True)
+    if guest.returncode != 0:
+        raise RuntimeError(f'Photos or assetsd failed before the guest session could close ({log_path})')
+    print('PASS: original iOS 6 Photos opened Albums with live assetsd and opened and dismissed New Album', flush=True)
 
 
 if __name__ == '__main__':

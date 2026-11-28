@@ -172,6 +172,7 @@ test: demo build/workqueue-probe build/runtime-probe network-test
 	uv run python tests/check_guest_app_bundle.py
 	uv run python tests/check_guest_plist15.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_photo_privacy.py
+	uv run --with unicorn==2.1.4 python tests/check_guest_photos_bridge.py
 	uv run python tests/check_mobile_display.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_battery.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_status_bar.py

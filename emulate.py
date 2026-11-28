@@ -387,6 +387,7 @@ class Emulator:
         self.web_bookmarks = None
         self.photo_privacy = None
         self.photos_bridge = None
+        self.checkpoint_signal_wait = False
         self.status_bar = None
         self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None, initial_event=initial_event)
                            if input_fd is not None or initial_event is not None else None)
@@ -1010,8 +1011,11 @@ class Emulator:
         if size and address:
             if address % PAGE or address + size > 2**32:
                 return errno.EINVAL, True
+            mapped_size = (size + PAGE - 1) & -PAGE
+            if self.vm_regions(address, mapped_size) is None:
+                return errno.EINVAL, True
             try:
-                self.cpu.mem_unmap(address, (size + PAGE - 1) & -PAGE)
+                self.deallocate_memory(address, mapped_size)
             except UcError:
                 return errno.EINVAL, True
         if semaphore:
@@ -1836,7 +1840,7 @@ class Emulator:
                         return 0, False
                 self.log(f'BSD __mac_syscall({policy!r}, op={operation}) -> ENOSYS')
                 return errno.ENOSYS, True
-            case 410:  # __sigsuspend_nocancel waits for a guest signal with a handler
+            case 410 if self.checkpoint_signal_wait:  # checkpointd waits while its Mach worker builds the cache
                 self.thread.suspended_signal_mask = args[0] & ~UNMASKABLE_SIGNALS
                 self.log(f'BSD sigsuspend(thread={self.thread.tid})')
                 self.cpu.emu_stop()

@@ -17,10 +17,11 @@ from tkinter import ttk
 from firmware_profile import IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
 from guest_files import app_paths
+from guest_photos_bridge import PHOTOS_IDENTIFIER
 from guest_power import add_battery_arguments
 from host_firmware import open_firmware
 from host_process import portquarry_command
-from system_app import PHOTOS_ID, SETTINGS, SPRINGBOARD, guest_env_assignment
+from system_app import SETTINGS, SPRINGBOARD, guest_env_assignment
 
 
 def main():
@@ -261,7 +262,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
         elif args.settings:
             title = 'Settings'
         elif args.system_app:
-            title = {'com.apple.mobilesafari': 'Safari', PHOTOS_ID: 'Photos'}.get(args.system_app, args.system_app)
+            title = {'com.apple.mobilesafari': 'Safari', PHOTOS_IDENTIFIER: 'Photos'}.get(args.system_app, args.system_app)
         if visible_app is not None:
             _, app_frame, _ = apps[visible_app]
             if app_frame.exists():

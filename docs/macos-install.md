@@ -8,7 +8,7 @@ make macos-package-smoke
 make macos-package-smoke IOS5_ROOT=/path/to/9A334/mount FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
-构建需要 Xcode 命令行工具、`uv` 和网络访问。输出为 `build/dist/PortQuarry-0.2.0-macOS-arm64.dmg` 和配套 SHA-256 文件。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 9A334 后会验证原版 iOS 5「设置」及其状态栏。提供 10A403 后会另外验证 iOS 6「设置」、Safari 和主屏的 640 × 960 画面。两个固件参数也接受尚未挂载的根 DMG。画面和日志保存在 `build/macos-package-smoke/` 下的独立运行目录。
+构建需要 Xcode 命令行工具、`uv` 和网络访问。输出为 `build/dist/PortQuarry-0.2.0-macOS-arm64.dmg` 和配套 SHA-256 文件。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 9A334 后会验证原版 iOS 5「设置」及其状态栏。提供 10A403 后会另外验证 iOS 6「设置」、Safari、「照片」和主屏的 640 × 960 画面。两个固件参数也接受尚未挂载的根 DMG。画面和日志保存在 `build/macos-package-smoke/` 下的独立运行目录。
 
 GitHub Actions 可以在独立的 Apple Silicon runner 运行构建和安装检查。仓库变量 `PORTQUARRY_PACKAGE_RUNNER` 指定该 runner，默认沿用现有的 `PORTQUARRY_RUNNER` 或 GitHub 托管的 `macos-26`。配置原版固件目录后，独立的原版固件任务会运行指定版本的完整测试。
 
@@ -16,7 +16,7 @@ GitHub Actions 可以在独立的 Apple Silicon runner 运行构建和安装检�
 
 1. 打开 DMG，把 `PortQuarry.app` 拖进「应用程序」，然后启动 App。
 2. 选择 iPhone 4 GSM 的已挂载固件文件夹，或选择尚未挂载的根 DMG。也可用 `Prepare IPSW` 从自己下载的原版恢复包生成根 DMG。该入口需要对应的根文件系统 key。支持 9A334 和 10A403。 [原版恢复包与校验](../README.md#准备固件)
-3. 选择 `Settings`、`Home Screen`、`Safari (iOS 6)` 或 `Local App`，点按 `Launch`。`Home Screen` 显示原版 SpringBoard，可拖动锁屏滑块进入主屏。从 iOS 6 主屏点按图标启动应用仍在适配。打开 Safari 时可填写初始 HTTP 或 HTTPS 地址。选择 `Local App` 时使用可导入的 ARMv6／ARMv7 `.ipa` 或 `.app`。运行重建的 iNetHack 时可将 `NETHACKOPTIONS=!legacy` 填入 `Guest environment`。
+3. 选择 `Settings`、`Home Screen`、`Safari (iOS 6)`、`Photos (iOS 6)` 或 `Local App`，点按 `Launch`。`Home Screen` 显示原版 SpringBoard，可拖动锁屏滑块进入主屏。iOS 6 主屏支持打开「设置」，按 Home 返回后可重新打开同一页面。打开 Safari 时可填写初始 HTTP 或 HTTPS 地址。`Photos (iOS 6)` 会启动原版「照片」，图库由原版后台服务在临时来宾数据卷中建立。选择 `Local App` 时使用可导入的 ARMv6／ARMv7 `.ipa` 或 `.app`。运行重建的 iNetHack 时可将 `NETHACKOPTIONS=!legacy` 填入 `Guest environment`。
 4. 来宾需要联网时，勾选使用 Mac 网络的选项。原版 iOS 6 设置的 Wi-Fi 开关可控制当前来宾的虚拟网络。 [iOS 6 联网实测](ios6-network-games.md)
 5. 启动前用 `Battery level` 设置 0–100% 的虚拟电量，用 `Battery state` 选择未接电、充电中或接电但不充电。默认 100% 且未接电。设置随本次会话生效，虚拟电量在运行中保持固定。iOS 5／6 的「设置」和 iOS 6 Safari 用原版状态栏显示电池图标和本机时间。
 

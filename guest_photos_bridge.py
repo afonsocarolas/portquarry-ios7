@@ -7,10 +7,9 @@ from threading import Event
 
 from firmware_profile import IOS6
 from guest_installation import XPC_CONNECT, XPC_DICTIONARY, XPC_MAGIC, XPC_MESSAGE, XPC_OBJECT_HEADER, XPC_VERSION
-from guest_photo_privacy import ASSETSD_PATH, PHOTOS_SERVICE, XPC_REPLY, guest_privacy_service
+from guest_photo_privacy import ASSETSD_PATH, PHOTOS_PATH, PHOTOS_SERVICE, XPC_REPLY, guest_privacy_service
 
 
-PHOTOS_PATH = '/Applications/MobileSlideShow.app/MobileSlideShow'
 PHOTOS_IDENTIFIER = 'com.apple.mobileslideshow'
 GATEKEEPER_SERVICE = b'com.apple.PersistentURLTranslator.Gatekeeper'
 ASSETSD_SERVICES = (
