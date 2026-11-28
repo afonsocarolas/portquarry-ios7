@@ -118,7 +118,7 @@ make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 
 PortQuarry 可直接运行 iPhone 4 GSM 原版 iOS 6.0（10A403）的「设置」、Safari 和「照片」，输出 640 × 960 Retina 画面。`launchd`、`backboardd` 和 SpringBoard 均进入原始程序入口。原版 `lsd` 生成应用目录后，SpringBoard 发出 `com.apple.springboard.bootedcleanly` 并显示锁屏。已实测拖动原版滑块解锁，从主屏打开「设置」并进入 Wi-Fi 页面，按 Home 返回，再次打开后继续操作同一页面。独立启动「照片」时，原版 `checkpointd` 生成设备缓存，原版 `assetsd` 在隔离来宾数据卷中建立图库；已实测打开新建相簿对话框、用原版键盘输入标题，并在图库数据库中保存相簿。
 
-独立启动应用时可用 `--data-dir /path/to/device-data` 保留来宾的照片图库、设置和应用存档。原版「照片」重启后可显示并打开先前保存的空相簿。macOS 启动器在独立模式下自动把数据存到 `~/Library/Application Support/PortQuarry/Devices/`；主屏模式目前仍使用临时容器。
+独立启动应用时可用 `--data-dir /path/to/device-data` 保留来宾的照片图库、设置和应用存档。原版「照片」重启后可显示并打开先前保存的空相簿。macOS 启动器把独立模式以及从主屏打开的「设置」数据存到 `~/Library/Application Support/PortQuarry/Devices/`。SpringBoard 本身和从主屏打开的其他应用仍使用临时容器。
 
 iOS 6 继续使用 ARMv7 和同类共享缓存格式。启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。显示与触摸服务迁到独立的 `backboardd`，应用清单查询改用 XPC。PortQuarry 在 UI 来宾中启动原版 QuartzCore 渲染服务，通过共享映射接收像素，并为原版 MobileInstallation 客户端提供应用清单。
 

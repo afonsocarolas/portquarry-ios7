@@ -33,7 +33,7 @@ def main():
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     add_battery_arguments(parser)
     parser.add_argument('--network', action='store_true', help='let guest apps use host TCP and UDP')
-    parser.add_argument('--data-dir', type=Path, help='keep standalone guest data between launches')
+    parser.add_argument('--data-dir', type=Path, help='keep standalone and Home-launched Settings data between launches')
     parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')
     parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
                         help='translate supported OpenGL ES calls for local iOS 6 apps')
@@ -60,8 +60,6 @@ def main():
         parser.error('host graphics and audio options require a local app')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
-    if args.data_dir is not None and not (args.settings or args.system_app or args.run_app):
-        parser.error('--data-dir requires a standalone application')
 
     try:
         with ExitStack() as stack:
@@ -180,6 +178,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 '--guest-pid', str(pid), '--input-stdin', '--timeout', str(args.timeout),
                 *battery_args,
             )
+            if args.data_dir is not None and target[0] == 'com.apple.Preferences':
+                app_command.extend(['--data-dir', str(args.data_dir)])
             if target[2] is not None:
                 app_command.extend(['--app', str(target[2]), *app_options])
             app_command.extend(network_args)

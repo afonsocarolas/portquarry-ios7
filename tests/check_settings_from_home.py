@@ -32,7 +32,7 @@ class WindowSmoke:
         self.error = None
         self.completed = False
 
-    def check(self, firmware, executable=None):
+    def check(self, firmware, executable=None, *, data_dir=None):
         self.output.mkdir(parents=True, exist_ok=True)
         self.frame.unlink(missing_ok=True)
         create_tk = window.tk.Tk
@@ -53,6 +53,8 @@ class WindowSmoke:
             command = lambda entry, *args: [executable, f'--{entry}', *args]
         argv = ['window.py', '--root', str(firmware), '--frame', str(self.frame), '--configured',
                 '--network', '--trace', '--timeout', '590']
+        if data_dir is not None:
+            argv.extend(['--data-dir', str(data_dir)])
         with (patch.object(window.tk, 'Tk', create_root), patch.object(window, 'simulate', run_window),
               patch.object(window, 'portquarry_command', command), patch.object(sys, 'argv', argv)):
             window.main()

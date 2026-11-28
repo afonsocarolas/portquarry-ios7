@@ -103,13 +103,11 @@ private final class LauncherModel: ObservableObject {
         let frame = session.appendingPathComponent("frame.png")
         var arguments = ["--window", "--root", firmwarePath, "--frame", frame.path,
                          "--battery-level", String(batteryLevel), "--battery-state", batteryPower.rawValue]
-        if mode != .home {
-            let identity = SHA256.hash(data: Data(firmwarePath.utf8))
-                .map { String(format: "%02x", $0) }.joined()
-            let dataDirectory = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/PortQuarry/Devices/\(identity)", isDirectory: true)
-            arguments += ["--data-dir", dataDirectory.path]
-        }
+        let identity = SHA256.hash(data: Data(firmwarePath.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let dataDirectory = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/PortQuarry/Devices/\(identity)", isDirectory: true)
+        arguments += ["--data-dir", dataDirectory.path]
         if batteryPercentage { arguments.append("--battery-percentage") }
         switch mode {
         case .settings:
