@@ -944,6 +944,8 @@ class Emulator:
         deadlines.extend(thread.semaphore_deadline for thread in self.timed_semaphores)
         if self.wifi is not None:
             deadlines.extend(deadline for _, deadline in self.wifi.pending_scans.values())
+            deadlines.extend(deadline for _, deadline in self.wifi.pending_joins.values())
+            deadlines.extend(deadline for _, deadline in self.wifi.pending_links.values())
         if self.display is not None:
             deadlines.extend(self.display.refresh_deadlines())
         if self.status_bar is not None and self.status_bar.deadline is not None:

@@ -14,6 +14,14 @@
 
 截图：[开启](ios6-wifi-host-on.png) · [关闭](ios6-wifi-host-off.png) · [重新开启](ios6-wifi-host-restored.png)。
 
-虚拟网络行表示 PortQuarry 提供的 Mac 路由，不是可扫描、入网的真实无线接入点。关闭 Wi-Fi 会取消待发送的扫描结果并断开客体 TCP、UDP 和 DNS；重新开启后列表恢复。当前列表可见不等于原版“点选网络并建立关联”已跑通：这条交互仍需继续实现和验收。不要把 Mac 的真实无线网络列表伪装成可在客体中逐个连接的物理接入点。
+虚拟网络行表示 PortQuarry 提供的 Mac 路由，不是真实无线接入点。关闭 Wi-Fi 会取消待发送的扫描结果并断开客体 TCP、UDP 和 DNS；重新开启后列表恢复。不要把 Mac 的真实无线网络列表伪装成可在客体中逐个连接的物理接入点。
+
+## 点选网络后的关联进展
+
+点击原版列表中的 `PortQuarry Host` 后，`Preferences` 发送 Mach ID 69731 的 `WiFiDeviceClientJoinNetwork` 单向消息，带 `en0` 和目标网络两个 OOL 二进制 plist。模拟器现在校验目标 SSID，延后发送 88 字节的关联结果消息（ID 96962），再向注册了链路事件的客户端发送 72 字节的链路事件（ID 96965）。两个消息分别带三个和两个 OOL plist；链路事件末尾字段的顺序为接口长度、事件类型 1、详情长度。`WiFiDeviceClientCopyCurrentNetwork` 在加入后返回目标网络。
+
+原版日志出现 `WiFi: Joined PortQuarry Host`。对原版 `WiFiManager` 的临时只读探针确认：关联前 `connected=0, associating=1`，链路事件后 `connected=1, associating=0`，且当前网络对象非空。原版 Wi-Fi 页面仍在该行左侧显示转圈，尚未出现勾选标记：[当前状态截图](ios6-wifi-join-pending.png)。因此协议关联成功不等于设置页已完成连接展示。
+
+调查发现原版设置页多次查找 `com.apple.SystemConfiguration.configd`，而独立模拟器目前未提供该服务。临时开放服务端口后，原版客户端发送 `configopen`（ID 20000）和 `notifyset`（ID 20025）；消息编号与 Apple 开源的 [configd MIG 定义](https://github.com/apple-oss-distributions/configd/blob/configd-395.11/SystemConfiguration.fproj/config.defs) 相符。只回应握手和登记仍导致原版进程在 `0x321cc360` 发生空指针读取。该试验实现已移除。下一步需要先查明 `configd` 会话的初始化与通知要求，再提供与虚拟路由一致的 IPv4、DNS、默认路由状态，并重新验证原版页面能否结束转圈。
 
 临时重建二进制和详细探针日志不属于交付物；保留自动回归的三张状态截图作为验证依据。
