@@ -9,8 +9,12 @@ import sys
 import time
 from pathlib import Path
 
-from check_settings_frame import status_bar_visible
+from check_settings_frame import ROW_SIZE, status_bar_visible
 from check_springboard_home import input_event, matching_pixels, wait_for_frame
+
+
+TOUCH_RECEIVED = b'[guest] Mach received id=123 on guest thread 1 '
+TOUCH_TIMEOUT = 20
 
 
 def shows_empty_albums(pixels):
@@ -24,9 +28,15 @@ def shows_empty_albums(pixels):
 
 def shows_new_album(pixels):
     navy = matching_pixels(pixels, (35, 160, 605, 253), lambda r, g, b: r < 30 and g < 45 and b > g + 20)
-    regions = (((175, 112, 465, 160), 1_400), ((32, 268, 602, 317), 22_000), ((75, 382, 247, 425), 750))
+    regions = (((175, 112, 465, 177), 1_400), ((65, 268, 575, 317), 22_000), ((100, 345, 300, 432), 750))
     if navy < 12_000 or not all(matching_pixels(pixels, bounds, lambda r, g, b: min(r, g, b) > 205) >= minimum
                               for bounds, minimum in regions):
+        return False
+    # UIKit's pop animation can already paint the keyboard and text while its alert
+    # is still too large or small. At rest its title field begins 30 points from the edge.
+    row = 292 * ROW_SIZE + 1
+    field = next((x for x in range(30, 125) if min(pixels[row + x * 3:row + x * 3 + 3]) >= 235), None)
+    if field is None or not 58 <= field <= 62:
         return False
     # The native Q, W and E key caps each contain both a light background and a dark glyph.
     keys = ((12, 565, 53, 620), (75, 565, 116, 620), (140, 565, 180, 620))
@@ -34,10 +44,22 @@ def shows_new_album(pixels):
                and matching_pixels(pixels, bounds, lambda r, g, b: max(r, g, b) < 50) >= 200 for bounds in keys)
 
 
-def tap(guest, x, y):
-    input_event(guest, f'touch down {x} {y}')
-    time.sleep(0.25)
-    input_event(guest, f'touch up {x} {y}')
+def tap(guest, log_path, x, y):
+    # Let UIKit receive the down event before sending up. A busy run loop can
+    # hold both phases of a host-timed click until the same native receive batch.
+    with log_path.open('rb') as trace:
+        trace.seek(0, 2)
+        for phase in ('down', 'up'):
+            input_event(guest, f'touch {phase} {x} {y}')
+            deadline = time.monotonic() + TOUCH_TIMEOUT
+            while guest.poll() is None and time.monotonic() < deadline:
+                if any(line.startswith(TOUCH_RECEIVED) for line in trace):
+                    break
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(f'Photos did not receive touch {phase} at ({x}, {y}) (log {log_path})')
+            if phase == 'down':
+                time.sleep(0.25)
 
 
 def check(root, output, *, executable=None, environment=None):
@@ -59,13 +81,12 @@ def check(root, output, *, executable=None, environment=None):
                                                      b'original assetsd registered its Photos services')):
                 raise RuntimeError(f'Original checkpointd or assetsd did not complete Photos startup ({log_path})')
             time.sleep(3)
-            tap(guest, 23, 42)
-            _, screenshot = wait_for_frame(guest, frame, (('New Album dialog and keyboard', shows_new_album),), 25,
-                                           log_path)
+            tap(guest, log_path, 23, 42)
+            _, screenshot = wait_for_frame(guest, frame, (('settled New Album dialog and keyboard', shows_new_album),),
+                                           45, log_path)
             (output / 'new-album.png').write_bytes(screenshot)
-            time.sleep(1)
-            tap(guest, 85, 201)
-            _, screenshot = wait_for_frame(guest, frame, (('Albums screen after Cancel', shows_empty_albums),), 25,
+            tap(guest, log_path, 96, 196)
+            _, screenshot = wait_for_frame(guest, frame, (('Albums screen after Cancel', shows_empty_albums),), 30,
                                            log_path)
             (output / 'returned-to-albums.png').write_bytes(screenshot)
         finally:

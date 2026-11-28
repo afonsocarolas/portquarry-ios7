@@ -155,10 +155,11 @@ def install_uikit_window_capture(runtime, executable):
     def throttle(cpu, address, size, data):
         nonlocal last_frame
         now = time.monotonic()
-        if springboard:
+        if springboard or visible_windows:
             event_name = runtime.bootstrap_services.get(SYSTEM_APP_EVENT_SERVICE)
             event_port = runtime.receive_rights.get(event_name)
             if event_port is not None and event_port.messages:
+                # Let UIKit handle its queued touches before another window-stack rasterization.
                 cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
                 return
         if now < last_frame + frame_interval or (not springboard and not runtime.uikit_frame_pending):
