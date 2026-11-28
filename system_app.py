@@ -7,6 +7,7 @@ import argparse
 import math
 import signal
 import sys
+import threading
 import time
 from contextlib import closing, nullcontext
 from pathlib import Path
@@ -114,7 +115,9 @@ def run_persistent_app(app, image, dyld, argv, seed_board_capabilities):
         # data volume at a Python scheduler boundary.
         closing_session = True
 
-    previous = signal.signal(signal.SIGTERM, stop)
+    # Signal handlers belong to the main thread; a guest on another thread is stopped by its host.
+    main_thread = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, stop) if main_thread else None
     try:
         with closing(app.run_steps(image, dyld if image.interpreter else None, argv, 120_000_000,
                                    seed_board_capabilities=seed_board_capabilities)) as guest:
@@ -127,7 +130,8 @@ def run_persistent_app(app, image, dyld, argv, seed_board_capabilities):
                     time.sleep(0.005)
         return 0
     finally:
-        signal.signal(signal.SIGTERM, previous)
+        if main_thread:
+            signal.signal(signal.SIGTERM, previous)
 
 
 def guest_env_assignment(value):

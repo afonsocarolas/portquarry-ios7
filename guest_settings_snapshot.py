@@ -45,7 +45,10 @@ def install_settings_snapshot(runtime, frame_directory):
         # original remote CAContext, so its snapshot factory returned a null IOSurface.
         width, height = runtime.display.width, runtime.display.height
         try:
-            pixels = read_bgra_frame(frame_directory / f'{pid}.png', width, height)
+            # A host that keeps every guest in one process hands the frame over directly.
+            direct = getattr(frame_directory, 'read_frame', None)
+            pixels = (direct(pid, width, height) if direct is not None
+                      else read_bgra_frame(frame_directory / f'{pid}.png', width, height))
             if surface is None:
                 surface = runtime.surfaces.create(width, height, width * 4, 4, BGRA)
             cpu.mem_write(surface.address, pixels)

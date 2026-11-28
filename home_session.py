@@ -1,0 +1,349 @@
+"""Run the original SpringBoard and the apps it launches inside one host process.
+
+On a Mac the window starts every guest as a process of its own. iOS allows a single
+process, so here each guest is a thread with its own emulator. The session shows the
+frames of whichever guest is in front and sends the host's input to it.
+
+Host input uses the lines that window.py writes: `touch down X Y`, `home down`, ...
+"""
+import ctypes
+import os
+import select
+import tempfile
+import threading
+import traceback
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
+
+import emulate
+from firmware_profile import CAPABILITIES, IOS6, SYSTEM_VERSION, read_firmware_profile
+from guest_app_bundle import inspect_app, prepare_app
+from guest_files import GuestFiles, app_paths
+from guest_installation import GuestInstallation
+from guest_power import Battery
+from guest_wallpaper_bridge import WallpaperChangeMonitor
+from macho import read_image
+from system_app import SETTINGS, SPRINGBOARD, run_app
+
+FOREVER = 10 * 365 * 24 * 3600.0
+BOARD = 'springboard'
+TERMINATED = 15  # wait status of a guest that the session stopped
+
+
+class GuestFrame:
+    """Keeps the latest frame of one guest; stands in for the PNG transport."""
+
+    def __init__(self, session, path):
+        self.session = session
+        self.path = path
+        self.key = Path(path).stem
+        self.last_pixels = None
+        self.shape = None
+        self.painted = False
+        session.frames[self.key] = self
+
+    def capture(self, surface, read):
+        return self.capture_bgra(surface.address, surface.width, surface.height, surface.stride, read)
+
+    def capture_bgra(self, address, width, height, stride, read):
+        pixels = bytes(read(address, stride * height))
+        if pixels == self.last_pixels:
+            return None
+        painted = any(pixels[0::4]) or any(pixels[1::4]) or any(pixels[2::4])
+        if painted or self.last_pixels is not None:
+            self.last_pixels = pixels
+            self.shape = (width, height, stride)
+            self.painted = self.painted or painted
+            self.session.submitted(self)
+        return painted
+
+
+class Guest:
+    def __init__(self, key):
+        self.key = key
+        self.read, self.write = os.pipe()
+        self.thread = None
+        self.code = None
+
+    def send(self, line):
+        try:
+            os.write(self.write, line + b'\n')
+        except OSError:
+            pass
+
+    def interrupt(self):
+        """Raise KeyboardInterrupt in the guest's thread and wake it if it is waiting for input."""
+        if self.thread is not None and self.thread.is_alive():
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(self.thread.ident),
+                                                       ctypes.py_object(KeyboardInterrupt))
+            self.send(b'')
+
+    def close(self):
+        for descriptor in (self.read, self.write):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+
+
+class HomeSession:
+    def __init__(self, root, deliver, *, apps=(), data_dir=None, network=False, sound=False,
+                 battery=Battery(), timeout=FOREVER, on_title=None, trace=False):
+        self.root = Path(root).resolve(strict=True)
+        self.deliver = deliver
+        self.app_sources = tuple(Path(path) for path in apps)
+        self.data_dir = Path(data_dir) if data_dir is not None else None
+        self.network = network
+        self.sound = sound
+        self.battery = battery
+        self.timeout = timeout
+        self.on_title = on_title
+        self.trace = trace
+        self.profile = read_firmware_profile(self.root / SYSTEM_VERSION.lstrip('/'))
+        if self.profile != IOS6:
+            raise ValueError('the Home screen session requires iPhone3,1 iOS 6.0 firmware (10A403)')
+        self.lock = threading.RLock()
+        self.frames = {}
+        self.catalog = {}
+        self.apps = {}
+        self.pending = set()
+        self.displayed = set()
+        self.visible = None
+        self.shown = BOARD
+        self.last_pid = 42
+        self.board = None
+        self.scratch = None
+
+    @staticmethod
+    def log(message):
+        print(f'[home] {message}', flush=True)
+
+    # Frames, called on guest threads.
+
+    def frame_sink(self, path):
+        return GuestFrame(self, path)
+
+    def read_frame(self, pid, width, height):
+        """The latest frame of an app, for SpringBoard's animation back to the Home screen."""
+        frame = self.frames.get(str(pid))
+        if frame is None or frame.last_pixels is None or frame.shape[:2] != (width, height):
+            raise ValueError(f'guest {pid} has no {width} × {height} frame')
+        pixels, stride = frame.last_pixels, frame.shape[2]
+        if stride == width * 4:
+            return pixels
+        return b''.join(pixels[row * stride:row * stride + width * 4] for row in range(height))
+
+    def submitted(self, frame):
+        if frame.key == self.shown:
+            self.deliver(frame.last_pixels, *frame.shape)
+
+    # Launching, called on SpringBoard's thread.
+
+    def launch_job(self, emulator, label, program, memory):
+        settings = label.startswith('UIKitApplication:com.apple.Preferences[') and program == SETTINGS
+        if not settings and (emulator.installation is None or not emulator.installation.may_launch(label, program)):
+            return 0
+        target = self.catalog.get(program)
+        if target is None or not label.startswith(f'UIKitApplication:{target[0]}['):
+            return 0
+        try:
+            capabilities = memory.snapshot(CAPABILITIES)
+        except (OSError, ValueError):
+            return 0
+        if not 0 < len(capabilities) <= 32 * 1024:
+            return 0
+        with self.lock:
+            self.reap()
+            entry = self.apps.get(program)
+            if entry is None:
+                # The apps share one data volume, so only one of them runs at a time.
+                others = list(self.apps.values())
+        if entry is None:
+            for other in others:
+                self.stop(other, 8)
+            with self.lock:
+                self.reap()
+                if self.last_pid >= 32767:
+                    return 0
+                self.last_pid += 1
+                entry = Guest(str(self.last_pid))
+                entry.pid = self.last_pid
+                entry.program = program
+                entry.thread = threading.Thread(target=self.run_application, name=f'guest-{entry.pid}',
+                                                args=(entry, target, capabilities), daemon=True)
+                self.apps[program] = entry
+                entry.thread.start()
+        with self.lock:
+            self.visible = program
+            self.pending.add(entry.pid)
+        self.log(f'launch {label} as guest {entry.pid}')
+        return entry.pid
+
+    def run_application(self, entry, target, capabilities):
+        identifier, _, source = target
+        try:
+            with (prepare_app(source, ios_version=self.profile.version) if source else nullcontext()) as bundle:
+                system_app = None if bundle is not None or entry.program == SETTINGS else identifier
+                entry.code = run_app(
+                    self.root, self.scratch / f'{entry.key}.png', bundle=bundle, system_app=system_app,
+                    capabilities=capabilities, pid=entry.pid, input_fd=entry.read, timeout=self.timeout, trace=self.trace,
+                    network=self.network, host_gles1=bundle is not None,
+                    host_openal=bundle is not None and self.sound, battery=self.battery, data_dir=self.data_dir)
+        except KeyboardInterrupt:
+            entry.code = -TERMINATED
+        except BaseException:  # noqa: BLE001 - a failing app must not take SpringBoard down
+            traceback.print_exc()
+            entry.code = 1
+        if entry.code is None:
+            entry.code = 0
+
+    def run_springboard(self, bundles):
+        try:
+            emulator = emulate.Emulator(
+                root=self.root, configured=True, trace=self.trace, frame_path=self.scratch / f'{BOARD}.png',
+                input_fd=self.board.read,
+                timeout=self.timeout, battery=self.battery, installed_apps=tuple(bundles),
+                launch_job=lambda label, program, memory: self.launch_job(emulator, label, program, memory),
+                workspace_frame_directory=self,
+                **({'wallpaper_directory': self.data_dir} if self.data_dir is not None else {}))
+            self.board.code = emulator.run(read_image(self.root / SPRINGBOARD.lstrip('/')),
+                                           read_image(self.root / 'usr/lib/dyld'), [SPRINGBOARD], 120_000_000)
+        except KeyboardInterrupt:
+            self.board.code = 0
+        except BaseException:  # noqa: BLE001 - reported through the exit code
+            traceback.print_exc()
+            self.board.code = 1
+        if self.board.code is None:
+            self.board.code = 0
+
+    # Bookkeeping, called with the lock held.
+
+    def reap(self):
+        for program, entry in tuple(self.apps.items()):
+            if entry.thread.is_alive():
+                continue
+            code = entry.code or 0
+            status = (code & 0xff) << 8 if code >= 0 else -code
+            self.board.send(f'app_exit {entry.pid} {status}'.encode())
+            self.log(f'guest {entry.pid} exited with wait status {status}')
+            self.pending.discard(entry.pid)
+            self.displayed.discard(entry.pid)
+            self.frames.pop(entry.key, None)
+            entry.close()
+            del self.apps[program]
+            if self.visible == program:
+                self.visible = None
+
+    def refresh(self):
+        self.reap()
+        entry = self.apps.get(self.visible)
+        frame = self.frames.get(entry.key) if entry is not None else None
+        ready = frame is not None and frame.painted
+        if ready and entry.pid in self.pending:
+            self.board.send(f'app_ready {entry.pid}'.encode())
+            self.log(f'guest {entry.pid} is on screen')
+            self.pending.discard(entry.pid)
+            self.displayed.add(entry.pid)
+        shown = entry.key if ready else BOARD
+        if shown != self.shown:
+            self.shown = shown
+            if self.on_title is not None:
+                self.on_title(self.catalog[self.visible][1] if ready else None)
+            frame = self.frames.get(shown)
+            if frame is not None and frame.last_pixels is not None:
+                self.deliver(frame.last_pixels, *frame.shape)
+
+    def stop(self, guest, patience):
+        guest.interrupt()
+        guest.thread.join(patience)
+
+    # Host input, called on the session's own thread.
+
+    def handle(self, line):
+        fields = line.split()
+        if not fields:
+            return
+        with self.lock:
+            entry = self.apps.get(self.visible)
+            if fields[0] in (b'home', b'power'):
+                if entry is not None and fields[-1] == b'down':
+                    abandoned = entry.pid in self.pending and entry.pid not in self.displayed
+                    self.visible = None
+                    self.refresh()
+                    if abandoned:
+                        entry.interrupt()
+                self.board.send(line)
+            elif fields[0] == b'touch':
+                if entry is None:
+                    self.board.send(line)
+                elif self.shown == entry.key:
+                    entry.send(line)
+
+    def catalogue(self, bundles):
+        self.catalog = {SETTINGS: ('com.apple.Preferences', 'Settings', None)}
+        identifiers = {'com.apple.Preferences'}
+        filesystem = GuestFiles(self.root)
+        try:
+            system_apps = GuestInstallation(filesystem).system_applications()
+        finally:
+            filesystem.close()
+        for identifier, info in system_apps.items():
+            if identifier in identifiers:
+                continue
+            name = info.get('CFBundleDisplayName') or info.get('CFBundleName')
+            self.catalog[f"{info['Path']}/{info['CFBundleExecutable']}"] = (
+                identifier, name if isinstance(name, str) else identifier, None)
+            identifiers.add(identifier)
+        for bundle in bundles:
+            if bundle.identifier in identifiers:
+                raise ValueError(f'duplicate app identifier {bundle.identifier}')
+            identifiers.add(bundle.identifier)
+            _, path = app_paths(bundle)
+            self.catalog[f'{path}/{bundle.executable.name}'] = (bundle.identifier, bundle.name, bundle.path)
+
+    def run(self, input_fd):
+        """Run until SpringBoard exits or KeyboardInterrupt arrives. Returns SpringBoard's exit code."""
+        previous_sink = emulate.DisplayFrame
+        with ExitStack() as stack:
+            bundles = [stack.enter_context(prepare_app(path, ios_version=self.profile.version))
+                       for path in self.app_sources]
+            self.catalogue(bundles)
+            self.scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='portquarry-home-')))
+            monitor = WallpaperChangeMonitor(self.data_dir) if self.data_dir is not None else None
+            emulate.DisplayFrame = self.frame_sink
+            self.board = Guest(BOARD)
+            self.board.thread = threading.Thread(target=self.run_springboard, name='guest-springboard', daemon=True,
+                                                 args=([inspect_app(bundle.path, ios_version=self.profile.version)
+                                                        for bundle in bundles],))
+            self.board.thread.start()
+            buffer = b''
+            try:
+                while self.board.thread.is_alive():
+                    if input_fd is not None and select.select([input_fd], [], [], 0.04)[0]:
+                        data = os.read(input_fd, 4096)
+                        if not data:
+                            input_fd = None
+                            continue
+                        lines = (buffer + data).split(b'\n')
+                        buffer = lines.pop()
+                        for line in lines:
+                            self.handle(line)
+                    elif input_fd is None:
+                        self.board.thread.join(0.04)
+                    with self.lock:
+                        self.refresh()
+                        if monitor is not None and monitor.poll():
+                            self.board.send(b'wallpaper_changed')
+                return self.board.code
+            finally:
+                with self.lock:
+                    running = list(self.apps.values())
+                for guest in running:
+                    self.stop(guest, 8)
+                self.stop(self.board, 8)
+                with self.lock:
+                    for guest in running:
+                        guest.close()
+                    self.apps.clear()
+                self.board.close()
+                emulate.DisplayFrame = previous_sink
