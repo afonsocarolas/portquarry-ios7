@@ -28,7 +28,8 @@ make ios-python      # 下载并校验 BeeWare 的 Python 3.14 iOS 支持包（�
 make ios-simulator IOS_SIMULATOR=<模拟器 UDID>
 make ios-ipa         # build/dist/PortQuarry-<版本>-iOS-arm64-unsigned.ipa
 make ios-ipa-with-ios6   # 同上，内置 iOS 6 固件归档，约 748 MB
-make release         # macOS DMG 与 iOS IPA
+make release             # 一次构建：macOS DMG 与 iOS IPA
+make release-with-ios6   # 同一对产物，都内置 iOS 6 固件
 ```
 
 `make ios-ipa` 生成未签名的 arm64 包，安装前需要用自己的签名身份重新签名。工程不含任何团队和描述文件。本机已有覆盖目标设备的开发描述文件（例如团队的通配符描述文件）和对应证书时，可以直接签名安装，不会在开发者账号上新建任何内容：

@@ -10,7 +10,7 @@ SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
-PACKAGE_VERSION ?= 0.2.1
+PACKAGE_VERSION ?= 0.1.0
 MACOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64.dmg
 SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
@@ -53,7 +53,14 @@ ios-ipa-with-ios6: ios-python
 	@test -f "$(IOS_FIRMWARE_ARCHIVE)" || { echo "Pack the firmware first: tools/pack-ios-firmware.py <mount> ios6-root.tar && zstd -19 -T0 ios6-root.tar" >&2; exit 2; }
 	ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
 
+# One build, two packages: a macOS disk image and an unsigned iOS package.
 release: macos-package ios-ipa
+	@ls -1 build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64.dmg "$(IOS_PACKAGE)"
+
+# The same pair with the iOS 6 firmware inside, for people who hold that firmware.
+.PHONY: release-with-ios6
+release-with-ios6: macos-package-with-ios6 ios-ipa-with-ios6
+	@ls -1 build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64-with-ios6.dmg "$(IOS_PACKAGE_WITH_IOS6)"
 
 .PHONY: macos-package-with-ios6
 macos-package-with-ios6:
