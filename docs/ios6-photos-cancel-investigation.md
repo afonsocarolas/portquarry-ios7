@@ -14,6 +14,10 @@
 
 取消后再补发同一触点的终止事件（`cancel`）也被 GraphicsServices 收到，但下一次「+」仍失效；该实验改动已撤回。
 
+又对照了 `GSEventRecord` 的屏幕坐标、窗口坐标以及「路由到最前方」标志。分别在 iOS 6 合成触摸中设置路由标志、把屏幕坐标也写成实际触点后，原版「照片」都能完成首次弹框和取消，但取消后仍要点两次「+」；两项实验已撤回。[GraphicsServices 事件结构](https://github.com/theos/headers/blob/master/GraphicsServices/GSEvent.h)
+
+另有一类独立的首次弹框不稳定：按钮触摸按下和抬起均送达 `UIWindow sendEvent:`，并实测进入 `UIControl sendAction:to:forEvent:` 和原版 `PLAbstractLibraryViewController addAlbum:`，但截图在 45 秒后仍可能停留在约九成大小的弹框和键盘（输入框左缘约为 87 像素，正常静止画面约为 60 像素）。另一轮截图仍是相簿列表。放宽测试的弹框尺寸判断后，有一次点「取消」只隐藏键盘、弹框变成完整尺寸；因此这种过渡画面不能当作已稳定的弹框来操作，正式测试判断已恢复原来的严格条件。持续每 0.5 秒尝试重绘可在一轮中得到完整弹框，但取消后的首次「+」仍失效，已撤回。静态解析原版 UIKit 类方法表定位到 `UIControl sendAction:to:forEvent:` 为 `0x34e78010`；动态追踪只证明成功的首次点击进入了该方法及 `addAlbum:`，尚未拿到取消后失效点击的相同动作轨迹。
+
 在原版 UIKit 的 `UIApplication sendEvent:`（`0x34d8d68c`）和 `UIWindow sendEvent:`（`0x34d9fd60`）入口做只读跟踪：正常的首个「+」和「取消」均在按下、抬起时送达相应窗口。取消后的失败点击有一次直到抬起后才到 `UIApplication`，且没有送达任何 `UIWindow`；下一次点击则正常送达窗口。另一轮把触点身份固定后，失败点击也送达了窗口但没有打开对话框。两种轨迹都支持“输入已经进入来宾，失败发生在 UIKit 处理阶段”，但尚不足以证明是同一个窗口状态故障。等待按下事件被 `UIWindow` 处理后再发送抬起的实验也超时，不能据此实现事件握手。
 
 截图、通过和失败的运行摘要，以及压缩后的来宾日志保存在本机 `~/Library/Application Support/PortQuarry/Builds/0.2.0-home-system-apps-321/Evidence/Photos Cancel Reopen/`。测试完成后已删除 `build/` 内重复输出。
@@ -24,4 +28,4 @@
 
 按旧缓存映射表定位 `PhotoLibrary` 的代码和数据后，静态检查到 `PLAbstractLibraryViewController::addAlbum:`（`0x31eb8dc8`）把本地相簿交给 `_addLocalAlbum:`（`0x31eb902c`），后者创建 `PLCreateAlbumAlertView`。该对话框的 `alertView:didDismissWithButtonIndex:`（`0x31eb598c`）在取消时以空标题调用完成回调，随后清除完成回调引用；本地相簿的完成块也清除自身保存的对话框引用。这是代码路径证据，不代表这些调用在失败运行中都执行。REA 证据：`ev_154d5974f26cfbb4eb532dc4204197763e76e78563b33cae2dc710cd06b103f8`、`ev_86a48c52b43c1f5375eb2a1c20c94a922ed55680629fd02213dae190657720c6`、`ev_cefa8da7a8c4edb8552a2dc601bcfa7ba20ae670215f853c710c4125649c904c`。`UIApplication sendEvent:` 的静态代码先执行 `handleEvent:withNewEvent:`，再遍历事件关联的窗口调用 `sendEvent:`；失败轨迹只到应用入口时，可能是事件没有关联窗口，也可能在此前分支被消费，当前记录不能再细分。REA 证据：`ev_147afdf002b309d4ad78debe7eb8d76a26a90fac2ab37c5ab78cfa674fc73acd`。
 
-下一步要观察 UIKit 命中测试和取消后窗口的生命周期，区分是否有透明窗口先消费触摸。不要仅因按下时长或重绘频率的单次通过就修改全局输入层。
+下一步要观察 UIKit 命中测试、控件动作和取消后窗口的生命周期，区分是否有透明窗口先消费触摸，并单独排查弹框动画/画面更新为何有时停在过渡状态。不要仅因按下时长或重绘频率的单次通过就修改全局输入层。
