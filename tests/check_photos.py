@@ -90,7 +90,7 @@ def saved_album_title(data_directory, title, *, persistent=False):
         return False
 
 
-def check(root, output, *, executable=None, environment=None, data_dir=None):
+def check(root, output, *, executable=None, environment=None, data_dir=None, cancel_reopen=False):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     frame.unlink(missing_ok=True)
@@ -117,6 +117,17 @@ def check(root, output, *, executable=None, environment=None, data_dir=None):
             _, screenshot = wait_for_frame(guest, frame, (('settled New Album dialog and keyboard', shows_new_album),),
                                            45, log_path)
             (output / 'new-album.png').write_bytes(screenshot)
+            if cancel_reopen:
+                tap(guest, log_path, 90, 196)
+                _, screenshot = wait_for_frame(guest, frame, (('Albums screen after Cancel', shows_empty_albums),),
+                                               30, log_path)
+                (output / 'cancelled-album.png').write_bytes(screenshot)
+                # A single Plus tap should work after the alert has fully disappeared.
+                time.sleep(5)
+                tap(guest, log_path, 23, 42)
+                _, screenshot = wait_for_frame(
+                    guest, frame, (('New Album dialog reopened after Cancel', shows_new_album),), 45, log_path)
+                (output / 'reopened-new-album.png').write_bytes(screenshot)
             time.sleep(2)
             tap(guest, log_path, 16, 295)
             _, screenshot = wait_for_frame(guest, frame, (('typed New Album title', shows_typed_title),), 30, log_path)
@@ -158,5 +169,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--executable', type=Path, help='run an installed PortQuarry launcher')
     parser.add_argument('--data-dir', type=Path, help='keep the guest Photos library after the test')
+    parser.add_argument('--cancel-reopen', action='store_true', help='also require one-tap reopening after Cancel')
     args = parser.parse_args()
-    check(args.root, args.output, executable=args.executable, data_dir=args.data_dir)
+    check(args.root, args.output, executable=args.executable, data_dir=args.data_dir,
+          cancel_reopen=args.cancel_reopen)
