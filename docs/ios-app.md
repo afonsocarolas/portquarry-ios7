@@ -6,7 +6,7 @@
 
 | 环境 | 结果 |
 | --- | --- |
-| 实体 iPhone 14（iOS 17.3.1） | 应用内导入 1.57 GB 固件归档约 40 秒。原版「设置」在启动后 6–12 秒内显示首页，脚本触摸进入「通用」。Flappy Bird 1.2 显示标题画面，脚本点击开始并起飞，撞水管后进入 Game Over；标题与游戏中应用统计为 60 帧／秒 |
+| 实体 iPhone 14（iOS 17.3.1） | 原版「照片」显示空相簿页，Safari 启动并显示界面。应用内导入 1.57 GB 固件归档约 40 秒。原版「设置」在启动后 6–12 秒内显示首页，脚本触摸进入「通用」。Flappy Bird 1.2 显示标题画面，脚本点击开始并起飞，撞水管后进入 Game Over；标题与游戏中应用统计为 60 帧／秒 |
 | iOS 27.2 模拟器（iPhone 18 Pro Max） | 同样的流程通过，另外验证了关闭「设置」后接着启动 Flappy Bird |
 
 真机上的画面由应用存到「文稿／Diagnostics」后取回，下面后两张是实体 iPhone 上的来宾帧。
@@ -68,15 +68,14 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 | 变量 | 作用 |
 | --- | --- |
 | `PQ_AUTOIMPORT` | 没有固件时自动导入「文稿」里的第一个归档 |
-| `PQ_AUTORUN` | `settings` 或 `app`，就绪后自动启动 |
+| `PQ_AUTORUN` | `settings`、`safari`（配合 `PQ_URL`）、`photos` 或 `app`，就绪后自动启动 |
 | `PQ_SCRIPT` | 脚本化输入，例如 `wait:30;tap:87,366;home`，坐标是来宾的点 |
-| `PQ_CAPTURE` | 把最新一帧、状态和 Python 日志写到「文稿／Diagnostics」 |
+| `PQ_CAPTURE` | 把最新一帧、状态和 Python 日志写到「文稿／Diagnostics」，并记录声音源是否在宿主播放 |
+| `PQ_NETWORK_PROBE` | 启动时让应用自己解析并连接指定主机，用来区分宿主网络问题和来宾问题 |
 
 ```sh
-xcrun devicectl device process launch --device <UDID> --terminate-existing \
-  --environment-variables '{"PQ_CAPTURE":"1","PQ_AUTORUN":"settings"}' dev.portquarry.ios
-xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer \
-  --domain-identifier dev.portquarry.ios --source Documents/Diagnostics/frame.png --destination frame.png
+# 启动、等待 45 秒，再把帧、状态和日志取到 build/device-settings
+ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings 'PQ_SCRIPT=wait:30;tap:150,360'
 ```
 
 ## 工作方式
@@ -94,8 +93,8 @@ xcrun devicectl device copy from --device <UDID> --domain-type appDataContainer 
 | 项目 | 现状 |
 | --- | --- |
 | 真机 | 只在一台 iPhone 14（iOS 17.3.1）上验收过，触摸由脚本注入，没有人工长时间游玩。其他机型、系统版本和内存占用未测 |
-| 来宾联网 | 默认关闭。开启后 Flappy Bird 在启动阶段触发来宾 `malloc` 报错并中止；同样的现象在 Mac 上用 Unicorn 挂对拍钩子时也出现，对拍没有发现指令差异，原因在联网模拟层，尚未定位。Safari 始终联网 |
-| 游戏声音 | OpenAL 桥沿用 Mac 的实现，模拟器里没有验证出声；来宾日志有 `OALAudioSession` 设置类别失败的提示 |
+| 来宾联网 | 列表里的开关默认关闭，Safari 始终联网。此前联网的来宾会在 URL 加载器启动时因 `malloc` 报错中止，原因是内核层没有应答 `getifaddrs()` 用的接口列表查询，原版代码随后释放了未初始化的链表；补上 `lo0` 和 `en0` 后，Mac 上联网的 Flappy Bird 运行 40 秒无报错，Safari 取到 `example.com` 的标题。真机上 Safari 能启动，但测试用的 iPhone 对本应用没有可用网络（应用自身直连 IP 也报 `No route to host`），公网页面在真机上未验收 |
+| 游戏声音 | 真机上 Flappy Bird 启动的 7 个 OpenAL 声音源全部在宿主进入播放状态，没有人在场确认听感。来宾日志有 `OALAudioSession` 设置类别失败的提示 |
 | 主屏 | 应用内只提供独立启动的「设置」、Safari、「照片」和导入的应用。SpringBoard 主屏依赖每个应用一个进程，尚未改成进程内多来宾 |
 | OpenGL ES | 宿主的 OpenGL ES 已被 Apple 标记为弃用，目前在 iOS 17.3.1 真机和 iOS 27.2 模拟器上可用。真机 GPU 不接受 BGRA 回读，iOS 后端固定用 RGBA 回读再换通道 |
 | 帧传输 | 游戏画面先由 `glReadPixels` 读回再交给界面，没有直接渲染到屏幕 |

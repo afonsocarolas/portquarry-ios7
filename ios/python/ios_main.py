@@ -53,6 +53,28 @@ class NativeFrame:
         return painted
 
 
+def report_sound():
+    """Log whether sources that the guest starts actually reach the playing state on the host."""
+    import ctypes as ct
+    import guest_openal
+
+    if getattr(guest_openal.GuestOpenAL, 'reports_sound', False):
+        return
+    original = guest_openal.GuestOpenAL.play
+    counts = {'started': 0, 'playing': 0}
+
+    def play(self, source):
+        original(self, source)
+        state = ct.c_int()
+        self.al.alGetSourcei(source, guest_openal.SOURCE_STATE, ct.byref(state))
+        counts['started'] += 1
+        counts['playing'] += state.value == guest_openal.PLAYING
+        print(f"sound: {counts['playing']} of {counts['started']} started sources are playing on the host")
+
+    guest_openal.GuestOpenAL.play = play
+    guest_openal.GuestOpenAL.reports_sound = True
+
+
 def drain(descriptor):
     """Drop input that was queued for an earlier guest."""
     os.set_blocking(descriptor, False)
@@ -72,6 +94,8 @@ def run_guest(command, input_fd):
     from system_app import run_app
 
     emulate.DisplayFrame = NativeFrame
+    if os.environ.get('PQ_CAPTURE'):
+        report_sound()
     root = Path(command['firmware'])
     profile = read_firmware_profile(root / SYSTEM_VERSION.lstrip('/'))
     app = command.get('app')
