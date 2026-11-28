@@ -188,6 +188,38 @@ final class GuestSession: ObservableObject {
               "app": url.path, "network": network, "sound": sound, "data_dir": dataDirectory.path])
     }
 
+    /// Access to an archive picked from outside the app's container, held while it is unpacked.
+    private var scopedArchive: URL?
+
+    /// Unpacks an archive chosen in the system file picker, wherever it lives.
+    func importPickedFirmware(_ archive: URL) {
+        if archive.startAccessingSecurityScopedResource() { scopedArchive = archive }
+        importFirmware(archive)
+    }
+
+    /// Copies a picked .ipa into Documents/Apps so it stays available.
+    func addApplication(_ source: URL) throws {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let directory = documents.appendingPathComponent("Apps", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let target = directory.appendingPathComponent(source.lastPathComponent)
+        if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+        try FileManager.default.copyItem(at: source, to: target)
+        objectWillChange.send()
+    }
+
+    func removeApplication(_ application: URL) {
+        guard application.path.hasPrefix(documents.path) else { return }
+        try? FileManager.default.removeItem(at: application)
+        objectWillChange.send()
+    }
+
+    private func releaseArchive() {
+        scopedArchive?.stopAccessingSecurityScopedResource()
+        scopedArchive = nil
+    }
+
     func importFirmware(_ archive: URL) {
         phase = .importing(0)
         try? FileManager.default.createDirectory(at: firmwareDirectory.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -251,9 +283,11 @@ final class GuestSession: ObservableObject {
             case "importing":
                 self.phase = .importing(fields["progress"] as? Double ?? 0)
             case "imported":
+                self.releaseArchive()
                 self.refreshFirmware()
                 self.phase = .idle
             case "failed":
+                self.releaseArchive()
                 self.phase = .failed(fields["message"] as? String ?? "The guest stopped.")
             default:
                 break

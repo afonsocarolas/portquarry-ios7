@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct PortQuarryApp: App {
@@ -31,6 +32,11 @@ struct LauncherView: View {
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
     @State private var autorunDone = false
+    @State private var picking: Picking?
+    @State private var showsPicker = false
+    @State private var pickerError: String?
+
+    private enum Picking { case firmware, application }
 
     var body: some View {
         NavigationStack {
@@ -46,9 +52,16 @@ struct LauncherView: View {
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else {
                             Label("No firmware", systemImage: "exclamationmark.triangle")
-                            Text("Copy a root file system archive made with tools/pack-ios-firmware.py into this app's Documents folder, then import it.")
+                            Text("Choose a root file system archive made with tools/pack-ios-firmware.py.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
+                    }
+                    if session.bundledFirmware == nil {
+                        Button(session.firmware == nil ? "Choose Firmware Archive…" : "Replace Firmware…") {
+                            picking = .firmware
+                            showsPicker = true
+                        }
+                        .disabled(busy)
                     }
                     ForEach(session.firmwareArchives, id: \.self) { archive in
                         Button("Import \(archive.lastPathComponent)") { session.importFirmware(archive) }
@@ -67,15 +80,26 @@ struct LauncherView: View {
                 Section("Imported apps") {
                     let applications = session.applications
                     if applications.isEmpty {
-                        Text("Copy a decrypted .ipa into Documents/Apps.").font(.footnote).foregroundStyle(.secondary)
+                        Text("Add a decrypted .ipa built for iOS 6 or earlier.").font(.footnote).foregroundStyle(.secondary)
                     }
                     ForEach(applications, id: \.self) { application in
                         Button(application.deletingPathExtension().lastPathComponent) {
                             session.runApplication(application, network: network, sound: sound)
                         }
+                        .disabled(session.firmware == nil || busy)
+                        .swipeActions {
+                            Button("Remove", role: .destructive) { session.removeApplication(application) }
+                        }
+                    }
+                    Button("Add App…") {
+                        picking = .application
+                        showsPicker = true
+                    }
+                    .disabled(busy)
+                    if let pickerError {
+                        Text(pickerError).font(.footnote).foregroundStyle(.red)
                     }
                 }
-                .disabled(session.firmware == nil || busy)
                 Section("Options") {
                     Toggle("Guest network access", isOn: $network)
                     Toggle("Game sound", isOn: $sound)
@@ -88,6 +112,23 @@ struct LauncherView: View {
                 }
             }
             .navigationTitle("PortQuarry")
+            // Archives and .ipa files have no reliable uniform types, so any file can be picked.
+            .fileImporter(isPresented: $showsPicker, allowedContentTypes: [.item]) { result in
+                pickerError = nil
+                guard case .success(let url) = result else { return }
+                switch picking {
+                case .firmware:
+                    session.importPickedFirmware(url)
+                case .application:
+                    guard ["ipa", "app"].contains(url.pathExtension.lowercased()) else {
+                        pickerError = "\(url.lastPathComponent) is not an .ipa file."
+                        return
+                    }
+                    do { try session.addApplication(url) } catch { pickerError = error.localizedDescription }
+                case nil:
+                    break
+                }
+            }
         }
         .onChange(of: session.phase) { phase in
             // Lets automated runs open a guest without touching the launcher.

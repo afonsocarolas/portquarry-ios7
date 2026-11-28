@@ -150,6 +150,7 @@
   .cell .text { flex: 1; min-width: 0; }
   .cell .title { font-size: 17px; font-weight: bold; }
   .cell .sub { margin-top: 2px; font-size: 14px; line-height: 1.4; color: #6d6d72; }
+  .cell .sub a, .group-footer a { color: var(--detail); }
   .cell .value { font-size: 16px; color: var(--detail); white-space: nowrap; text-align: right; }
   .group-footer {
     margin: 8px 12px 0; font-size: 14px; line-height: 1.45; color: var(--group-header);
@@ -346,6 +347,28 @@
           <div class="sub" data-lang="zh">SpringBoard 在 Mac 上可解锁并启动应用。iOS 应用目前逐个独立启动。</div></div>
         <div class="switch off"><span>OFF</span></div></li>
     </ul>
+
+    <div class="group-header"><span data-lang="en">Install on an iPhone</span><span data-lang="zh">装到 iPhone 上</span></div>
+    <ul class="group">
+      <li class="cell"><div class="icon i-blue">1</div>
+        <div class="text"><div class="title"><span data-lang="en">Download the .ipa</span><span data-lang="zh">下载 .ipa</span></div>
+          <div class="sub" data-lang="en">It is unsigned, because it is not on the App Store. You sign it with your own Apple ID; a free one works.</div>
+          <div class="sub" data-lang="zh">它没有签名，因为不在 App Store 上架。用你自己的 Apple ID 给它签名，免费账号就可以。</div></div></li>
+      <li class="cell"><div class="icon i-green">2</div>
+        <div class="text"><div class="title"><span data-lang="en">Sideload it</span><span data-lang="zh">侧载安装</span></div>
+          <div class="sub" data-lang="en">Drag it into <a href="https://sideloadly.io">Sideloadly</a> on a Mac or PC, or open it in <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a>. Developers can build and run from Xcode.</div>
+          <div class="sub" data-lang="zh">在 Mac 或 PC 上把它拖进 <a href="https://sideloadly.io">Sideloadly</a>，或者用 <a href="https://altstore.io">AltStore</a>、<a href="https://sidestore.io">SideStore</a> 打开。开发者可以直接用 Xcode 构建运行。</div></div></li>
+      <li class="cell"><div class="icon i-orange">3</div>
+        <div class="text"><div class="title"><span data-lang="en">Allow it to run</span><span data-lang="zh">允许它运行</span></div>
+          <div class="sub" data-lang="en">Turn on Developer Mode under Privacy &amp; Security, then trust your Apple ID under General → VPN &amp; Device Management.</div>
+          <div class="sub" data-lang="zh">在「隐私与安全性」里打开开发者模式，再到「通用 → VPN 与设备管理」里信任你的 Apple ID。</div></div></li>
+      <li class="cell"><div class="icon i-purple">4</div>
+        <div class="text"><div class="title"><span data-lang="en">Add the system and your apps</span><span data-lang="zh">加入系统和应用</span></div>
+          <div class="sub" data-lang="en">Choose a firmware archive packed from your own iOS 6 image, then add a decrypted .ipa with Add App.</div>
+          <div class="sub" data-lang="zh">选择用你自己的 iOS 6 镜像打包的固件归档，再用 Add App 添加未加密的 .ipa。</div></div></li>
+    </ul>
+    <div class="group-footer" data-lang="en">A free Apple ID signs for seven days at a time. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">Full instructions</a></div>
+    <div class="group-footer" data-lang="zh">免费 Apple ID 每次签名有效 7 天。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">完整步骤</a></div>
 
     <div class="group-header"><span data-lang="en">How it works</span><span data-lang="zh">工作方式</span></div>
     <ul class="group">

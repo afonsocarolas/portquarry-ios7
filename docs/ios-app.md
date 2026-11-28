@@ -16,6 +16,8 @@
 ![实体 iPhone 上的原版设置「通用」页](ios-device-settings.png)
 ![实体 iPhone 上的 Flappy Bird Game Over](ios-device-flappy.png)
 
+面向使用者的安装步骤见 [在 iPhone 上安装](ios-sideload.md)。
+
 ## 构建
 
 需要 Xcode、Rust（含 `aarch64-apple-ios` 与 `aarch64-apple-ios-sim` 目标）和 XcodeGen。
@@ -62,8 +64,8 @@ make ios-ipa-with-ios6
    ```
 
    实测归档约 1.57 GB、48,856 项，没有仅大小写不同的文件名。
-2. 把 `ios6-root.tar` 放进应用的「文稿」目录（Finder 文件共享或「文件」App），在应用里点 `Import`。模拟器实测解包约 15 秒。固件保存在应用的 Application Support 目录。
-3. 未加密的 `.ipa` 放进「文稿／Apps」，会出现在 `Imported apps` 列表。
+2. 把 `ios6-root.tar` 传到手机，在应用里点 `Choose Firmware Archive…` 选择它；也可以放进应用在「文件」App 或 Finder 文件共享里的文件夹，再点列表里的 `Import`。模拟器实测解包约 15 秒。固件保存在应用的 Application Support 目录。
+3. 点 `Add App…` 选择未加密的 `.ipa`，或者把它放进应用文件夹里的 `Apps`，会出现在 `Imported apps` 列表。
 
 模拟器调试时可以跳过导入，直接指向 Mac 上的挂载目录：
 

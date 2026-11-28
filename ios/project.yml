@@ -34,8 +34,8 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        INFOPLIST_KEY_UIFileSharingEnabled: "YES"
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: "YES"
+        # Keys that Xcode does not generate; they make Documents visible in Files and Finder.
+        INFOPLIST_FILE: PortQuarry/Info.plist
         INFOPLIST_KEY_UIStatusBarHidden: "YES"
         CODE_SIGN_STYLE: Automatic
     postBuildScripts:

@@ -36,7 +36,7 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 make release                       # macOS DMG 与未签名的 iOS IPA
 ```
 
-解释器在原版「设置」启动全程与 Unicorn 逐块对拍，约 9183 万个代码块没有不一致；同一场景下总耗时约 7 秒，Unicorn 约 24 秒。iOS 应用已在一台实体 iPhone 14 和模拟器上验收。构建方式、固件导入和已知边界见 [iOS 应用](docs/ios-app.md)。
+解释器在原版「设置」启动全程与 Unicorn 逐块对拍，约 9183 万个代码块没有不一致；同一场景下总耗时约 7 秒，Unicorn 约 24 秒。iOS 应用已在一台实体 iPhone 14 和模拟器上验收。构建方式、固件导入和已知边界见 [iOS 应用](docs/ios-app.md)，安装步骤见 [在 iPhone 上安装](docs/ios-sideload.md)。
 
 ## 在这台 Mac 上复跑
 
