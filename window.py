@@ -24,6 +24,7 @@ from guest_files import GuestFiles, app_paths
 from guest_installation import GuestInstallation
 from guest_photos_bridge import PHOTOS_IDENTIFIER
 from guest_power import add_battery_arguments
+from guest_wallpaper_bridge import WallpaperChangeMonitor
 from host_firmware import open_firmware
 from host_process import portquarry_command
 from system_app import SETTINGS, SPRINGBOARD, guest_env_assignment
@@ -149,6 +150,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
         battery_args.append('--battery-percentage')
     common_args.extend(battery_args)
     standalone = args.settings or args.system_app or direct is not None
+    wallpaper_monitor = (WallpaperChangeMonitor(args.data_dir) if profile == IOS6 and args.data_dir is not None
+                         and not standalone else None)
     network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []
     app_options = []
     if args.host_gles1:
@@ -328,6 +331,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
             except OSError:
                 pass
         reap_apps()
+        if wallpaper_monitor is not None and wallpaper_monitor.poll():
+            send('wallpaper_changed\n', guest)
         source = frame
         title = f'iOS {profile.version} · {profile.build}'
         if direct is not None:

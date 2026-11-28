@@ -58,6 +58,7 @@ from guest_memory import (
     FileView, MachMemoryEntry, RemapBacking, SharedDescriptor, SharedMemory, mappings_after_unmap,
 )
 from guest_notify import GuestNotify, NOTIFY_SERVICE
+from guest_wallpaper_bridge import WALLPAPER_NOTIFICATION
 from guest_plist15 import dumps as dumps_plist15, loads as loads_plist15
 from guest_power import (
     ADD_INTEREST, ADD_MATCHING_NOTIFICATION, BATTERY_CLASS, GET_PROPERTIES, POWER_ROOT, THERMAL_PROFILE,
@@ -399,7 +400,9 @@ class Emulator:
         self.checkpoint_signal_wait = False
         self.status_bar = None
         self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None,
-                                      app_ready=self.app_ready if launch_job else None, initial_event=initial_event)
+                                      app_ready=self.app_ready if launch_job else None,
+                                      wallpaper_changed=self.wallpaper_changed if wallpaper_directory else None,
+                                      initial_event=initial_event)
                            if input_fd is not None or initial_event is not None else None)
         self.display = None
         self.surfaces = None
@@ -500,6 +503,10 @@ class Emulator:
                 if (candidate.is_file() and candidate.resolve().is_relative_to(self.wallpaper_directory)):
                     return candidate
         return self.filesystem.path(name, follow_final=follow_final)
+
+    def wallpaper_changed(self):
+        self.notifications.publish(WALLPAPER_NOTIFICATION, self.post_mach_notification, self.log)
+        self.log('host delivered SpringBoard wallpaper change notification')
 
     def cstring(self, address):
         name = bytearray()

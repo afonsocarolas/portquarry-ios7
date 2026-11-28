@@ -118,7 +118,7 @@ make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 
 PortQuarry 可直接运行 iPhone 4 GSM 原版 iOS 6.0（10A403）的「设置」、Safari 和「照片」，输出 640 × 960 Retina 画面。`launchd`、`backboardd` 和 SpringBoard 均进入原始程序入口。原版 `lsd` 生成应用目录后，SpringBoard 发出 `com.apple.springboard.bootedcleanly` 并显示锁屏。已实测拖动原版滑块解锁，从主屏打开「设置」并进入 Wi-Fi 页面，按 Home 返回，再次打开后继续操作同一页面。独立启动「照片」时，原版 `checkpointd` 生成设备缓存，原版 `assetsd` 在隔离来宾数据卷中建立图库；已实测打开新建相簿对话框、用原版键盘输入标题，并在图库数据库中保存相簿。
 
-独立启动应用时可用 `--data-dir /path/to/device-data` 保留来宾的照片图库、设置和应用存档。原版「照片」重启后可显示并打开先前保存的空相簿。macOS 启动器把独立模式及主屏启动的应用数据存到 `~/Library/Application Support/PortQuarry/Devices/`。同一设备目录一次只由一个应用写入；从主屏切换应用时，前一个应用会先保存并退出。SpringBoard 本身仍使用临时容器，但会读取该设备目录中已保存的锁屏与主屏壁纸文件。已用非默认测试壁纸验证原版 SpringBoard 的锁屏渲染；设置壁纸后的即时刷新仍待验证。
+独立启动应用时可用 `--data-dir /path/to/device-data` 保留来宾的照片图库、设置和应用存档。原版「照片」重启后可显示并打开先前保存的空相簿。macOS 启动器把独立模式及主屏启动的应用数据存到 `~/Library/Application Support/PortQuarry/Devices/`。同一设备目录一次只由一个应用写入；从主屏切换应用时，前一个应用会先保存并退出。SpringBoard 本身仍使用临时容器，但会读取该设备目录中已保存的锁屏与主屏壁纸文件。已用非默认测试壁纸验证原版锁屏渲染；原版「设置」能写出主屏壁纸文件。桌面窗口检测到壁纸文件变化后会通知运行中的 SpringBoard，锁屏和主屏都已实测即时刷新。
 
 原版「设置」的亮度滑块经 BackBoard 消息保存到同一设备目录，重启后恢复。macOS 窗口按保存值调暗模拟画面，不更改 Mac 的实体屏幕亮度。命令行输出的原始来宾帧不叠加这个调暗层。
 

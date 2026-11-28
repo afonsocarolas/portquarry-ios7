@@ -19,10 +19,11 @@ TOUCH_PHASES = {b'down': 1, b'move': 2, b'up': 6, b'cancel': 8}
 
 
 class GuestInput:
-    def __init__(self, descriptor, app_exit=None, *, app_ready=None, initial_event=None):
+    def __init__(self, descriptor, app_exit=None, *, app_ready=None, wallpaper_changed=None, initial_event=None):
         self.descriptor = descriptor
         self.app_exit = app_exit
         self.app_ready = app_ready
+        self.wallpaper_changed = wallpaper_changed
         self.buffer = b''
         self.pending = deque(() if initial_event is None else (initial_event,))
         self.touch_active = False
@@ -57,6 +58,8 @@ class GuestInput:
                     continue
                 if 0 < pid <= 32767:
                     self.app_ready(pid)
+            elif line == b'wallpaper_changed' and self.wallpaper_changed is not None:
+                self.wallpaper_changed()
             elif (event := self.encode(fields, ios6=ios6)) is not None:
                 self.pending.append(event)
 

@@ -29,6 +29,17 @@ class GuestNotify:
     def remove_port(self, port):
         self.subscriptions = {key: item for key, item in self.subscriptions.items() if item.port != port}
 
+    def publish(self, name, post, trace):
+        if name in self.states:
+            trace(f'notify published state {name!r} = {self.states[name]}')
+        for item in self.subscriptions.values():
+            if item.name == name:
+                item.changed = True
+                if item.port:
+                    post(item.port, item.token)
+        if self.on_post is not None:
+            self.on_post(name)
+
     def request(self, identifier, body, read, ports, post, trace):
         operation = identifier - NOTIFY_BASE
         if operation in (0, 1, 2, 5):
@@ -76,15 +87,7 @@ class GuestNotify:
         trace(f'notify operation {operation}, name={name!r}, port=0x{port:x}')
         if operation == 0:
             if not status:
-                if name in self.states:
-                    trace(f'notify published state {name!r} = {self.states[name]}')
-                for item in self.subscriptions.values():
-                    if item.name == name:
-                        item.changed = True
-                        if item.port:
-                            post(item.port, item.token)
-                if self.on_post is not None:
-                    self.on_post(name)
+                self.publish(name, post, trace)
             return NDR + struct.pack('<2I', 0, status)
         client = 0
         if not status:
