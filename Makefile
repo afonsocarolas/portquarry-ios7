@@ -19,6 +19,11 @@ NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 macos-package:
 	uv run --managed-python --python 3.14.7 --script tools/package-macos.py --version "$(PACKAGE_VERSION)"
 
+.PHONY: macos-package-with-ios6
+macos-package-with-ios6:
+	uv run --managed-python --python 3.14.7 --script tools/package-macos.py --version "$(PACKAGE_VERSION)" \
+		--ios6-root-image artifacts/firmware/ios6/iPhone3,1_6.0_10A403-root.dmg
+
 macos-package-smoke:
 	uv run --python 3.14.7 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(IOS5_ROOT),--ios5-root "$(IOS5_ROOT)") $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
 

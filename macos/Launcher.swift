@@ -43,6 +43,16 @@ private final class LauncherModel: ObservableObject {
     @Published private(set) var busy = false
     private var worker: Process?
 
+    init() {
+        if let bundled = Bundle.main.resourceURL?
+            .appendingPathComponent("Firmware/iPhone3,1_6.0_10A403-root.dmg"),
+           FileManager.default.fileExists(atPath: bundled.path) {
+            firmware = bundled.path
+            mode = .home
+            status = "iOS 6 firmware is ready. Choose an app and launch."
+        }
+    }
+
     func chooseFirmware(directory: Bool) {
         let types: [UTType] = directory ? [] : [.diskImage]
         if let url = choose(directory ? "Choose a mounted firmware folder" : "Choose a root disk image",

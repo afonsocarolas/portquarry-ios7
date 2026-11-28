@@ -91,7 +91,7 @@ def sign_application(app, workspace, identity):
     run(*signing, '--options', 'runtime', app)
 
 
-def build(workspace, version, identity, *, notices_dir=None):
+def build(workspace, version, identity, *, notices_dir=None, ios6_root_image=None):
     notices = workspace / 'Third-Party Notices'
     include_notices(notices, notices_dir)
     dist = workspace / 'dist'
@@ -114,11 +114,16 @@ def build(workspace, version, identity, *, notices_dir=None):
                     CFBundleExecutable=launcher.name, LSMinimumSystemVersion='13.0')
     info.write_bytes(plistlib.dumps(metadata))
     notices.rename(contents / 'Resources' / notices.name)
+    if ios6_root_image is not None:
+        firmware = contents / 'Resources' / 'Firmware'
+        firmware.mkdir()
+        shutil.copyfile(ios6_root_image, firmware / 'iPhone3,1_6.0_10A403-root.dmg')
     sign_application(app, workspace, identity)
     run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
     run(launcher, '--package-check')
     (staging / 'Applications').symlink_to('/Applications')
-    image = workspace / f'PortQuarry-{version}-macOS-arm64.dmg'
+    suffix = '-with-ios6' if ios6_root_image is not None else ''
+    image = workspace / f'PortQuarry-{version}-macOS-arm64{suffix}.dmg'
     run('/usr/bin/hdiutil', 'create', '-format', 'UDZO', '-volname', 'PortQuarry', '-srcfolder', staging, image)
     if identity:
         run('/usr/bin/codesign', '--force', '--sign', identity, '--timestamp',
@@ -135,6 +140,8 @@ def main():
     parser.add_argument('--notices-dir', type=Path, metavar='PATH',
                         help='read the four checksum-pinned third-party files from this local directory')
     parser.add_argument('--sign-identity', metavar='IDENTITY', help='Developer ID Application signing identity')
+    parser.add_argument('--ios6-root-image', type=Path, metavar='DMG',
+                        help='embed a local iPhone 4 GSM iOS 6.0 (10A403) root image in the app')
     args = parser.parse_args()
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
         parser.error('build on an Apple Silicon Mac with an ARM64 Python')
@@ -142,12 +149,15 @@ def main():
         parser.error('--version must be a numeric major.minor.patch version')
     if args.sign_identity == '-':
         parser.error('omit --sign-identity to build a local ad hoc test package')
+    if args.ios6_root_image is not None and not args.ios6_root_image.is_file():
+        parser.error('--ios6-root-image must point to an existing root DMG')
     output_directory = args.output or ROOT / 'build' / ('dist-signed' if args.sign_identity else 'dist')
 
     # Build outside synced folders, which can add Finder metadata to unsigned bundles.
     with TemporaryDirectory(prefix='portquarry-package-', dir='/tmp') as temporary:
         try:
-            image = build(Path(temporary).resolve(), args.version, args.sign_identity, notices_dir=args.notices_dir)
+            image = build(Path(temporary).resolve(), args.version, args.sign_identity,
+                          notices_dir=args.notices_dir, ios6_root_image=args.ios6_root_image)
         except (OSError, ValueError) as error:
             parser.exit(1, f'package-macos: {error}\n')
         output_directory.mkdir(parents=True, exist_ok=True)

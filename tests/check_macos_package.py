@@ -44,6 +44,11 @@ def main():
 
         subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True)
         contents = app / 'Contents'
+        bundled_ios6 = contents / 'Resources/Firmware/iPhone3,1_6.0_10A403-root.dmg'
+        if bundled_ios6.is_file():
+            print(f'Bundled iOS 6 firmware: {bundled_ios6}', flush=True)
+            if args.ios6_root is None:
+                args.ios6_root = bundled_ios6
         metadata = plistlib.loads((contents / 'Info.plist').read_bytes())
         if metadata['CFBundleExecutable'] != 'PortQuarryLauncher':
             raise ValueError('The bundle does not use the native Finder launcher.')
