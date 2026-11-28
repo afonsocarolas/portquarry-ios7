@@ -23,12 +23,15 @@ BATTERY_STATES = ('unplugged', 'charging', 'plugged')
 class Battery:
     level: int = 100
     state: str = 'unplugged'
+    show_percentage: bool = False
 
     def __post_init__(self):
         if type(self.level) is not int or not 0 <= self.level <= 100:
             raise ValueError('battery level must be an integer from 0 to 100')
         if self.state not in BATTERY_STATES:
             raise ValueError('invalid battery state')
+        if type(self.show_percentage) is not bool:
+            raise ValueError('showing the battery percentage requires a boolean')
 
     def registry_properties(self):
         connected = self.state != 'unplugged'
@@ -59,6 +62,8 @@ def add_battery_arguments(parser):
                         help='virtual battery percentage (0–100, default: 100)')
     parser.add_argument('--battery-state', choices=BATTERY_STATES, default=Battery.state,
                         help='virtual battery power state (default: unplugged)')
+    parser.add_argument('--battery-percentage', action='store_true',
+                        help='show the battery percentage in the original iOS status bar')
 
 
 class GuestPower:

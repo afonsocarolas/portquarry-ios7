@@ -46,7 +46,7 @@ make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT
 
 `make simulator` 在 Mac 窗口显示来宾画面，默认使用已完成首次设置的空白虚拟设备配置。该配置保持虚拟屏幕可见，并关闭自动启动电话和邮件的后台行为。设置只写入临时来宾数据卷。锁屏出现后点窗口下方的 Home，再把滑块拖到底。主屏显示后点按「设置」，等待新来宾进程提交画面。`make settings-simulator` 可在窗口中直接打开原版「设置」。
 
-可以通过 `SIMULATOR_FLAGS='--battery-level 37 --battery-state charging --battery-percentage'` 配置虚拟电池。电量范围为 0–100，供电状态支持 `unplugged`、`charging` 和 `plugged`。`--battery-percentage` 让原版状态栏显示数字百分比。默认电量为 100%，状态为 `unplugged`，只显示图标。配置在来宾启动时读取。
+可以通过 `SIMULATOR_FLAGS='--configured --battery-level 37 --battery-state charging --battery-percentage'` 配置虚拟电池。电量范围为 0–100，供电状态支持 `unplugged`、`charging` 和 `plugged`。默认电量为 100%，状态为 `unplugged`。加入 `--battery-percentage` 可在原版状态栏显示数字百分比。配置在来宾启动时读取。
 
 Actions 默认执行 `make test`。装有同版固件的自托管 runner 可以通过仓库变量 `PORTQUARRY_RUNNER` 和 `PORTQUARRY_FIRMWARE_ROOT` 启用真固件验证。
 

@@ -33,17 +33,21 @@ class FixedClock:
 
 
 def check_status_bar(firmware, layout):
-    size, clock_offset, battery_offset = layout
+    size, clock_offset, battery_offset, battery_detail_offset = layout
 
-    def expected_record(clock, level, state):
+    def expected_record(clock, level, state, *, percentage=False):
         record = bytearray(size)
         record[0] = record[6] = 1
+        record[7] = percentage
         record[clock_offset:clock_offset + len(clock)] = clock
         struct.pack_into('<III', record, battery_offset, level, state, 0)
+        if percentage and battery_detail_offset is not None:
+            detail = b'%d%%\0' % level
+            record[battery_detail_offset:battery_detail_offset + len(detail)] = detail
         return record
 
     clock = FixedClock()
-    battery = Battery(73, 'charging')
+    battery = Battery(73, 'charging', show_percentage=True)
     runtime = Emulator(battery=battery)
     runtime.status_bar = GuestStatusBar(firmware, battery)
     service = b'com.apple.UIKit.statusbarserver'
@@ -78,6 +82,8 @@ def check_status_bar(firmware, layout):
         for level, state, visual in ((0, 'unplugged', 0), (40, 'plugged', 2), (100, 'charging', 2)):
             assert GuestStatusBar(firmware, Battery(level, state)).record(clock.wall) == (
                 expected_record(b'12:58', level, visual))
+            assert GuestStatusBar(firmware, Battery(level, state, show_percentage=True)).record(clock.wall) == (
+                expected_record(b'12:58', level, visual, percentage=True))
 
         request(other)
         check_request(other)
@@ -90,7 +96,7 @@ def check_status_bar(firmware, layout):
         assert not port.messages and runtime.status_bar.deadline is None
 
         request(server)
-        check_post(expected_record(b'12:58', 73, 1))
+        check_post(expected_record(b'12:58', 73, 1, percentage=True))
         check_request(server)
         request(server)
         check_request(server)
@@ -101,13 +107,13 @@ def check_status_bar(firmware, layout):
         assert not port.messages
         clock.advance(1)
         runtime.refresh_status_bar()
-        check_post(expected_record(b'12:59', 73, 1))
+        check_post(expected_record(b'12:59', 73, 1, percentage=True))
         assert not port.messages and runtime.thread_deadlines() == [1070.0]
         clock.advance(60)
         runtime.refresh_status_bar()
-        check_post(expected_record(b'1:00', 73, 1))
+        check_post(expected_record(b'1:00', 73, 1, percentage=True))
 
 
-check_status_bar(IOS5, (2064, 0x17, 0x664))
-check_status_bar(IOS6, (1964, 0x18, 0x600))
+check_status_bar(IOS5, (2064, 0x17, 0x664, None))
+check_status_bar(IOS6, (1964, 0x18, 0x600, 0x608))
 print('PASS: iOS 5 and iOS 6 UIKit status layouts, Mach delivery order, and local clock refresh')

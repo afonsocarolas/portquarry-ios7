@@ -628,6 +628,8 @@ class Emulator:
             if (self.firmware == IOS6 and self.process_name == b'SpringBoard'
                     and self.frame is not None and not self.stop_at_entry):
                 self.seed_launch_services_store(dyld, limit)
+        elif self.firmware is not None and self.process_name == b'SpringBoard' and self.power.battery.show_percentage:
+            self.configure_battery_percentage()
         self.map_image(main)
         start_image = main
         stack_prefix = []
@@ -3087,12 +3089,27 @@ class Emulator:
         if self.firmware == IOS6:
             # The stock iOS 6 Setup app records these when completing its setup flow.
             preferences['com.apple.purplebuddy'].update(SetupVersion=2, SetupFinishedAllSteps=True)
+        if self.power.battery.show_percentage:
+            preferences['com.apple.springboard']['SBShowBatteryPercentage'] = True
         for domain, values in preferences.items():
             path = f'/var/mobile/Library/Preferences/{domain}.plist'
             with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
                 plistlib.dump(values, preference)
         if self.process_name == b'SpringBoard' and self.frame is not None:
             seed_icon_cache(self.filesystem, self.installation.all_applications(), self.log)
+
+    def configure_battery_percentage(self):
+        path = '/var/mobile/Library/Preferences/com.apple.springboard.plist'
+        try:
+            with self.guest_path(path).open('rb') as source:
+                preferences = plistlib.load(source)
+        except FileNotFoundError:
+            preferences = {}
+        if not isinstance(preferences, dict):
+            raise ValueError('invalid SpringBoard preferences')
+        preferences['SBShowBatteryPercentage'] = True
+        with self.filesystem.open_writable(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600) as preference:
+            plistlib.dump(preferences, preference)
 
     def app_exited(self, pid, status):
         for label, job in self.launch_jobs.copy().items():
@@ -5088,7 +5105,8 @@ def main():
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
                        configured=args.configured, timeout=args.timeout, network=args.network,
                        trust_anchors=trust_anchors, host_gles1=args.host_gles1, host_openal=args.host_openal,
-                       host_audioqueue=args.host_audioqueue, battery=Battery(args.battery_level, args.battery_state))
+                       host_audioqueue=args.host_audioqueue,
+                       battery=Battery(args.battery_level, args.battery_state, args.battery_percentage))
         if args.installed_app:
             from guest_app_bundle import inspect_app
 

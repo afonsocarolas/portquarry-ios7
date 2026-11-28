@@ -15,6 +15,8 @@ from guest_power import Battery, add_battery_arguments
 
 NDR = bytes.fromhex('0000000001000000')
 BATTERY_MATCH = b'<dict><key>IOProviderClass</key><string>IOPMPowerSource</string></dict>'
+SPRINGBOARD_PREFERENCES = '/var/mobile/Library/Preferences/com.apple.springboard.plist'
+SHOW_BATTERY_PERCENTAGE = 'SBShowBatteryPercentage'
 
 
 def counted_string(value):
@@ -115,12 +117,17 @@ def check_battery(root, firmware, battery, *, level, connected=False, charge_cap
     assert read_ool(runtime, capacity) == b'<integer size="32">0x%x</integer>' % level
     unknown = request(2805, service, NDR + counted_string(b'UnknownBatteryProperty'))
     assert unknown == NDR + struct.pack('<I', 0xe00002f0)  # kIOReturnNotFound
+    runtime.configure_guest()
+    preferences = plistlib.loads(runtime.guest_path(SPRINGBOARD_PREFERENCES).read_bytes())
+    assert preferences.get(SHOW_BATTERY_PERCENTAGE, False) is battery.show_percentage
+    runtime.filesystem.close()
 
 
 parser = argparse.ArgumentParser()
 add_battery_arguments(parser)
 defaults = parser.parse_args([])
-chosen = parser.parse_args(['--battery-level', '73', '--battery-state', 'charging'])
+chosen = parser.parse_args(['--battery-level', '73', '--battery-state', 'charging', '--battery-percentage'])
+assert defaults.battery_percentage is False and chosen.battery_percentage is True
 for level, state in ((-1, 'unplugged'), (101, 'unplugged'), (True, 'charging'), (50, 'full')):
     try:
         Battery(level, state)
@@ -131,10 +138,20 @@ for level, state in ((-1, 'unplugged'), (101, 'unplugged'), (True, 'charging'), 
 
 with TemporaryDirectory(prefix='portquarry-battery-test-') as temporary:
     root = Path(temporary)
+    (root / 'var').symlink_to('private/var', target_is_directory=True)
+    original = root / SPRINGBOARD_PREFERENCES.lstrip('/')
+    (root / 'private/var/mobile/Library/Preferences').mkdir(parents=True)
     check_battery(root, IOS5, Battery(defaults.battery_level, defaults.battery_state), level=100)
-    check_battery(root, IOS6, Battery(chosen.battery_level, chosen.battery_state),
+    check_battery(root, IOS6, Battery(chosen.battery_level, chosen.battery_state, chosen.battery_percentage),
                   level=73, connected=True, charge_capable=True, charging=True)
     check_battery(root, IOS6, Battery(0, 'plugged'), level=0, connected=True)
     check_battery(root, IOS6, Battery(100, 'charging'), level=100, connected=True, charge_capable=True, full=True)
+    original.write_bytes(plistlib.dumps({'originalSetting': True, SHOW_BATTERY_PERCENTAGE: False}))
+    runtime = Emulator(root=root, battery=Battery(show_percentage=True))
+    runtime.configure_battery_percentage()
+    preferences = plistlib.loads(runtime.guest_path(SPRINGBOARD_PREFERENCES).read_bytes())
+    assert preferences == {'originalSetting': True, SHOW_BATTERY_PERCENTAGE: True}
+    assert plistlib.loads(original.read_bytes()) == {'originalSetting': True, SHOW_BATTERY_PERCENTAGE: False}
+    runtime.filesystem.close()
 
 print('PASS: iOS 5 and iOS 6 IOKit battery matching, interest registration, and capacity and charging properties')

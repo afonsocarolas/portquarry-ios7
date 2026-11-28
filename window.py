@@ -108,6 +108,8 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     control.setblocking(False)
     common_args = ['--root', str(firmware), '--frame', str(frame), '--input-stdin', '--timeout', str(args.timeout)]
     battery_args = ['--battery-level', str(args.battery_level), '--battery-state', args.battery_state]
+    if args.battery_percentage:
+        battery_args.append('--battery-percentage')
     common_args.extend(battery_args)
     standalone = args.settings or args.system_app or direct is not None
     network_args = ['--network', *(f'--trust-anchor={path}' for path in args.trust_anchor)] if args.network else []

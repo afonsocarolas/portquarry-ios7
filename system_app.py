@@ -157,7 +157,7 @@ def main():
                            pid=args.guest_pid, timeout=args.timeout, network=args.network,
                            trust_anchors=trust_anchors, host_gles1=args.host_gles1, open_url=args.open_url,
                            host_openal=args.host_openal, host_audioqueue=args.host_audioqueue,
-                           battery=Battery(args.battery_level, args.battery_state))
+                           battery=Battery(args.battery_level, args.battery_state, args.battery_percentage))
     except (OSError, ValueError) as exc:
         print(f'app: {exc}', file=sys.stderr)
         return 125
