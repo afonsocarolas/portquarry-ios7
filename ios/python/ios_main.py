@@ -32,12 +32,91 @@ def status(state, **fields):
     _STATUS(json.dumps({'state': state, **fields}).encode())
 
 
+class FlappyPilot:
+    """Plays Flappy Bird from the frames, for demonstrations and unattended checks.
+
+    Each frame it finds the bird and the gap in the nearest pipe by colour, and taps
+    when the bird sinks below a line near the bottom of that gap.
+    """
+    STEP = 8  # rows between samples
+
+    def __init__(self, descriptor):
+        self.descriptor = descriptor
+        self.release_at = None
+        self.last_flap = 0.0
+        self.previous = None
+
+    def column(self, pixels, stride, x, rows):
+        start = 4 * x
+        jump = stride * self.STEP
+        return (pixels[start:rows * stride:jump], pixels[start + 1:rows * stride:jump],
+                pixels[start + 2:rows * stride:jump])
+
+    def bird(self, pixels, stride, rows):
+        found = []
+        for x in range(168, 236, 10):
+            blue, green, red = self.column(pixels, stride, x, rows)
+            found.extend(index * self.STEP for index, (b, g, r) in enumerate(zip(blue, green, red))
+                         if r > 200 and 90 < g < 200 and b < 90 and r > g + 40)
+        return sum(found) / len(found) if len(found) >= 3 else None
+
+    def gap_bottom(self, pixels, stride, rows):
+        for x in range(150, 620, 12):
+            blue, green, red = self.column(pixels, stride, x, rows)
+            pipe = [b < 100 and g > 110 and g > r + 20 for b, g, r in zip(blue, green, red)]
+            if sum(pipe) < 12:
+                continue
+            # The gap is the longest run of sky between the upper and the lower pipe.
+            best = (0, 0)
+            run_start = None
+            for index, solid in enumerate(pipe + [True]):
+                if not solid and run_start is None:
+                    run_start = index
+                elif solid and run_start is not None:
+                    if index - run_start > best[1] - best[0]:
+                        best = (run_start, index)
+                    run_start = None
+            if best[1] - best[0] >= 12:
+                return best[1] * self.STEP
+        return None
+
+    def frame(self, pixels, width, height, stride):
+        now = time.monotonic()
+        if self.release_at is not None:
+            if now >= self.release_at:
+                os.write(self.descriptor, b'touch up 150 219\n')
+                self.release_at = None
+            return
+        rows = int(height * 0.8)  # the ground below this line has its own greens
+        bird = self.bird(pixels, stride, rows)
+        if bird is None:
+            self.previous = None
+            return
+        # Input takes a few frames to act, so aim with the current falling speed.
+        falling = max(bird - self.previous, 0.0) if self.previous is not None else 0.0
+        self.previous = bird
+        if now - self.last_flap < 0.14:
+            return
+        bottom = self.gap_bottom(pixels, stride, rows)
+        line = bottom - 50 if bottom is not None else height * 0.48
+        if os.environ.get('PQ_AUTOPLAY_LOG'):
+            with open(os.environ['PQ_AUTOPLAY_LOG'], 'a') as log:
+                log.write(f'{now:.3f} bird={bird:.0f} fall={falling:.0f} bottom={bottom} line={line:.0f}\n')
+        if bird + 3 * falling > line:
+            os.write(self.descriptor, b'touch down 150 219\n')
+            self.release_at = now + 0.05
+            self.last_flap = now
+
+
 class NativeFrame:
     """Hands submitted guest frames to the host app; replaces the PNG transport."""
 
     def __init__(self, path):
         self.path = path
         self.last_pixels = None
+        self.pilot = None
+        if os.environ.get('PQ_AUTOPLAY') == 'flappy' and os.environ.get('PQ_INPUT_WRITE_FD'):
+            self.pilot = FlappyPilot(int(os.environ['PQ_INPUT_WRITE_FD']))
 
     def capture(self, surface, read):
         return self.capture_bgra(surface.address, surface.width, surface.height, surface.stride, read)
@@ -47,6 +126,8 @@ class NativeFrame:
         if pixels == self.last_pixels:
             return None
         painted = any(pixels[0::4]) or any(pixels[1::4]) or any(pixels[2::4])
+        if self.pilot is not None and painted:
+            self.pilot.frame(pixels, width, height, stride)
         if painted or self.last_pixels is not None:
             _FRAME(pixels, width, height, stride)
             self.last_pixels = pixels

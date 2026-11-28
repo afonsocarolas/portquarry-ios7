@@ -49,6 +49,7 @@ final class GuestSession: ObservableObject {
         setenv("PQCPU_LIBRARY", library, 1)
         setenv("PQ_COMMAND_FD", String(commandPipe.fileHandleForReading.fileDescriptor), 1)
         setenv("PQ_INPUT_FD", String(inputPipe.fileHandleForReading.fileDescriptor), 1)
+        setenv("PQ_INPUT_WRITE_FD", String(inputPipe.fileHandleForWriting.fileDescriptor), 1)
         setenv("PQ_FRAME_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallback, to: Int.self))), 1)
         setenv("PQ_STATUS_CALLBACK", String(UInt(bitPattern: unsafeBitCast(statusCallback, to: Int.self))), 1)
         setenv("TMPDIR", NSTemporaryDirectory(), 1)

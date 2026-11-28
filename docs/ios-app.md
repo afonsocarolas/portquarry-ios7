@@ -86,6 +86,7 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 | `PQ_AUTOIMPORT` | 没有固件时自动导入「文稿」里的第一个归档 |
 | `PQ_AUTORUN` | `settings`、`safari`（配合 `PQ_URL`）、`photos` 或 `app`，就绪后自动启动 |
 | `PQ_SCRIPT` | 脚本化输入，例如 `wait:30;tap:87,366;home`，坐标是来宾的点 |
+| `PQ_AUTOPLAY` | `flappy`：按每帧画面里小鸟和水管缺口的位置自动点击，用于演示和无人值守检查。模拟器里实测得 4 分 |
 | `PQ_CAPTURE` | 把最新一帧、状态和 Python 日志写到「文稿／Diagnostics」，并记录声音源是否在宿主播放 |
 | `PQ_NETWORK_PROBE` | 启动时让应用自己解析并连接指定主机，用来区分宿主网络问题和来宾问题 |
 
@@ -106,7 +107,7 @@ ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings 'P
 
 ## 内存
 
-最低系统是 iOS 16。原版 dyld 共享缓存（242 MB）以只读方式直接映射文件，来宾没有写过的页不计入应用内存，多个来宾实例之间共享。iOS 27.2 模拟器里实测的应用内存占用：
+最低系统是 iOS 17。原版 dyld 共享缓存（242 MB）以只读方式直接映射文件，来宾没有写过的页不计入应用内存，多个来宾实例之间共享。iOS 27.2 模拟器里实测的应用内存占用：
 
 | 场景 | 占用 | 改为映射文件之前 |
 | --- | --- | --- |

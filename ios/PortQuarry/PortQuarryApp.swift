@@ -31,6 +31,7 @@ struct LauncherView: View {
     @EnvironmentObject private var session: GuestSession
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
+    @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
     @State private var autorunDone = false
     @State private var picking: Picking?
     @State private var showsPicker = false
@@ -44,7 +45,8 @@ struct LauncherView: View {
                 Section("Firmware") {
                     if let firmware = session.firmware {
                         Label("iOS 6.0 (10A403)", systemImage: "checkmark.circle.fill")
-                        Text(firmware.path).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        Text(firmware.path.hasPrefix(session.support.path) ? "Installed in this app" : firmware.lastPathComponent)
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     } else {
                         if session.bundledFirmware != nil {
                             Label("Preparing iOS 6.0", systemImage: "shippingbox")
@@ -73,7 +75,11 @@ struct LauncherView: View {
                 }
                 Section("Original apps") {
                     Button("Settings") { session.runSettings(network: network) }
-                    Button("Safari") { session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true) }
+                    Button("Safari") {
+                        let address = safariAddress.trimmingCharacters(in: .whitespaces)
+                        session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true,
+                                             url: address.isEmpty ? nil : address)
+                    }
                     Button("Photos") { session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network) }
                 }
                 .disabled(session.firmware == nil || busy)
@@ -101,6 +107,8 @@ struct LauncherView: View {
                     }
                 }
                 Section("Options") {
+                    TextField("Safari address", text: $safariAddress)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     Toggle("Guest network access", isOn: $network)
                     Toggle("Game sound", isOn: $sound)
                 }

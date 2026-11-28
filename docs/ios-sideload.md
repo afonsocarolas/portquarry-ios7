@@ -2,7 +2,7 @@
 
 PortQuarry 不在 App Store 上架，发布的 IPA 没有签名。安装它需要用你自己的 Apple ID 给它签名，这个过程通常叫侧载。免费的 Apple ID 就可以。
 
-需要：arm64 的 iPhone 或 iPad，iOS 16 或更新；一个 Apple ID；一台 Mac 或 Windows 电脑和数据线。
+需要：arm64 的 iPhone 或 iPad，iOS 17 或更新；一个 Apple ID；一台 Mac 或 Windows 电脑和数据线。
 
 ## 选哪个包
 

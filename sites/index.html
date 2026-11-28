@@ -201,6 +201,9 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.4);
   }
 
+  .film { padding: 14px; text-align: center; background: #1b1c1f; border-color: #0c0d0f; }
+  .film video { width: 100%; max-width: 300px; height: auto; border-radius: 8px; background: #000; display: block; margin: 0 auto; }
+
   /* Figures */
   .figures { display: grid; grid-template-columns: repeat(4, 1fr); }
   .figure { padding: 14px 8px; text-align: center; border-left: 1px solid var(--cell-line); }
@@ -274,8 +277,8 @@
         <span data-lang="en">Source</span><span data-lang="zh">源码</span>
       </a>
     </div>
-    <div class="fine" data-lang="en">iOS 16 or later on arm64 · macOS 13 or later on Apple Silicon · unsigned builds</div>
-    <div class="fine" data-lang="zh">arm64 设备上的 iOS 16 及以上 · Apple Silicon 上的 macOS 13 及以上 · 未签名构建</div>
+    <div class="fine" data-lang="en">iOS 17 or later on arm64 · macOS 13 or later on Apple Silicon · unsigned builds</div>
+    <div class="fine" data-lang="zh">arm64 设备上的 iOS 17 及以上 · Apple Silicon 上的 macOS 13 及以上 · 未签名构建</div>
   </div>
 
   <div>
@@ -302,6 +305,15 @@
 
 <main class="table">
   <div class="wrap">
+
+    <div class="group-header"><span data-lang="en">Watch it run</span><span data-lang="zh">看它运行</span></div>
+    <div class="group film">
+      <video controls playsinline muted preload="none" poster="assets/demo-poster.jpg" width="540" height="1174">
+        <source src="assets/demo.mp4" type="video/mp4">
+      </video>
+    </div>
+    <div class="group-footer" data-lang="en">One minute: Settings and About, Safari opening the first website, and a round of Flappy Bird. Recorded in the iOS Simulator; waits are shortened and the bird is flown by a scripted autopilot.</div>
+    <div class="group-footer" data-lang="zh">一分钟：「设置」和「关于本机」、Safari 打开世界上第一个网站、一局 Flappy Bird。在 iOS 模拟器中录制；等待时间做了压缩，小鸟由脚本自动驾驶。</div>
 
     <div class="group-header"><span data-lang="en">Measured</span><span data-lang="zh">实测</span></div>
     <div class="group figures">
