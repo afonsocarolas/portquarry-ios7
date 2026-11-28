@@ -57,7 +57,7 @@ def tap(guest, x, y, hold=0.4):
     input_event(guest, f'touch up {x} {y}')
 
 
-def check(root, app, output, executable, *, data_dir=None):
+def check(root, app, output, executable, *, data_dir=None, restart=True):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     log_path = output / 'guest.log'
@@ -83,8 +83,10 @@ def check(root, app, output, executable, *, data_dir=None):
                 time.sleep(0.4)
             capture('flight', shows_flight, 24)
             capture('game-over', shows_game_over, 60)
-            tap(guest, 87, 366)
-            capture('restart', shows_ready, 45)
+            if restart:
+                time.sleep(2)
+                tap(guest, 87, 366)
+                capture('restart', shows_ready, 45)
         finally:
             if guest.poll() is None:
                 guest.terminate()
@@ -96,7 +98,8 @@ def check(root, app, output, executable, *, data_dir=None):
     if data_dir is not None:
         state = json.loads((data_dir.resolve() / '.portquarry-state.json').read_text())
         assert state['app_bundles'], 'the installed app bundle lost its read-only state on shutdown'
-    print('PASS: original Flappy Bird entered flight, game over, and a new round')
+    print('PASS: original Flappy Bird entered flight and game over'
+          + (', then a new round' if restart else ''))
 
 
 if __name__ == '__main__':

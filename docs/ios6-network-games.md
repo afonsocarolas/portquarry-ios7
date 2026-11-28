@@ -32,7 +32,7 @@ uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-https.
 | Lights Off（2008，作者公开原版移植源码） | 构建 ARMv7 应用，用两次实际触摸解开第一关并进入第二关。 [作者发布页](https://furbo.org/2008/09/19/lights-off/) |
 | iNetHack 1.3（2009，上游源码重建） | 完成角色选择，进入地牢并移动。用原版 `NETHACKOPTIONS=!legacy` 跳过不可见的开场弹窗后，实测 `T:1` 推进至 `T:3`。 [历史上游源码](https://github.com/dirkz/iNetHack/tree/b4b99f22c7cd65315b3d88df8748996e21382f48) |
 | Touch & Go 1.1（2009，发布商授权存档） | 启用 `--host-gles` 后可点按新游戏、进入第 1 关并暂停。`--host-openal` 播放原版游戏音效，`--host-audioqueue` 播放和循环原版 MP3 背景音乐。已验证实际播放时钟和原版 ARM 回调。 [授权存档](https://touchhle.org/app-archive/) |
-| Flappy Bird 1.2（董阮，第三方存档） | 已通过原版标题、起飞、Game Over 和重新开始的本地测试。测试副本中的 46 项签名资源与保留商店加密的存档逐字节相符。在线榜单和跨次启动保留成绩尚未验收。 [苹果 App Store 历史页面](https://web.archive.org/web/20140208222610/https://itunes.apple.com/us/app/flappy-bird/id642099621?mt=8) · [测试副本](https://archive.org/download/ios-ipa-collection/FlappyBird%201.2.ipa) |
+| Flappy Bird 1.2（董阮，第三方存档） | 已通过原版标题、起飞、Game Over 和重新开始的本地测试。测试副本中的 46 项签名资源与保留商店加密的存档逐字节相符。隔离测试卷中预置最高分 `7` 后，原版游戏第二次启动在 Game Over 画面显示 `BEST 7`，退出后的分数文件仍保留 `7`。在线榜单尚未验收。 [苹果 App Store 历史页面](https://web.archive.org/web/20140208222610/https://itunes.apple.com/us/app/flappy-bird/id642099621?mt=8) · [测试副本](https://archive.org/download/ios-ipa-collection/FlappyBird%201.2.ipa) |
 
 Flappy Bird 使用 OpenGL ES 2 着色器、纹理帧缓冲和有索引绘制。`--host-gles` 把这些调用交给 macOS CGL，并向来宾的原版 `CADisplayLink` 发送虚拟显示同步通知。PortQuarry 无法载入仍有 App Store 加密的可执行文件。
 
@@ -65,5 +65,5 @@ Flypaper 名称有歧义。Andrea Pace 的 2011 年版是让苍蝇躲障碍的�
 | 照片、相机和墙纸 | 独立启动的原版「照片」能打开新建相簿对话框，用原版键盘输入相簿名，并在隔离图库数据库中保存新相簿。使用持久化数据卷重启后，相簿列表显示保存的 `Q`；点入后显示原版空相簿画面。只读文件映射修复后，3.12.14 连续四次完整复跑和 3.14.7 安装包验收均通过；此前曾出现的键盘阶段宿主崩溃及 Save 触摸丢失仍需更长时间复测。取消后立即再次打开对话框与导入照片尚待修复或验证。拍摄照片和「亮度与墙纸」面板尚不可用。 [设置实测](ios6-settings.md) |
 | 网络与服务 | Safari 已加载公网 HTTPS。使用新 TLS、证书或 WebKit 特性的网页需逐站验证。真实 Wi-Fi 选网、蓝牙、蜂窝及 Bonjour 尚未实现。 [来宾联网](../README.md#来宾联网) |
 | 系统设置和在线服务 | 通知列表、自动锁定、邮件账户仍缺相应服务。VPN 连接、软件更新和密码锁定仅验证到各自的页面或初始化。App Store 下载和 Game Center 登录未验收。 [设置实测](ios6-settings.md) |
-| 游戏存档和设置保留 | 独立启动时可用 `--data-dir` 保留来宾应用容器。原版 Flappy Bird 两次运行均在同一容器写入 `Documents/score.dat` 和偏好文件；具体最高分的跨次显示尚未验证。启动器的独立模式默认保留数据，主屏模式目前仍使用临时容器。 |
+| 游戏存档和设置保留 | 独立启动时可用 `--data-dir` 保留来宾应用容器。原版 Flappy Bird 两次运行均在同一容器写入 `Documents/score.dat` 和偏好文件；隔离测试卷预置的最高分 `7` 已验证跨次显示与落盘。启动器的独立模式默认保留数据，主屏模式目前仍使用临时容器。 |
 | 安装和分发 | Apple Silicon DMG 可在本机挂载并安装，仍需 Apple 公证、Gatekeeper 和另一台 Mac 上的首次启动验收。 [安装包说明](macos-install.md) |

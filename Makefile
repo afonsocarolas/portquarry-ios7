@@ -61,6 +61,10 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-photos-persistence-smoke
 firmware-photos-persistence-smoke:
 	uv run --with unicorn==2.1.4 python tests/check_photos_persistence.py --root "$(FIRMWARE_ROOT)" --output build/ios6-photos-persistence
+
+.PHONY: firmware-flappy-score-persistence
+firmware-flappy-score-persistence:
+	uv run --with unicorn==2.1.4 python tests/check_flappy_score_persistence.py --root "$(FIRMWARE_ROOT)" --app "$(APP)" --output build/ios6-flappy-score-persistence
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
 firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test firmware-gles2-test safari-http-smoke
