@@ -23,8 +23,9 @@ def check(path):
     corner = 16 * ROW_SIZE + 1 + 16 * 3
     if not any(pixels[corner:corner + 3]) and light_pixels(pixels, 230, 300, 410, 510) >= 10_000:
         return 'centered Apple logo'
-    # A configured device can first paint only the carrier, time and battery over black.
-    regions = (((5, 7, 200, 36), 300), ((240, 7, 400, 36), 220), ((588, 7, 636, 36), 90))
+    # A configured device can first paint only the status bar over black: the carrier and the
+    # battery, with the time following in a later frame.
+    regions = (((5, 7, 200, 36), 300), ((588, 7, 636, 36), 90))
     if not any(pixels[40 * ROW_SIZE:]) and all(light_pixels(pixels, *box) >= minimum for box, minimum in regions):
         return 'status bar'
     raise ValueError('SpringBoard did not submit its original boot logo or status bar')

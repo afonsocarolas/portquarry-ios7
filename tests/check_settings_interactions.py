@@ -67,6 +67,8 @@ def check(root, output):
                 tap_switch(guest)
                 wait_for_switch(guest, frame, True, 55)
                 shutil.copyfile(frame, output / 'enabled.png')
+                # The switch ignores a touch that lands while its animation is still running.
+                time.sleep(1.5)
                 tap_switch(guest)
                 wait_for_switch(guest, frame, False, 55)
                 shutil.copyfile(frame, output / 'restored.png')

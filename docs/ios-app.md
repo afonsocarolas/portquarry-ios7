@@ -56,17 +56,18 @@ make ios-ipa-with-ios6
 
 ## 提供固件和应用
 
-固件和游戏均由使用者自行提供，应用包内没有 Apple 的文件。
+应用包内没有 Apple 的文件。固件由应用从 Apple 的服务器下载，游戏由使用者自行提供。
 
-1. 在 Mac 上挂载 10A403 根镜像，打包成归档：
+1. 点 `Download iOS 6.0 from Apple`。应用下载 `iPhone3,1_6.0_10A403_Restore.ipsw`（930 MB，支持断点续传），核对大小和 SHA-1，向 `api.ipsw.me` 查询根文件系统密钥，然后在本机解密并解包。查不到密钥时可以手动输入。
+2. 解密和解包由 `firmware_image.py` 与 `firmware_setup.py` 完成，不依赖 macOS 的磁盘工具：解开 FileVault 式的加密层、UDIF 压缩块和 HFSX 卷，保留修改时间。语音、手写、非英文输入法等来宾用不到的数据不解出，装好后约 1.0 GB、46,015 项。iPhone 14 上从已有的 IPSW 安装实测约 30 秒。
+3. 已经有这份 IPSW 时，把它放进应用在「文件」App 或 Finder 文件共享里的文件夹，点 `Install from …`；或者点 `Choose a Firmware File…` 选择它。旧版用 `tools/pack-ios-firmware.py` 打的 `.tar` 归档仍然可以导入。
+4. 点 `Add App…` 选择未加密的 `.ipa`，或者把它放进应用文件夹里的 `Apps`，会出现在 `Imported apps` 列表。
 
-   ```sh
-   uv run python tools/pack-ios-firmware.py /path/to/10A403/mount ios6-root.tar
-   ```
+在 Mac 上可以用同一套代码把 IPSW 解成目录：
 
-   实测归档约 1.57 GB、48,856 项，没有仅大小写不同的文件名。
-2. 把 `ios6-root.tar` 传到手机，在应用里点 `Choose Firmware Archive…` 选择它；也可以放进应用在「文件」App 或 Finder 文件共享里的文件夹，再点列表里的 `Import`。模拟器实测解包约 15 秒。固件保存在应用的 Application Support 目录。
-3. 点 `Add App…` 选择未加密的 `.ipa`，或者把它放进应用文件夹里的 `Apps`，会出现在 `Imported apps` 列表。
+```sh
+uv run python firmware_setup.py iPhone3,1_6.0_10A403_Restore.ipsw /path/to/root --fetch-key
+```
 
 模拟器调试时可以跳过导入，直接指向 Mac 上的挂载目录：
 

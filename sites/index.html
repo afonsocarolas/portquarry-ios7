@@ -375,12 +375,12 @@
           <div class="sub" data-lang="en">Turn on Developer Mode under Privacy &amp; Security, then trust your Apple ID under General → VPN &amp; Device Management.</div>
           <div class="sub" data-lang="zh">在「隐私与安全性」里打开开发者模式，再到「通用 → VPN 与设备管理」里信任你的 Apple ID。</div></div></li>
       <li class="cell"><div class="icon i-purple">4</div>
-        <div class="text"><div class="title"><span data-lang="en">Add the system and your apps</span><span data-lang="zh">加入系统和应用</span></div>
-          <div class="sub" data-lang="en">Choose a firmware archive packed from your own iOS 6 image, then add a decrypted .ipa with Add App.</div>
-          <div class="sub" data-lang="zh">选择用你自己的 iOS 6 镜像打包的固件归档，再用 Add App 添加未加密的 .ipa。</div></div></li>
+        <div class="text"><div class="title"><span data-lang="en">Download iOS 6 and add your apps</span><span data-lang="zh">下载 iOS 6，添加应用</span></div>
+          <div class="sub" data-lang="en">Tap Download iOS 6.0 from Apple: the app fetches the iPhone 4 firmware (930 MB) from Apple and unpacks it on the phone. Then add a decrypted .ipa with Add App.</div>
+          <div class="sub" data-lang="zh">点 Download iOS 6.0 from Apple：应用从 Apple 下载 iPhone 4 的固件（930 MB）并在手机上解包。再用 Add App 添加未加密的 .ipa。</div></div></li>
     </ul>
-    <div class="group-footer" data-lang="en">A free Apple ID signs for seven days at a time. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">Full instructions</a></div>
-    <div class="group-footer" data-lang="zh">免费 Apple ID 每次签名有效 7 天。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">完整步骤</a></div>
+    <div class="group-footer" data-lang="en">A free Apple ID signs for seven days at a time. AltStore source: <code>atomsprout.com/portquarry/altstore.json</code>. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">Full instructions</a></div>
+    <div class="group-footer" data-lang="zh">免费 Apple ID 每次签名有效 7 天。AltStore 安装源：<code>atomsprout.com/portquarry/altstore.json</code>。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">完整步骤</a></div>
 
     <div class="group-header"><span data-lang="en">How it works</span><span data-lang="zh">工作方式</span></div>
     <ul class="group">
@@ -398,8 +398,8 @@
           <div class="sub" data-lang="zh">Unicorn 执行的每个代码块都可以由解释器重放，再逐寄存器、逐字节比较。</div></div></li>
       <li class="cell"><div class="icon i-grey">◍</div>
         <div class="text"><div class="title"><span data-lang="en">The firmware stays read-only</span><span data-lang="zh">固件保持只读</span></div>
-          <div class="sub" data-lang="en">Guest writes land in a separate data volume. You supply the firmware; the project does not distribute it.</div>
-          <div class="sub" data-lang="zh">来宾的写入落在单独的数据卷。固件由你提供，项目不分发固件。</div></div></li>
+          <div class="sub" data-lang="en">Guest writes land in a separate data volume. The app downloads the firmware from Apple; the project does not distribute it.</div>
+          <div class="sub" data-lang="zh">来宾的写入落在单独的数据卷。固件由应用从 Apple 下载，项目不分发固件。</div></div></li>
     </ul>
 
     <div class="group-header"><span data-lang="en">Try it</span><span data-lang="zh">试一试</span></div>
@@ -437,8 +437,8 @@ make release
 </main>
 
 <footer>
-  <p data-lang="en">PortQuarry is an independent experiment and is not affiliated with Apple. iOS, iPhone and Safari are trademarks of Apple Inc. Firmware and apps are supplied by the person running them.</p>
-  <p data-lang="zh">PortQuarry 是独立的实验项目，与 Apple 无关。iOS、iPhone 和 Safari 是 Apple Inc. 的商标。固件和应用由使用者自行提供。</p>
+  <p data-lang="en">PortQuarry is an independent experiment and is not affiliated with Apple. iOS, iPhone and Safari are trademarks of Apple Inc. The firmware is downloaded from Apple by the person running it; apps are supplied by them.</p>
+  <p data-lang="zh">PortQuarry 是独立的实验项目，与 Apple 无关。iOS、iPhone 和 Safari 是 Apple Inc. 的商标。固件由使用者从 Apple 下载，应用由使用者自行提供。</p>
   <p><a href="https://github.com/atomsprout">AtomSprout</a></p>
 </footer>
 

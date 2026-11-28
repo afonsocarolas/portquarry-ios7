@@ -4,12 +4,9 @@ PortQuarry 不在 App Store 上架，发布的 IPA 没有签名。安装它需�
 
 需要：arm64 的 iPhone 或 iPad，iOS 17 或更新；一个 Apple ID；一台 Mac 或 Windows 电脑和数据线。
 
-## 选哪个包
+## 下载哪个文件
 
-| 文件 | 说明 |
-| --- | --- |
-| `PortQuarry-<版本>-iOS-arm64-unsigned-with-ios6.ipa` | 内置 iOS 6 系统，约 748 MB。装好后第一次打开会自动解包，约 50 秒 |
-| `PortQuarry-<版本>-iOS-arm64-unsigned.ipa` | 约 11 MB，不含系统，装好后要自己选择固件归档 |
+发布页只有一个 iOS 包：`PortQuarry-<版本>-iOS-arm64-unsigned.ipa`，约 11 MB。包里没有 Apple 的文件；装好以后，应用自己从 Apple 的服务器下载 iPhone 4 的 iOS 6.0 固件并在手机上解开。
 
 ## 方法一：Sideloadly
 
@@ -25,8 +22,8 @@ PortQuarry 不在 App Store 上架，发布的 IPA 没有签名。安装它需�
 适合想在手机上自己续签的人。
 
 1. 按 [altstore.io](https://altstore.io) 的说明在电脑上安装 AltServer，再用它把 AltStore 装到手机上。SideStore（[sidestore.io](https://sidestore.io)）装好后不再需要电脑。
-2. 把 IPA 传到手机，例如用隔空投送或「文件」App。
-3. 打开 AltStore，在 `My Apps` 页点左上角的 `+`，选择这个 IPA。
+2. 添加 PortQuarry 的安装源：在 `Sources` 页点 `+`，填入 `https://atomsprout.com/portquarry/altstore.json`，然后在源里点 `PortQuarry` 安装。以后有新版本会在这里提示更新。
+3. 也可以不用安装源：把 IPA 传到手机，在 `My Apps` 页点左上角的 `+`，选择这个 IPA。
 4. 应用会在 7 天后过期，过期前在 AltStore 里点 `Refresh All` 续签。
 
 ## 方法三：Xcode
@@ -66,10 +63,14 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 ## 装好之后
 
-- **内置系统的包**：打开后显示 `Preparing iOS 6.0`，等进度条走完。解包只做一次，之后直接可用。设备上总共占用约 2.4 GB。
-- **不含系统的包**：点 `Choose Firmware Archive…`，选择用 `tools/pack-ios-firmware.py` 打好的归档。做法见 [iOS 应用](ios-app.md#提供固件和应用)。
-- **添加游戏**：点 `Add App…`，选择一个未加密、面向 iOS 6 或更早系统的 `.ipa`。在列表里向左滑可以移除。
-- 应用的文件夹也出现在「文件」App 的「我的 iPhone」下，以及 Finder 的文件共享里。放进去的固件归档会出现在列表中，`.ipa` 放进其中的 `Apps` 文件夹。
+1. 打开应用，点 `Download iOS 6.0 from Apple`。下载 930 MB，建议连 Wi-Fi；可以点 `Pause` 暂停，下次从断点继续。
+2. 下载完成后应用会校验文件、解密系统镜像并解包，iPhone 14 上实测不到一分钟。完成后安装包自动删除，系统占用约 1 GB。整个过程中需要约 3.2 GB 可用空间。
+3. 点 `Settings`、`Safari` 或 `Photos` 运行原版应用。
+4. **添加游戏**：点 `Add App…`，选择一个未加密、面向 iOS 6 或更早系统的 `.ipa`。在列表里向左滑可以移除。
+
+解密需要这份固件的根文件系统密钥。应用会向公开的密钥索引 `api.ipsw.me` 查询；查不到时会显示输入框，可以手动粘贴 iPhone3,1 10A403 的 RootFileSystem 密钥（72 个十六进制字符）。
+
+手机不方便下载时，可以在电脑上下载 [iPhone3,1_6.0_10A403_Restore.ipsw](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw)，放进应用在「文件」App 或 Finder 文件共享里的文件夹，应用里会出现 `Install from …` 按钮；也可以点 `Choose a Firmware File…` 直接选择它。`.ipa` 放进其中的 `Apps` 文件夹。
 
 ## 常见问题
 
@@ -78,7 +79,9 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 | 点开应用提示「不受信任的开发者」 | 按「第一次打开之前」的第 2 步信任签名 |
 | 点开应用没有反应或提示需要开发者模式 | 按第 1 步打开开发者模式并重启 |
 | 应用突然打不开 | 免费签名过了 7 天，重新签名安装 |
-| 内置系统的包安装很慢或失败 | 748 MB 的包签名和传输需要几分钟；空间不足时先腾出约 3 GB |
+| 下载固件时提示没有网络 | 设置 → 无线局域网（或蜂窝网络）→ 使用无线局域网与蜂窝网络的 App，允许 PortQuarry |
+| 提示空间不足 | 下载和解包期间需要约 3.2 GB，完成后只占约 1 GB |
+| 提示固件与校验值不符 | 下载的文件已损坏，应用会删除它，再点一次下载 |
 | Safari 显示未连接互联网 | 检查手机是否联网，以及是否允许 PortQuarry 使用无线数据 |
 
-我们只在一台 iPhone 14（iOS 17.3.1）上用 Xcode 的开发描述文件验证过安装；Sideloadly、AltStore、SideStore 和 TrollStore 的步骤来自各工具的公开说明，没有逐一实测。
+我们只在一台 iPhone 14（iOS 17.3.1）上用 Xcode 的开发描述文件验证过安装；Sideloadly、AltStore、SideStore 和 TrollStore 的步骤来自各工具的公开说明，没有逐一实测。应用内下载的完整流程在模拟器上验证过；那台 iPhone 上应用没有网络权限，验证的是「把 IPSW 放进应用文件夹再安装」这条路径，以及断网时的提示。
