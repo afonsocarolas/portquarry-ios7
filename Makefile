@@ -238,6 +238,7 @@ test: demo build/workqueue-probe build/runtime-probe network-test
 	uv run --with unicorn==2.1.4 python tests/check_guest_wifi_scan.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_configd.py
 	uv run python tests/check_guest_notify.py
+	uv run python tests/check_guest_interfaces.py
 
 build/workqueue-probe: build/workqueue-probe.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $< -o $@

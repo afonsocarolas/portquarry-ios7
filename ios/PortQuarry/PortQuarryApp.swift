@@ -95,6 +95,8 @@ struct LauncherView: View {
             if let script = environment["PQ_SCRIPT"] { session.runScript(script) }
             switch environment["PQ_AUTORUN"] {
             case "settings": session.runSettings(network: network)
+            case "safari": session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true, url: environment["PQ_URL"])
+            case "photos": session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network)
             case "app": if let application = session.applications.first { session.runApplication(application, network: network, sound: sound) }
             default: break
             }

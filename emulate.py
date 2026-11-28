@@ -46,6 +46,7 @@ from firmware_profile import (
 from guest_audio_queue import GuestAudioQueue
 from guest_files import RECORD_LOCK_END, RECORD_LOCK_EOF, GuestDirectory, GuestFiles, RecordLock
 from guest_gles import GuestGLES
+from guest_interfaces import interface_list
 from guest_installation import (
     INSTALL_MESSAGE, INSTALL_SERVICE, XPC_CONNECT, XPC_MESSAGE, GuestInstallation,
     installation_xpc_data, installation_xpc_message,
@@ -3075,6 +3076,9 @@ class Emulator:
             if new or new_size:
                 return errno.EPERM, True
             value = values.get(mib)
+            if len(mib) == 6 and mib[:3] == (4, 17, 0) and mib[4:] == (3, 0):
+                # CTL_NET, PF_ROUTE, NET_RT_IFLIST: getifaddrs() never fails on a device.
+                value = interface_list(self.network_online, mib[3])
         if value is None:
             return errno.ENOENT, True
         if output:

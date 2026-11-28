@@ -164,11 +164,13 @@ final class GuestSession: ObservableObject {
               "data_dir": dataDirectory.path])
     }
 
-    func runSystemApp(_ identifier: String, title: String, network: Bool) {
+    func runSystemApp(_ identifier: String, title: String, network: Bool, url: String? = nil) {
         guard let firmware else { return }
         image = nil
-        send(["action": "run", "title": title, "firmware": firmware.path, "system_app": identifier,
-              "network": network, "data_dir": dataDirectory.path])
+        var command: [String: Any] = ["action": "run", "title": title, "firmware": firmware.path, "system_app": identifier,
+                                      "network": network, "data_dir": dataDirectory.path]
+        if let url { command["url"] = url }
+        send(command)
     }
 
     func runApplication(_ url: URL, network: Bool, sound: Bool) {
