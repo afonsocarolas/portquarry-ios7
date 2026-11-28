@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from check_settings_frame import ROW_SIZE, status_bar_visible
+from check_settings_frame import ROW_SIZE, decode_retina_frame, status_bar_visible
 from check_springboard_home import input_event, matching_pixels, wait_for_frame
 
 
@@ -46,6 +46,15 @@ def shows_new_album(pixels):
     keys = ((12, 565, 53, 620), (75, 565, 116, 620), (140, 565, 180, 620))
     return all(matching_pixels(pixels, bounds, lambda r, g, b: min(r, g, b) > 203) >= 1_000
                and matching_pixels(pixels, bounds, lambda r, g, b: max(r, g, b) < 50) >= 200 for bounds in keys)
+
+
+def shows_album_dialog_transition(pixels):
+    # The dialog can render for tens of seconds at an intermediate scale. Its
+    # blue header is absent from the Albums screen, even when the title field
+    # has not reached the rest position required by shows_new_album().
+    navy = matching_pixels(pixels, (35, 160, 605, 253), lambda r, g, b: r < 30 and g < 45 and b > g + 20)
+    field = matching_pixels(pixels, (65, 268, 575, 317), lambda r, g, b: min(r, g, b) > 205)
+    return navy >= 8_000 and field >= 20_000
 
 
 def shows_typed_title(pixels):
@@ -129,7 +138,12 @@ def check(root, output, *, executable=None, environment=None, data_dir=None, can
                     _, screenshot = wait_for_frame(
                         guest, frame, (('New Album dialog reopened after Cancel', shows_new_album),), 25, log_path)
                 except RuntimeError as first_tap_error:
-                    (output / 'first-plus-ignored.png').write_bytes(frame.read_bytes())
+                    first_frame = frame.read_bytes()
+                    if shows_album_dialog_transition(decode_retina_frame(first_frame)):
+                        (output / 'first-plus-stuck-transition.png').write_bytes(first_frame)
+                        raise RuntimeError('Photos reopened New Album on one Plus tap, but its animation did not settle') \
+                            from first_tap_error
+                    (output / 'first-plus-ignored.png').write_bytes(first_frame)
                     tap(guest, log_path, 23, 42)
                     _, recovered = wait_for_frame(
                         guest, frame, (('New Album dialog after a second Plus tap', shows_new_album),), 45, log_path)
