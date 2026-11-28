@@ -1,7 +1,6 @@
-"""Translate iOS 6 OpenGL ES drawing to macOS CGL."""
+"""Translate iOS 6 OpenGL ES drawing to the host's OpenGL."""
 
 import ctypes as ct
-import re
 import struct
 from dataclasses import dataclass, field
 
@@ -12,6 +11,7 @@ from unicorn.arm_const import (
 )
 
 from guest_surfaces import BGRA
+from host_gl import open_host
 from macho import PAGE
 
 
@@ -107,13 +107,6 @@ ATTRIBUTE_SIZES = {0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1406: 4}
 INDEX_FORMATS = {0x1401: '<B', 0x1403: '<H'}
 
 
-def desktop_shader(source):
-    source = re.sub(rb'(?m)^[ \t]*#version[ \t]+100\b[^\n]*(?:\n|$)', b'', source, count=1)
-    source = re.sub(rb'\bprecision\s+(?:lowp|mediump|highp)\s+\w+\s*;', b'', source)
-    source = re.sub(rb'\b(?:lowp|mediump|highp)\b', b'', source)
-    return b'#version 120\n' + source
-
-
 @dataclass
 class Context:
     handle: POINTER
@@ -132,7 +125,8 @@ class GuestGLES:
     def __init__(self, runtime):
         self.runtime = runtime
         self.cpu = runtime.cpu
-        self.gl = ct.CDLL('/System/Library/Frameworks/OpenGL.framework/OpenGL')
+        self.host = open_host()
+        self.gl = self.host.gl
         self.contexts = {}
         self.current = {}
         self.host_current = None
@@ -148,11 +142,6 @@ class GuestGLES:
         return function
 
     def install_hooks(self):
-        self.bind('CGLChoosePixelFormat', (ct.POINTER(INT), ct.POINTER(POINTER), ct.POINTER(INT)), INT)
-        self.bind('CGLCreateContext', (POINTER, POINTER, ct.POINTER(POINTER)), INT)
-        self.bind('CGLDestroyPixelFormat', (POINTER,), INT)
-        self.bind('CGLDestroyContext', (POINTER,), INT)
-        self.bind('CGLSetCurrentContext', (POINTER,), INT)
         self.bind('glGetError', (), UINT)
         self.bind('glGetIntegerv', (UINT, ct.POINTER(INT)))
         self.bind('glGetRenderbufferParameterivEXT', (UINT, UINT, ct.POINTER(INT)))
@@ -272,25 +261,17 @@ class GuestGLES:
             return context
         if not context or len(self.contexts) >= 8:
             return 0
-        pixel_format = POINTER()
-        count = INT()
-        attributes = (INT * 3)(99, 0x1000, 0)  # kCGLPFAOpenGLProfile, kCGLOGLPVersion_Legacy
-        if self.gl.CGLChoosePixelFormat(attributes, ct.byref(pixel_format), ct.byref(count)) or not pixel_format:
+        handle = self.host.create_context(api)
+        if handle is None:
             return 0
-        handle = POINTER()
-        try:
-            if self.gl.CGLCreateContext(pixel_format, None, ct.byref(handle)) or not handle:
-                return 0
-        finally:
-            self.gl.CGLDestroyPixelFormat(pixel_format)
         self.contexts[context] = Context(handle, api)
-        self.runtime.log(f'created a host CGL context for original EAGL GLES {api}')
+        self.runtime.log(f'created a host {self.host.name} context for original EAGL GLES {api}')
         return context
 
     def make_host_current(self, context):
         handle = context.handle if context else None
         if handle != self.host_current:
-            if self.gl.CGLSetCurrentContext(handle):
+            if not self.host.make_current(handle, context.api if context else 0):
                 return False
             self.host_current = handle
         return True
@@ -319,7 +300,7 @@ class GuestGLES:
             self.current = {tid: current for tid, current in self.current.items() if current != context}
             if self.host_current == translation.handle:
                 self.make_host_current(None)
-            self.gl.CGLDestroyContext(translation.handle)
+            self.host.destroy(translation.handle)
         # The object's uninitialised native graphics ivar is NULL. The original
         # dealloc path still releases the Objective-C storage and superclass.
         return NATIVE
@@ -327,7 +308,7 @@ class GuestGLES:
     def close(self):
         self.make_host_current(None)
         for context in self.contexts.values():
-            self.gl.CGLDestroyContext(context.handle)
+            self.host.destroy(context.handle)
         self.contexts.clear()
 
     @staticmethod
@@ -391,7 +372,7 @@ class GuestGLES:
                 return self.reject(GL_INVALID_VALUE)
             part = self.gl_string(address, limit) if length < 0 else self.cpu.mem_read(address, length)
             source.extend(part)
-        translated = desktop_shader(source)
+        translated = self.host.shader(source)
         strings = (ct.c_char_p * 1)(translated)
         self.gl.glShaderSource(shader, 1, strings, ct.byref(INT(len(translated))))
 
@@ -626,10 +607,10 @@ class GuestGLES:
         readback = ct.create_string_buffer(width * height * 4)
         self.gl.glPixelStorei(GL_PACK_ALIGNMENT, 1)
         try:
-            self.gl.glReadPixels(0, 0, width, height, GL_BGRA, GL_UNSIGNED_BYTE, readback)
+            self.gl.glReadPixels(0, 0, width, height, self.host.read_format, GL_UNSIGNED_BYTE, readback)
         finally:
             self.gl.glPixelStorei(GL_PACK_ALIGNMENT, translated.pack)
-        pixel_rows = self.retina_pixels(readback.raw, width, height)
+        pixel_rows = self.retina_pixels(readback.raw, width, height, swap=self.host.read_format == GL_RGBA)
         if self.surface is None:
             display = self.runtime.display
             self.surface = self.runtime.surfaces.create(display.width, display.height, display.width * 4, 4, BGRA)
@@ -637,16 +618,18 @@ class GuestGLES:
         self.runtime.present_display((self.surface.identifier,), from_gles=True)
         self.active_frame_count += 1
         if self.active_frame_count == 1:
-            self.runtime.log('presented the original app’s OpenGL ES frame through host CGL')
+            self.runtime.log('presented the original app’s OpenGL ES frame through the host')
         return 1
 
     @staticmethod
-    def retina_pixels(data, width, height):
+    def retina_pixels(data, width, height, swap=False):
+        """Flip and double a readback into BGRA rows; `swap` converts from RGBA."""
+        order = (2, 1, 0, 3) if swap else (0, 1, 2, 3)
         pixels = bytearray(width * height * 16)
         for y in range(height):
             source = data[(height - 1 - y) * width * 4:(height - y) * width * 4]
             row = bytearray(width * 8)
             for channel in range(4):
-                row[channel::8] = row[4 + channel::8] = source[channel::4]
+                row[channel::8] = row[4 + channel::8] = source[order[channel]::4]
             pixels[y * width * 16:(y + 1) * width * 16] = row * 2
         return pixels
