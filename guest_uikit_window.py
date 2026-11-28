@@ -7,10 +7,12 @@ from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R5, UC_ARM_REG_R7
 
 from guest_input import SYSTEM_APP_EVENT_SERVICE
+from guest_photo_privacy import PHOTOS_EXECUTABLES, PHOTOS_PROCESS
 from macho import PAGE
 
 
 WINDOW_EXECUTABLES = {
+    PHOTOS_PROCESS: ('Photos', PHOTOS_EXECUTABLES[PHOTOS_PROCESS]),
     b'/Applications/Preferences.app/Preferences\0': (
         'Settings', '099154cdbc65d7b7f590400fe451ae5652bb5fd036329351e87d9d0370156e06'),
     b'/Applications/MobileSafari.app/MobileSafari\0': (
@@ -72,8 +74,8 @@ def install_uikit_window_capture(runtime, executable):
         return
     label, digest = profile
     springboard = label == 'SpringBoard'
-    # Settings must show completed control transitions even when both taps arrive in one second.
-    frame_interval = {'SpringBoard': 0.8, 'Safari': 1.8, 'Settings': 0.0}[label]
+    # Settings and Photos need completed control transitions even on closely spaced touches.
+    frame_interval = {'SpringBoard': 0.8, 'Safari': 1.8}.get(label, 0.0)
     if springboard and (not runtime.configured or runtime.stop_on_frame):
         return
     if hashlib.sha256(executable.read_bytes()).hexdigest() != digest:

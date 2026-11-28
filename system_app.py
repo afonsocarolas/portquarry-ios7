@@ -6,7 +6,7 @@
 import argparse
 import math
 import sys
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 from emulate import Emulator
@@ -15,6 +15,7 @@ from guest_app_bundle import prepare_app
 from guest_files import GuestFiles, app_paths
 from guest_input import SYSTEM_EVENT_SERVICE, open_url_event
 from guest_installation import GuestInstallation
+from guest_photo_privacy import PHOTOS_PATH
 from guest_power import Battery, add_battery_arguments
 from guest_status_bar import STATUS_BAR_SERVICE, GuestStatusBar
 from guest_trust import read_trust_anchor
@@ -23,6 +24,7 @@ from macho import read_image
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
 SETTINGS = '/Applications/Preferences.app/Preferences'
+PHOTOS_ID = 'com.apple.mobileslideshow'
 PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 
@@ -69,21 +71,33 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
     if not seed_board_capabilities and (not capabilities or len(capabilities) > 32 * 1024):
         raise ValueError('missing or invalid SpringBoard device capabilities')
 
-    app = Emulator(root=root, trace=trace, configured=True, frame_path=frame, input_fd=input_fd,
-                   stop_on_frame=stop_on_frame, pid=pid, timeout=timeout,
-                   installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
-                   trust_anchors=trust_anchors, guest_environment=guest_environment,
-                   host_gles1=host_gles1, initial_event=initial_event, host_openal=host_openal,
-                   host_audioqueue=host_audioqueue, battery=battery)
-    if capabilities is not None:
-        app.shared_memory.seed(CAPABILITIES, capabilities)
-    app.status_bar = GuestStatusBar(profile, battery)
-    for service in (b'com.apple.CARenderServer', STATUS_BAR_SERVICE, SYSTEM_EVENT_SERVICE):
-        app.bootstrap_services[service] = 0
-    # UIKit provides this mode for running without a SpringBoard event server.
-    argv = [program, '-RegisterForSystemEvents', 'YES', *guest_args]
-    return app.run(image, dyld if image.interpreter else None, argv, 120_000_000,
-                   seed_board_capabilities=seed_board_capabilities)
+    if system_app == PHOTOS_ID and profile != IOS6:
+        raise ValueError('Photos requires iPhone3,1 iOS 6.0 (10A403) firmware')
+    if profile == IOS6 and program == PHOTOS_PATH:
+        from guest_files import GuestDataVolume
+        volume_context = closing(GuestDataVolume(root))
+    else:
+        volume_context = nullcontext()
+    with volume_context as volume:
+        app = Emulator(root=root, trace=trace, configured=True, frame_path=frame, input_fd=input_fd,
+                       stop_on_frame=stop_on_frame, pid=pid, timeout=timeout, data_volume=volume,
+                       installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
+                       trust_anchors=trust_anchors, guest_environment=guest_environment,
+                       host_gles1=host_gles1, initial_event=initial_event, host_openal=host_openal,
+                       host_audioqueue=host_audioqueue, battery=battery)
+        if capabilities is not None:
+            app.shared_memory.seed(CAPABILITIES, capabilities)
+        app.status_bar = GuestStatusBar(profile, battery)
+        for service in (b'com.apple.CARenderServer', STATUS_BAR_SERVICE, SYSTEM_EVENT_SERVICE):
+            app.bootstrap_services[service] = 0
+        # UIKit provides this mode for running without a SpringBoard event server.
+        argv = [program, '-RegisterForSystemEvents', 'YES', *guest_args]
+        if volume is not None:
+            from guest_photos_session import run_photos_session
+            return run_photos_session(app, volume, image, dyld, argv, 120_000_000,
+                                      seed_board_capabilities=seed_board_capabilities)
+        return app.run(image, dyld if image.interpreter else None, argv, 120_000_000,
+                       seed_board_capabilities=seed_board_capabilities)
 
 
 def guest_env_assignment(value):

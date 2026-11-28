@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 
+from check_photos import check as check_photos
 from check_safari_http import check as check_safari
 from check_settings_frame import check as check_settings_frame, read_retina_frame, status_bar_visible
 from check_springboard_home import check as check_home
@@ -61,6 +62,7 @@ def main():
                 print(f'Firmware smoke evidence: {output}', flush=True)
                 check_installed_settings(executable, firmware, output, home, env, ('12', 'unplugged'))
                 check_safari(firmware, executable, environment=env, diagnostics=output / 'Safari')
+                check_photos(firmware, output / 'Photos', executable=executable, environment=env)
                 check_home(firmware, output / 'Home Screen', executable=executable, environment=env)
             if args.ios6_root.is_file() and firmware.exists():
                 raise ValueError('The iOS firmware image did not detach.')

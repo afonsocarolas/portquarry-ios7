@@ -11,6 +11,7 @@ private enum LaunchMode: String, CaseIterable {
     case settings = "Settings"
     case home = "Home Screen"
     case safari = "Safari (iOS 6)"
+    case photos = "Photos (iOS 6)"
     case local = "Local App"
 }
 
@@ -123,6 +124,8 @@ private final class LauncherModel: ObservableObject {
                 arguments += ["--open-url", address]
             }
             arguments += ["--system-app", "com.apple.mobilesafari"]
+        case .photos:
+            arguments += ["--system-app", "com.apple.mobileslideshow"]
         case .local:
             let appPath = application.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !appPath.isEmpty else {

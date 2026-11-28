@@ -12,6 +12,8 @@ XPC_BOOL = 0x2000
 XPC_STRING = 0x9000
 ASSETSD_PATH = '/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd'
 ASSETSD_PROCESS = ASSETSD_PATH.encode('ascii') + b'\0'
+PHOTOS_PATH = '/Applications/MobileSlideShow.app/MobileSlideShow'
+PHOTOS_PROCESS = PHOTOS_PATH.encode('ascii') + b'\0'
 PHOTOS_DATABASE = '/var/mobile/Media/PhotoData/Photos.sqlite'
 SANDBOX_CHECK = struct.Struct('<Qq4Q')
 PHOTOS_SERVICE = b'kTCCServicePhotos'
@@ -24,8 +26,7 @@ PHOTO_PREFLIGHT = {
 }
 # These original iPhone3,1 10A403 images carry Apple's kTCCServicePhotos entitlement.
 PHOTOS_EXECUTABLES = {
-    b'/Applications/MobileSlideShow.app/MobileSlideShow\0':
-        '0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f',
+    PHOTOS_PROCESS: '0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f',
     ASSETSD_PROCESS: 'fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d',
 }
 ADDRESS_BOOK_EXECUTABLES = {

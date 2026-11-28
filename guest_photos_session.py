@@ -1,0 +1,74 @@
+"""Run the native Photos app and assetsd on one virtual iOS device."""
+import signal
+import threading
+import time
+from contextlib import closing
+
+from emulate import Emulator
+from guest_checkpoint import prepare_checkpoint
+from guest_photo_privacy import ASSETSD_PATH
+from macho import read_image
+
+
+class PhotosSessionClosed(Exception):
+    pass
+
+
+def stop_photos_session(_signal, _frame):
+    raise PhotosSessionClosed
+
+
+def run_photos_session(app, volume, image, dyld, argv, instruction_limit, *, seed_board_capabilities):
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGTERM, stop_photos_session)
+    try:
+        return run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_board_capabilities)
+    except PhotosSessionClosed:
+        return 0
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
+
+
+def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_board_capabilities):
+    from guest_photos_bridge import GuestPhotosBridge
+
+    daemon_pid = 43 if app.pid != 43 else 44
+    startup_timeout = min(app.timeout, 35)
+    checkpoint = Emulator(root=app.root, data_volume=volume, pid=daemon_pid, trace=app.trace, configured=True,
+                          battery=app.power.battery, timeout=startup_timeout)
+    prepare_checkpoint(checkpoint, dyld, instruction_limit)
+
+    bridge = GuestPhotosBridge()
+    assetsd = Emulator(root=app.root, data_volume=volume, pid=daemon_pid, trace=app.trace, configured=True,
+                       battery=app.power.battery, timeout=app.timeout + startup_timeout)
+    daemon_image = read_image(assetsd.guest_path(ASSETSD_PATH))
+    assetsd.photos_bridge = app.photos_bridge = bridge
+    with closing(assetsd.run_steps(daemon_image, dyld, [ASSETSD_PATH], instruction_limit,
+                                   seed_board_capabilities=True)) as daemon:
+        deadline = time.monotonic() + startup_timeout
+        for active in daemon:
+            if bridge.ready.is_set():
+                assetsd.log('original assetsd registered its Photos services')
+                break
+            if time.monotonic() >= deadline:
+                raise ValueError('the original assetsd did not register its Photos services in time')
+            if not active:
+                time.sleep(0.005)
+        else:
+            raise ValueError('the original assetsd exited before registering its Photos services')
+
+        with closing(app.run_steps(image, dyld, argv, instruction_limit,
+                                   seed_board_capabilities=seed_board_capabilities)) as photos:
+            while True:
+                try:
+                    photos_active = next(photos)
+                except StopIteration as result:
+                    return result.value
+                try:
+                    daemon_active = next(daemon)
+                except StopIteration as result:
+                    raise ValueError(f'the original assetsd exited while Photos was running ({result.value})') from None
+                if not photos_active and not daemon_active:
+                    time.sleep(0.005)

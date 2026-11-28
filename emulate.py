@@ -240,6 +240,7 @@ class GuestThread:
     returned: bool = False
     signal_mask: int = 0
     signals_disabled: bool = False
+    suspended_signal_mask: int | None = None
     background: bool = False
     startup: tuple | None = None
     terminated: bool = False
@@ -384,6 +385,7 @@ class Emulator:
         self.install_port = None
         self.web_bookmarks = None
         self.photo_privacy = None
+        self.photos_bridge = None
         self.status_bar = None
         self.host_input = (GuestInput(input_fd, self.app_exited if launch_job else None, initial_event=initial_event)
                            if input_fd is not None or initial_event is not None else None)
@@ -579,6 +581,17 @@ class Emulator:
         self.cpu.reg_write(UC_ARM_REG_SP, sp)
 
     def run(self, main, dyld, argv, limit, *, seed_board_capabilities=False):
+        with closing(self.run_steps(main, dyld, argv, limit, seed_board_capabilities=seed_board_capabilities,
+                                    cooperative=False)) as guest:
+            while True:
+                try:
+                    ran = next(guest)
+                except StopIteration as result:
+                    return result.value
+                if not ran and not self.wait_for_guest_wake():
+                    self.report_no_runnable_threads()
+
+    def run_steps(self, main, dyld, argv, limit, *, seed_board_capabilities=False, cooperative=True):
         self.process_name = main.path.name.encode()[:15]
         self.process_path = os.fsencode(argv[0]) + b'\0'
         self.load_bootstrap_services(argv[0])
@@ -635,6 +648,11 @@ class Emulator:
         self.log(f'entry {self.location(entry & ~1)}, sp=0x{self.cpu.reg_read(UC_ARM_REG_SP):08x}')
         gles = audio = None
         try:
+            if self.photos_bridge is not None:
+                if self.process_path == ASSETSD_PROCESS:
+                    self.photos_bridge.attach_assetsd(self, main)
+                else:
+                    self.photos_bridge.attach_photos(self, main)
             if self.network and self.device_info is not None:
                 self.load_trust_service()
             start_renderer = (self.firmware == IOS6 and dyld and main.entry and not self.stop_at_entry
@@ -659,11 +677,13 @@ class Emulator:
                     audio = GuestOpenAL(self)
                 if self.host_audioqueue:
                     self.audio_queue = GuestAudioQueue(self)
-            self.execute(entry, limit)
+            yield from self.execute_steps(entry, limit, cooperative)
         except UcError as exc:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
             raise ValueError(f'{self.location(pc)}: {exc}') from exc
         finally:
+            if self.photos_bridge is not None:
+                self.photos_bridge.close(self)
             if self.audio_queue is not None:
                 self.audio_queue.close()
             if audio is not None:
@@ -705,13 +725,15 @@ class Emulator:
         return (self.reached_receive or self.reached_frame or self.reached_notification
                 or (self.stop_at_entry and self.reached_entry))
 
-    def execute(self, entry, limit):
+    def execute_steps(self, entry, limit, cooperative):
         self.deadline = time.monotonic() + self.timeout
         initial = self.cpu.context_save()
         self.thread.context = initial
         self.thread.entry = entry
         self.ready.append(self.thread)
         while True:
+            if self.photos_bridge is not None:
+                self.photos_bridge.pump(self)
             self.deliver_host_events()
             if self.status_bar is not None:
                 self.refresh_status_bar()
@@ -746,19 +768,12 @@ class Emulator:
                 else:
                     self.cpu.context_restore(thread.context)
             else:
-                if self.wait_for_guest_wake():
-                    continue
-                semaphores = ', '.join(f'0x{port:x}' for port, sem in self.semaphores.items() if sem.waiters)
-                mutexes = ', '.join(f'0x{addr:x}' for addr, mutex in self.mutexes.items() if mutex.waiters)
-                rwlocks = ', '.join(f'0x{addr:x}' for addr, lock in self.rwlocks.items() if lock.waiters)
-                conditions = ', '.join(f'0x{addr:x}' for addr, cv in self.conditions.items() if cv.waiters)
-                ports = ', '.join(f'0x{waiter.mach_receive.port:x}' for waiter in self.mach_waiters)
-                raise ValueError(f'no runnable guest threads; semaphores [{semaphores}], '
-                                 f'mutexes [{mutexes}], rwlocks [{rwlocks}], conditions [{conditions}], Mach ports [{ports}]')
+                yield False
+                continue
 
             self.thread = thread
             thread.yielded = False
-            pending_wake = (self.event_waiters or self.selection_waiters or self.socket_waiters
+            pending_wake = (cooperative or self.event_waiters or self.selection_waiters or self.socket_waiters
                             or self.host_input or self.thread_deadlines()
                             or (self.trust_service is not None and self.trust_service.pending)
                             or (self.audio_queue is not None and self.audio_queue.active))
@@ -772,17 +787,29 @@ class Emulator:
             thread.context = self.cpu.context_save()
             thread.entry = self.cpu.reg_read(UC_ARM_REG_PC) | bool(self.cpu.reg_read(UC_ARM_REG_CPSR) & 0x20)
             if thread.terminated:
+                yield True
                 continue
             if thread.returned:
                 queue.idle.append(thread)
             elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.selection or thread.flock or thread.condition
-                      or thread.socket_wait or thread.mach_receive or thread.switch_deadline):
+                      or thread.socket_wait or thread.mach_receive or thread.switch_deadline
+                      or thread.suspended_signal_mask is not None):
                 self.ready.append(thread)
 
             queue = self.workqueue
             if len(self.ready) == 1 and self.ready[0] is thread and not pending_wake and quantum == limit and not thread.yielded:
                 if queue is None or not any(queue.pending):
                     return
+            yield True
+
+    def report_no_runnable_threads(self):
+        semaphores = ', '.join(f'0x{port:x}' for port, sem in self.semaphores.items() if sem.waiters)
+        mutexes = ', '.join(f'0x{addr:x}' for addr, mutex in self.mutexes.items() if mutex.waiters)
+        rwlocks = ', '.join(f'0x{addr:x}' for addr, lock in self.rwlocks.items() if lock.waiters)
+        conditions = ', '.join(f'0x{addr:x}' for addr, cv in self.conditions.items() if cv.waiters)
+        ports = ', '.join(f'0x{waiter.mach_receive.port:x}' for waiter in self.mach_waiters)
+        raise ValueError(f'no runnable guest threads; semaphores [{semaphores}], '
+                         f'mutexes [{mutexes}], rwlocks [{rwlocks}], conditions [{conditions}], Mach ports [{ports}]')
 
     def wake_event_waiters(self):
         now = time.monotonic()
@@ -1806,6 +1833,11 @@ class Emulator:
                         return 0, False
                 self.log(f'BSD __mac_syscall({policy!r}, op={operation}) -> ENOSYS')
                 return errno.ENOSYS, True
+            case 410:  # __sigsuspend_nocancel waits for a guest signal with a handler
+                self.thread.suspended_signal_mask = args[0] & ~UNMASKABLE_SIGNALS
+                self.log(f'BSD sigsuspend(thread={self.thread.tid})')
+                self.cpu.emu_stop()
+                return errno.EINTR, True
             case 428:  # audit_session_self, no guest audit session
                 return 0, False
             case 435:  # pid_hibernate requires the kernel's process freezer.
@@ -3111,7 +3143,11 @@ class Emulator:
                                          MACH_NOTIFY_PORT_DESTROYED)
                 self.enqueue_mach_message(self.receive_rights[recipient], header + body, kernel=True)
                 return 0
-            del self.receive_rights[name]
+            retired = self.receive_rights.pop(name)
+            if self.photos_bridge is not None:
+                for _, queued, _ in retired.messages:
+                    self.photos_bridge.forget_message(self, queued)
+                self.photos_bridge.port_closed(self, name)
             if self.installation is not None:
                 self.installation.channels.pop(name, None)
             if self.web_bookmarks is not None:
@@ -3643,7 +3679,7 @@ class Emulator:
             except UcError:
                 return MACH_SEND_INVALID_DATA
             error = self.send_mach_message(data, options)
-            if error:
+            if error or self.thread.terminated:
                 return error
         if not options & MACH_RECEIVE:
             return 0
@@ -3668,6 +3704,17 @@ class Emulator:
         bits, _, remote, local, _, message_id = MSG_HEADER.unpack_from(data)
         self.log(f'Mach mach_msg(id={message_id}, remote=0x{remote:x}, local=0x{local:x}, '
                  f'bits=0x{bits:x}, size={len(data)})')
+        if self.photos_bridge is not None:
+            bridged = self.photos_bridge.send(self, data, options)
+            if bridged is not None:
+                return bridged
+        if message_id == 3600 and remote == self.thread.port:  # thread_terminate of the caller
+            if bits != 0x1511 or local not in self.receive_rights or len(data) != MSG_HEADER.size:
+                return MACH_SEND_INVALID_DATA
+            if not self.send_rights[remote]:
+                return MACH_SEND_INVALID_DEST
+            self.terminate_thread(0, 0, remote, 0)
+            return 0
         if self.wifi is not None and self.wifi.handles(remote) and self.send_rights[remote]:
             return self.wifi.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
         if self.web_bookmarks is not None:
@@ -4181,7 +4228,9 @@ class Emulator:
             return MACH_RCV_TIMED_OUT if wait.deadline is not None and now >= wait.deadline else None
         _, message, kernel = port.messages[0]
         trailer_words = MACH_TRAILER_SIZES[wait.options >> 24]
-        sender = (0, 1, 0, 0, 0, 0, 0, 0, 0, 0) if kernel else (501, 501, 501, 501, 501, 501, 501, self.pid, 0, 0)
+        sender_pid = self.photos_bridge.sender_pid(self, message) if self.photos_bridge is not None else None
+        sender = ((0, 1, 0, 0, 0, 0, 0, 0, 0, 0) if kernel else
+                  (501, 501, 501, 501, 501, 501, 501, self.pid if sender_pid is None else sender_pid, 0, 0))
         trailer_fields = (port.sequence, *sender, port.context & 0xFFFFFFFF, port.context >> 32, 0, 0)
         trailer = struct.pack(f'<{trailer_words}I', 0, trailer_words * 4, *trailer_fields[:trailer_words - 2])
         try:
@@ -4206,6 +4255,8 @@ class Emulator:
 
     def dequeue_mach_message(self, port, message):
         port.messages.popleft()
+        if self.photos_bridge is not None:
+            self.photos_bridge.forget_message(self, message)
         port.sequence += 1
         name, = struct.unpack_from('<I', message, 12)
         key = name, MACH_NOTIFY_SEND_POSSIBLE
