@@ -11,6 +11,7 @@ final class GuestSession: ObservableObject {
         case starting
         case idle
         case importing(Double)
+        case installing(String, Double)
         case running(String)
         case failed(String)
     }
@@ -82,7 +83,15 @@ final class GuestSession: ObservableObject {
             case .starting: phase = "starting"
             case .idle: phase = "idle"
             case .importing(let progress): phase = "importing \(Int(progress * 100))%"
+            case .installing(let label, let progress): phase = "installing \(label) \(Int(progress * 100))%"
             case .running(let title): phase = "running \(title)"
+            case .failed(let message): phase = "failed \(message)"
+            }
+            switch FirmwareInstaller.shared.stage {
+            case .idle: break
+            case .downloading(let progress): phase = "downloading \(Int(progress * 100))%"
+            case .lookingUpKey: phase = "looking up key"
+            case .needsKey(let reason): phase = "needs key \(reason)"
             case .failed(let message): phase = "failed \(message)"
             }
             let status: [String: Any] = ["phase": phase, "fps": self.framesPerSecond, "frames": self.totalFrames,
@@ -221,6 +230,21 @@ final class GuestSession: ObservableObject {
         scopedArchive = nil
     }
 
+    /// IPSW files that the user put into Documents.
+    var firmwarePackages: [URL] {
+        let items = (try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
+        return items.filter { $0.pathExtension.lowercased() == "ipsw" }.sorted { $0.path < $1.path }
+    }
+
+    /// Verifies, decrypts and unpacks an IPSW in the Python runtime.
+    func installFirmware(package: URL, key: String, removeWhenDone: Bool) {
+        if package.startAccessingSecurityScopedResource() { scopedArchive = package }
+        phase = .installing("Checking the download", 0)
+        try? FileManager.default.createDirectory(at: firmwareDirectory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        send(["action": "install", "ipsw": package.path, "key": key, "target": firmwareDirectory.path,
+              "remove": removeWhenDone, "scratch": NSTemporaryDirectory()])
+    }
+
     func importFirmware(_ archive: URL) {
         phase = .importing(0)
         try? FileManager.default.createDirectory(at: firmwareDirectory.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -283,6 +307,11 @@ final class GuestSession: ObservableObject {
                 self.phase = .running(fields["title"] as? String ?? "Guest")
             case "importing":
                 self.phase = .importing(fields["progress"] as? Double ?? 0)
+            case "installing":
+                let labels = ["verify": "Checking the download", "decrypt": "Decrypting the system image",
+                              "unpack": "Unpacking iOS 6"]
+                let stage = fields["stage"] as? String ?? ""
+                self.phase = .installing(labels[stage] ?? "Setting up", fields["progress"] as? Double ?? 0)
             case "imported":
                 self.releaseArchive()
                 self.refreshFirmware()

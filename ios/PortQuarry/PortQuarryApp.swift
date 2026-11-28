@@ -29,6 +29,7 @@ struct ContentView: View {
 
 struct LauncherView: View {
     @EnvironmentObject private var session: GuestSession
+    @ObservedObject private var installer = FirmwareInstaller.shared
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
     @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
@@ -53,17 +54,13 @@ struct LauncherView: View {
                             Text("The bundled system is unpacked once, on first launch.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else {
-                            Label("No firmware", systemImage: "exclamationmark.triangle")
-                            Text("Choose a root file system archive made with tools/pack-ios-firmware.py.")
+                            Label("iOS 6 is not installed yet", systemImage: "arrow.down.circle")
+                            Text("PortQuarry downloads the iPhone 4 firmware from Apple (930 MB) and unpacks it on this device. About 1 GB stays installed.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }
                     if session.bundledFirmware == nil {
-                        Button(session.firmware == nil ? "Choose Firmware Archive…" : "Replace Firmware…") {
-                            picking = .firmware
-                            showsPicker = true
-                        }
-                        .disabled(busy)
+                        firmwareControls
                     }
                     ForEach(session.firmwareArchives, id: \.self) { archive in
                         Button("Import \(archive.lastPathComponent)") { session.importFirmware(archive) }
@@ -71,6 +68,9 @@ struct LauncherView: View {
                     }
                     if case .importing(let progress) = session.phase {
                         ProgressView(value: progress) { Text("Importing firmware") }
+                    }
+                    if case .installing(let label, let progress) = session.phase {
+                        ProgressView(value: progress) { Text(label) }
                     }
                 }
                 Section("Original apps") {
@@ -126,7 +126,11 @@ struct LauncherView: View {
                 guard case .success(let url) = result else { return }
                 switch picking {
                 case .firmware:
-                    session.importPickedFirmware(url)
+                    if url.pathExtension.lowercased() == "ipsw" {
+                        installer.install(package: url, removeWhenDone: false)
+                    } else {
+                        session.importPickedFirmware(url)
+                    }
                 case .application:
                     guard ["ipa", "app"].contains(url.pathExtension.lowercased()) else {
                         pickerError = "\(url.lastPathComponent) is not an .ipa file."
@@ -143,10 +147,18 @@ struct LauncherView: View {
             guard phase == .idle, !autorunDone else { return }
             let environment = ProcessInfo.processInfo.environment
             if session.firmware == nil {
-                // A bundled firmware unpacks itself; archives in Documents wait for the Import button.
+                // A bundled firmware unpacks itself; anything else waits for a button unless automation asks.
                 let automatic = environment["PQ_AUTOIMPORT"] != nil ? session.firmwareArchives.first : nil
                 if let archive = session.bundledFirmware ?? automatic {
                     session.importFirmware(archive)
+                    return
+                }
+                if environment["PQ_AUTOINSTALL"] != nil, !installer.isWorking {
+                    if let package = session.firmwarePackages.first {
+                        installer.install(package: package, removeWhenDone: false)
+                    } else {
+                        installer.download()
+                    }
                     return
                 }
             }
@@ -163,9 +175,44 @@ struct LauncherView: View {
     }
 
     private var busy: Bool {
+        if installer.isWorking { return true }
         switch session.phase {
         case .idle, .failed: return false
         default: return true
+        }
+    }
+
+    @ViewBuilder private var firmwareControls: some View {
+        switch installer.stage {
+        case .downloading(let progress):
+            ProgressView(value: progress) {
+                Text("Downloading from Apple · \(Int(progress * 930)) of 930 MB")
+            }
+            Button("Pause", role: .cancel) { installer.cancel() }
+        case .lookingUpKey:
+            ProgressView("Looking up the firmware key")
+        case .needsKey(let reason):
+            Text("The firmware key could not be looked up: \(reason) Paste the root file system key for iPhone3,1 10A403.")
+                .font(.footnote).foregroundStyle(.secondary)
+            TextField("72 hexadecimal characters", text: $installer.manualKey)
+                .font(.footnote.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Continue") { installer.continueWithManualKey() }
+        default:
+            if case .failed(let message) = installer.stage {
+                Text(message).font(.footnote).foregroundStyle(.red)
+            }
+            if session.firmware == nil {
+                Button("Download iOS 6.0 from Apple") { installer.download() }.disabled(busy)
+                ForEach(session.firmwarePackages, id: \.self) { package in
+                    Button("Install from \(package.lastPathComponent)") { installer.install(package: package, removeWhenDone: false) }
+                        .disabled(busy)
+                }
+            }
+            Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware…") {
+                picking = .firmware
+                showsPicker = true
+            }
+            .disabled(busy)
         }
     }
 }
