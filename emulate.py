@@ -3683,8 +3683,8 @@ class Emulator:
                 return MACH_SEND_INVALID_DEST
         complex_request = ((remote, message_id) in ((BOOTSTRAP_PORT, 403), (TASK_PORT, SEMAPHORE_DESTROY),
                                                    (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION), (TASK_PORT, 3812),
-                                                   (TASK_PORT, 3825), (TASK_PORT, 3826), (TASK_PORT, 4811),
-                                                   (TASK_PORT, 4813))
+                                                   (TASK_PORT, 3814), (TASK_PORT, 3825), (TASK_PORT, 3826),
+                                                   (TASK_PORT, 4811), (TASK_PORT, 4813))
                            or (message_id == 2862 and remote in self.io_services)
                            or (message_id == DISPLAY_NOTIFY_PORT and self.is_display_connection(remote))
                            or (remote == IO_MASTER_PORT and message_id == ADD_MATCHING_NOTIFICATION)
@@ -4559,8 +4559,9 @@ class Emulator:
                     reply_bits |= 0x80000000
                     payload = (struct.pack('<IIIHBB', 1, 0, 0, 0, 17, 0) + NDR
                                + struct.pack('<3I', low, high - low + 1, len(basic) // 4) + basic)
-        elif route == (TASK_PORT, 4813):  # mach_vm_remap
-            layout = '<IIIHBB8s3QIQ2I'
+        elif remote == TASK_PORT and message_id in (3814, 4813):  # vm_remap / mach_vm_remap
+            wide = message_id == 4813
+            layout = '<IIIHBB8s3QIQ2I' if wide else '<IIIHBB8s7I'
             if len(data) != struct.calcsize(layout):
                 return None
             (descriptors, source_task, _, _, disposition, kind, ndr, address, length, mask, flags,
@@ -4573,7 +4574,7 @@ class Emulator:
                 status, address, protection, maximum = self.remap_guest_vm(source, address, length, mask, flags, copy)
                 payload = NDR + struct.pack('<I', status)
                 if not status:
-                    payload += struct.pack('<Q2I', address, protection, maximum)
+                    payload += struct.pack('<Q2I' if wide else '<3I', address, protection, maximum)
         elif route == (TASK_PORT, 3808):  # vm_copy
             if len(data) != 20:
                 return None
