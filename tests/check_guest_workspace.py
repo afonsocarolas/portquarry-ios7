@@ -23,7 +23,7 @@ def launch(label, program, _memory):
 
 runtime = Emulator(launch_job=launch)
 runtime.workspace = GuestWorkspace(runtime.allocate_port(), runtime.send_workspace_message,
-                                   runtime.launch_workspace_settings, runtime.log)
+                                   runtime.launch_workspace_application, runtime.log)
 server = runtime.allocate_receive_right()
 receiver = runtime.allocate_receive_right()
 runtime.send_rights[runtime.workspace.port] = runtime.send_rights[server] = 1

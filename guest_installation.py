@@ -65,7 +65,7 @@ class GuestInstallation:
         return any(
             label.startswith(f'UIKitApplication:{identifier}[')
             and program == f"{info['Path']}/{info['CFBundleExecutable']}"
-            for identifier, info in self.user_applications.items()
+            for identifier, info in self.all_applications().items()
         )
 
     def system_applications(self):

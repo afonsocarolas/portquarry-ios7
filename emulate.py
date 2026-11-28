@@ -3063,7 +3063,7 @@ class Emulator:
             self.backboard_check_in_port = self.allocate_port()
             self.bootstrap_services[BACKBOARD_CHECK_IN] = self.backboard_check_in_port
             self.workspace = GuestWorkspace(self.allocate_port(), self.send_workspace_message,
-                                            self.launch_workspace_settings, self.log)
+                                            self.launch_workspace_application, self.log)
             self.bootstrap_services[WORKSPACE_SERVICE] = self.workspace.port
 
     def load_trust_service(self):
@@ -3143,14 +3143,21 @@ class Emulator:
             except (ValueError, BufferError) as error:
                 self.log(f'BackBoard workspace readiness delivery failed: {error}')
 
-    def launch_workspace_settings(self):
+    def launch_workspace_application(self, bundle):
         if self.launch_job is None:
             return 0
-        label = f'UIKitApplication:{SETTINGS}[backboard]'
-        self.log(f'BackBoard workspace requested {label!r}, executable={SETTINGS_PROGRAM!r}')
-        pid = self.launch_job(label, SETTINGS_PROGRAM, self.shared_memory)
+        if bundle == SETTINGS:
+            program = SETTINGS_PROGRAM
+        else:
+            record = self.installation.all_applications().get(bundle) if self.installation is not None else None
+            if record is None:
+                return 0
+            program = f"{record['Path']}/{record['CFBundleExecutable']}"
+        label = f'UIKitApplication:{bundle}[backboard]'
+        self.log(f'BackBoard workspace requested {label!r}, executable={program!r}')
+        pid = self.launch_job(label, program, self.shared_memory)
         if 0 < pid <= 32767:
-            self.launch_jobs[label] = {'Label': label, 'PID': pid, 'Program': SETTINGS_PROGRAM}
+            self.launch_jobs[label] = {'Label': label, 'PID': pid, 'Program': program}
             self.guest_processes[pid] = None
             return pid
         return 0

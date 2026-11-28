@@ -16,7 +16,8 @@ from tkinter import ttk
 
 from firmware_profile import IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
-from guest_files import app_paths
+from guest_files import GuestFiles, app_paths
+from guest_installation import GuestInstallation
 from guest_photos_bridge import PHOTOS_IDENTIFIER
 from guest_power import add_battery_arguments
 from host_firmware import open_firmware
@@ -33,7 +34,7 @@ def main():
     parser.add_argument('--configured', action='store_true', help='start with a configured virtual device profile')
     add_battery_arguments(parser)
     parser.add_argument('--network', action='store_true', help='let guest apps use host TCP and UDP')
-    parser.add_argument('--data-dir', type=Path, help='keep standalone and Home-launched Settings data between launches')
+    parser.add_argument('--data-dir', type=Path, help='keep guest app and system data between launches')
     parser.add_argument('--open-url', metavar='URL', help='send an HTTP or HTTPS URL to the iOS 6 app at launch')
     parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
                         help='translate supported OpenGL ES calls for local iOS 6 apps')
@@ -81,6 +82,19 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     frame.parent.mkdir(parents=True, exist_ok=True)
     app_catalog = {SETTINGS: ('com.apple.Preferences', 'Settings', None)}
     identifiers = {'com.apple.Preferences'}
+    if profile == IOS6:
+        filesystem = GuestFiles(firmware)
+        try:
+            system_apps = GuestInstallation(filesystem).system_applications()
+        finally:
+            filesystem.close()
+        for identifier, info in system_apps.items():
+            if identifier in identifiers:
+                continue
+            program = f"{info['Path']}/{info['CFBundleExecutable']}"
+            name = info.get('CFBundleDisplayName') or info.get('CFBundleName')
+            app_catalog[program] = (identifier, name if isinstance(name, str) else identifier, None)
+            identifiers.add(identifier)
     for bundle in bundles:
         if bundle.identifier in identifiers:
             raise ValueError(f'duplicate app identifier {bundle.identifier}')
@@ -167,6 +181,16 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
             return 0
         reap_apps()
         if program not in apps:
+            if args.data_dir is not None:
+                for _, _, process in tuple(apps.values()):
+                    if process.poll() is None:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=8)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                reap_apps()
             if last_pid >= 32767:
                 return 0
             pid = last_pid + 1
@@ -178,10 +202,12 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 '--guest-pid', str(pid), '--input-stdin', '--timeout', str(args.timeout),
                 *battery_args,
             )
-            if args.data_dir is not None and target[0] == 'com.apple.Preferences':
+            if args.data_dir is not None:
                 app_command.extend(['--data-dir', str(args.data_dir)])
             if target[2] is not None:
                 app_command.extend(['--app', str(target[2]), *app_options])
+            elif program != SETTINGS:
+                app_command.extend(['--system-app', target[0]])
             app_command.extend(network_args)
             if args.trace:
                 app_command.append('--trace')

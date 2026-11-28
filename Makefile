@@ -70,6 +70,12 @@ firmware-wifi-persistence-smoke:
 firmware-home-wifi-persistence-smoke:
 	uv run --script tests/check_home_wifi_persistence.py --root "$(FIRMWARE_ROOT)" --output build/ios6-home-wifi-persistence
 
+.PHONY: firmware-home-system-apps-smoke
+firmware-home-system-apps-smoke:
+	uv run --script tests/check_safari_from_home.py --root "$(FIRMWARE_ROOT)" --output build/ios6-safari-from-home
+	uv run --script tests/check_photos_from_home.py --root "$(FIRMWARE_ROOT)" --output build/ios6-photos-from-home
+	uv run --script tests/check_home_app_switch.py --root "$(FIRMWARE_ROOT)" --output build/ios6-home-app-switch
+
 .PHONY: firmware-flappy-score-persistence
 firmware-flappy-score-persistence:
 	uv run --with unicorn==2.1.4 python tests/check_flappy_score_persistence.py --root "$(FIRMWARE_ROOT)" --app "$(APP)" --output build/ios6-flappy-score-persistence

@@ -1,4 +1,4 @@
-"""BackBoard workspace state for the stock iOS 6 SpringBoard and Settings."""
+"""BackBoard workspace state for stock iOS 6 SpringBoard and applications."""
 import struct
 from dataclasses import dataclass, field
 
@@ -125,7 +125,7 @@ class WorkspaceState:
     front: str | None = None
     front_pid: int | None = None
     snapshot_pid: int | None = None
-    pending_launch: tuple[int, bytes] | None = None
+    pending_launch: tuple[int, bytes, str] | None = None
     handoff: int | None = None
     assertions: dict[str, str] = field(default_factory=dict)
 
@@ -139,7 +139,7 @@ class GuestWorkspace:
         self.channels = {}
         self.states = {}
         self.handoffs = {}
-        self.ready = set()
+        self.ready = {}
 
     def close_channel(self, channel):
         self.channels.pop(channel, None)
@@ -221,21 +221,21 @@ class GuestWorkspace:
             return
         state.snapshot_pid = None
         bundle = read_string(target)
-        if bundle != SETTINGS or state.locked or state.suspended or state.pending_launch is not None:
+        if state.locked or state.suspended or state.pending_launch is not None:
             self.emit(channel, activation_response(token, bundle=bundle, failed=True))
             return
-        pid = self.launch()
+        pid = self.launch(bundle)
         if not 0 < pid <= 32767:
             self.emit(channel, activation_response(token, bundle=bundle, failed=True))
             return
-        state.pending_launch = (pid, token)
+        state.pending_launch = (pid, token, bundle)
         if pid not in self.ready:
             self.send(channel, 21, {'processInfo': process_info(bundle, pid)})
 
     def return_home(self, channel, state, token, settings, deactivation):
         if state.pending_launch is not None:
-            _, pending_token = state.pending_launch
-            self.emit(channel, activation_response(pending_token, bundle=SETTINGS, failed=True))
+            _, pending_token, pending_bundle = state.pending_launch
+            self.emit(channel, activation_response(pending_token, bundle=pending_bundle, failed=True))
             state.pending_launch = None
         will_resume = state.suspended and settings.get('suspendedEventsOnly') != xpc_bool(True)
         if will_resume:
@@ -271,27 +271,27 @@ class GuestWorkspace:
         for channel, state in self.states.items():
             if state.pending_launch is None or state.pending_launch[0] != pid:
                 continue
-            self.send(channel, 22, {'bundleIdentifier': xpc_string(SETTINGS), 'processInfo': process_info(SETTINGS, pid)})
-            self.change_receiver(channel, state, SETTINGS, False, pid)
+            _, _, bundle = state.pending_launch
+            self.send(channel, 22, {'bundleIdentifier': xpc_string(bundle), 'processInfo': process_info(bundle, pid)})
+            self.change_receiver(channel, state, bundle, False, pid)
             state.pending_launch = None
-            self.ready.add(pid)
-            self.trace(f'BackBoard activated original Settings (pid {pid})')
+            self.ready[pid] = bundle
+            self.trace(f'BackBoard activated original {bundle} (pid {pid})')
 
     def app_exit(self, pid, status):
-        was_ready = pid in self.ready
-        self.ready.discard(pid)
+        bundle = self.ready.pop(pid, None)
         for channel, state in self.states.items():
             if state.snapshot_pid == pid:
                 state.snapshot_pid = None
             if state.pending_launch is not None and state.pending_launch[0] == pid:
-                _, token = state.pending_launch
+                _, token, pending_bundle = state.pending_launch
                 state.pending_launch = None
-                self.emit(channel, activation_response(token, bundle=SETTINGS, failed=True))
-            if was_ready:
-                was_receiver = state.front == SETTINGS
+                self.emit(channel, activation_response(token, bundle=pending_bundle, failed=True))
+            if bundle is not None:
+                was_receiver = state.front_pid == pid
                 if was_receiver:
                     self.change_receiver(channel, state, None, False)
                 state.assertions.clear()
                 info = xpc_dictionary({'status': xpc_integer(status), 'wasReceiver': xpc_bool(was_receiver),
                                        'terminationReason': xpc_integer(0)})
-                self.send(channel, 23, {'bundleIdentifier': xpc_string(SETTINGS), 'exitInfo': info})
+                self.send(channel, 23, {'bundleIdentifier': xpc_string(bundle), 'exitInfo': info})
