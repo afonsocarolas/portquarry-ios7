@@ -1,6 +1,6 @@
 # macOS 本地测试包
 
-DMG 面向 Apple Silicon Mac，启动器声明的最低系统版本为 macOS 13.0。安装与原版固件测试已在 macOS 27.2 的 Mac 上运行，macOS 13 和第二台 Mac 的首次启动仍待验收。打包环境固定为 Python 3.14.7，原版「照片」键盘在 3.12.14 环境多次触发宿主崩溃；3.14.7 仍有间歇性失败，详见 [iOS 6 已知缺口](ios6-network-games.md#ios-6-已知缺口)。`make macos-package` 生成供本机测试的临时签名 App。实测开启 Gatekeeper 时，`spctl` 拒绝了该 App 和 DMG。Developer ID 签名包的构建方法见下文。
+DMG 面向 Apple Silicon Mac，启动器声明的最低系统版本为 macOS 13.0。安装与原版固件测试已在 macOS 27.2 的 Mac 上运行，macOS 13 和第二台 Mac 的首次启动仍待验收。打包环境固定为 Python 3.14.7。修复原版「照片」使用的只读文件映射后，3.12.14 连续四次完整运行与 3.14.7 安装包验收均通过；长期稳定性仍需观察，详见 [iOS 6 已知缺口](ios6-network-games.md#ios-6-已知缺口)。`make macos-package` 生成供本机测试的临时签名 App。实测开启 Gatekeeper 时，`spctl` 拒绝了该 App 和 DMG。Developer ID 签名包的构建方法见下文。
 
 ```sh
 make macos-package

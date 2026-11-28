@@ -2903,14 +2903,15 @@ class Emulator:
         size = (length + PAGE - 1) & -PAGE
         view = FileView(file, offset, size, readonly=readonly)
         try:
-            address = (self.map_file(file, offset, size, protection) if readonly else
-                       self.map_anonymous(size, protection, shared_pointer=view.pointer))
+            address = self.map_anonymous(size, protection, shared_pointer=view.pointer)
         except (OSError, UcError):
             view.close()
             raise
         try:
             view.attach(self.cpu, address, size)
-        except UcError:
+            if readonly:
+                view.refresh(address, address + size)
+        except (OSError, UcError):
             view.close()
             self.deallocate_memory(address, size)
             raise

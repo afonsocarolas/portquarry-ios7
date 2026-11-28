@@ -100,7 +100,7 @@ with TemporaryDirectory(prefix='portquarry-shared-volume-test-') as directory:
     write_map, error = call(assets, 197, 0, 2 * PAGE, UC_PROT_READ | UC_PROT_WRITE, 1, write_fd, 0, 0)
     assert not error
     view, = app.file_views
-    assert view.pointer is None and fcntl.fcntl(view.read_descriptor, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+    assert view.pointer is not None and fcntl.fcntl(view.read_descriptor, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
     assert call(app, 197, 0, PAGE, UC_PROT_WRITE, 1, read_fd, 0, 0) == (errno.EACCES, True)
     assert app.vm_protect(read_map, PAGE, False, UC_PROT_READ | UC_PROT_WRITE) == 2
     assert load_word(app, read_map) == b'seed'

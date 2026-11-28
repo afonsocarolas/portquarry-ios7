@@ -33,9 +33,15 @@ class FileView:
         if offset + size > info.st_size:
             raise OSError(errno.EINVAL, 'shared mapping extends past the guest file')
         self.read_descriptor = os.dup(file.fileno()) if readonly else None
-        self.buffer = None
+        try:
+            self.buffer = mmap.mmap(-1, size) if readonly else None
+        except OSError:
+            os.close(self.read_descriptor)
+            raise
         self.pointer = None
-        if not readonly:
+        if readonly:
+            self.pointer = ctypes.addressof(ctypes.c_char.from_buffer(self.buffer))
+        else:
             host_offset = offset // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
             self.buffer = mmap.mmap(file.fileno(), offset + size - host_offset,
                                     access=mmap.ACCESS_WRITE, offset=host_offset)
@@ -63,19 +69,20 @@ class FileView:
                 self.refresh(low, high)
 
     def refresh(self, first, end):
-        # The descriptor remains read-only. Unicorn only sees its own shadow
-        # pages, so a host-side copyout cannot write through to the file.
+        # Keep a stable host-owned shadow mapping for the lifetime of the
+        # guest view. Reading the file never writes through to it.
         for address in range(first, end, 65536):
             length = min(65536, end - address)
             data = os.pread(self.read_descriptor, length, self.offset + address - self.address)
-            self.cpu.mem_write(address, data.ljust(length, b'\0'))
+            self.buffer.seek(address - self.address)
+            self.buffer.write(data.ljust(length, b'\0'))
 
     def flush(self):
-        if self.buffer is not None:
-            self.buffer.flush()
-        else:
+        if self.read_descriptor is not None:
             for low, high in self.ranges:
                 self.refresh(low, high)
+        elif self.buffer is not None:
+            self.buffer.flush()
 
     def close(self):
         if self.hook is not None:
