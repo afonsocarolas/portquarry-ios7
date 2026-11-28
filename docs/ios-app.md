@@ -25,6 +25,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 make ios-python      # 下载并校验 BeeWare 的 Python 3.14 iOS 支持包（约 37 MB）
 make ios-simulator IOS_SIMULATOR=<模拟器 UDID>
 make ios-ipa         # build/dist/PortQuarry-<版本>-iOS-arm64-unsigned.ipa
+make ios-ipa-with-ios6   # 同上，内置 iOS 6 固件归档，约 748 MB
 make release         # macOS DMG 与 iOS IPA
 ```
 
@@ -37,6 +38,18 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 也可以在 Xcode 中打开 `ios/PortQuarry.xcodeproj`（由 `xcodegen generate` 生成），为目标选择开发团队后运行到设备，或把 IPA 交给侧载工具签名。
 
 构建阶段脚本 `ios/scripts/install-runtime.sh` 为当前平台编译解释器并装成 `pqcpu.framework`，安装 Python 标准库和扩展模块，再把仓库顶层的 Python 源码、`cpu/python/unicorn` 和 `ios/python/ios_main.py` 复制到应用包的 `app/` 目录。
+
+## 内置固件的包
+
+`make ios-ipa-with-ios6` 把 `artifacts/firmware/ios6/ios6-root.tar.zst` 放进应用包，测试者只需要安装这一个 IPA。首次启动时应用自动把归档解包到 Application Support，之后直接可用；在实体 iPhone 14 上全新安装实测，解包约 50 秒，随后原版「设置」正常显示。
+
+```sh
+uv run python tools/pack-ios-firmware.py /path/to/10A403/mount artifacts/firmware/ios6/ios6-root.tar
+zstd -19 -T0 artifacts/firmware/ios6/ios6-root.tar     # 1.57 GB → 约 737 MB
+make ios-ipa-with-ios6
+```
+
+这个包里有 Apple 的固件，只供持有该固件的人自己测试，不要放到公开的下载地址。归档留在应用包里，解包后设备上总共占用约 2.4 GB。包仍然是未签名的，安装前要用自己的身份签名。
 
 ## 提供固件和应用
 

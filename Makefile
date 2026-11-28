@@ -44,6 +44,15 @@ ios-simulator: ios-python
 ios-ipa: ios-python
 	ios/scripts/build-ipa.sh "$(IOS_PACKAGE)"
 
+# The package with bundled firmware is for people who hold that firmware; do not publish it openly.
+IOS_FIRMWARE_ARCHIVE ?= artifacts/firmware/ios6/ios6-root.tar.zst
+IOS_PACKAGE_WITH_IOS6 ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned-with-ios6.ipa
+
+.PHONY: ios-ipa-with-ios6
+ios-ipa-with-ios6: ios-python
+	@test -f "$(IOS_FIRMWARE_ARCHIVE)" || { echo "Pack the firmware first: tools/pack-ios-firmware.py <mount> ios6-root.tar && zstd -19 -T0 ios6-root.tar" >&2; exit 2; }
+	ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
+
 release: macos-package ios-ipa
 
 .PHONY: macos-package-with-ios6

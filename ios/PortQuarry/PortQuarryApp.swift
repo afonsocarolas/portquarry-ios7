@@ -40,9 +40,15 @@ struct LauncherView: View {
                         Label("iOS 6.0 (10A403)", systemImage: "checkmark.circle.fill")
                         Text(firmware.path).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     } else {
-                        Label("No firmware", systemImage: "exclamationmark.triangle")
-                        Text("Copy a root file system archive made with tools/pack-ios-firmware.py into this app's Documents folder, then import it.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                        if session.bundledFirmware != nil {
+                            Label("Preparing iOS 6.0", systemImage: "shippingbox")
+                            Text("The bundled system is unpacked once, on first launch.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Label("No firmware", systemImage: "exclamationmark.triangle")
+                            Text("Copy a root file system archive made with tools/pack-ios-firmware.py into this app's Documents folder, then import it.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                     ForEach(session.firmwareArchives, id: \.self) { archive in
                         Button("Import \(archive.lastPathComponent)") { session.importFirmware(archive) }
@@ -87,9 +93,13 @@ struct LauncherView: View {
             // Lets automated runs open a guest without touching the launcher.
             guard phase == .idle, !autorunDone else { return }
             let environment = ProcessInfo.processInfo.environment
-            if environment["PQ_AUTOIMPORT"] != nil, session.firmware == nil, let archive = session.firmwareArchives.first {
-                session.importFirmware(archive)
-                return
+            if session.firmware == nil {
+                // A bundled firmware unpacks itself; archives in Documents wait for the Import button.
+                let automatic = environment["PQ_AUTOIMPORT"] != nil ? session.firmwareArchives.first : nil
+                if let archive = session.bundledFirmware ?? automatic {
+                    session.importFirmware(archive)
+                    return
+                }
             }
             autorunDone = true
             if let script = environment["PQ_SCRIPT"] { session.runScript(script) }

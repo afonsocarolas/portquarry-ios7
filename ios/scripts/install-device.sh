@@ -3,13 +3,14 @@
 # Nothing is created on the developer account: the profile must already cover the device
 # and its certificate must be in the keychain (a wildcard team profile works).
 # Usage: install-device.sh <device UDID> <profile.mobileprovision> [bundle identifier]
+# Set PQ_BUNDLED_FIRMWARE to a firmware archive to ship it inside the app.
 set -e
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 DEVICE="$1"
 PROFILE="$2"
 BUNDLE_ID="${3:-dev.portquarry.ios}"
 [ -n "$DEVICE" ] && [ -f "$PROFILE" ] || { echo "usage: $0 <device UDID> <profile> [bundle id]" >&2; exit 2; }
-"$REPO/ios/scripts/build-ipa.sh" "$REPO/build/dist/PortQuarry-device-unsigned.ipa" >/dev/null
+"$REPO/ios/scripts/build-ipa.sh" "$REPO/build/dist/PortQuarry-device-unsigned.ipa" "$PQ_BUNDLED_FIRMWARE" >/dev/null
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 cp -R "$REPO/build/ios-derived-device/Build/Products/Release-iphoneos/PortQuarry.app" "$WORK/"

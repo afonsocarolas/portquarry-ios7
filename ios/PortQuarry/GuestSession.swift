@@ -136,9 +136,17 @@ final class GuestSession: ObservableObject {
         }
     }
 
+    /// A firmware archive shipped inside the app; it is unpacked on first launch.
+    var bundledFirmware: URL? {
+        guard let directory = Bundle.main.resourceURL?.appendingPathComponent("firmware"),
+              let items = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return nil }
+        return items.first { $0.lastPathComponent.contains(".tar") }
+    }
+
     var firmwareArchives: [URL] {
         let items = (try? FileManager.default.contentsOfDirectory(at: documents, includingPropertiesForKeys: nil)) ?? []
-        return items.filter { ["tar", "gz", "tgz"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
+        return items.filter { ["tar", "gz", "tgz", "zst", "xz"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
     }
 
     var applications: [URL] {

@@ -66,3 +66,11 @@ mkdir -p "$APP"
 rsync -a --delete --include='*.py' --exclude='*' "$REPO/" "$APP/"
 rsync -a --delete --exclude='__pycache__' "$REPO/cpu/python/unicorn" "$APP/"
 cp "$PROJECT_DIR/python/"*.py "$APP/"
+
+# Optional: ship a firmware archive inside the app so one package is all a tester installs.
+rm -rf "$CODESIGNING_FOLDER_PATH/firmware"
+if [ -n "$PQ_BUNDLED_FIRMWARE" ]; then
+    [ -f "$PQ_BUNDLED_FIRMWARE" ] || { echo "error: $PQ_BUNDLED_FIRMWARE does not exist" >&2; exit 1; }
+    mkdir -p "$CODESIGNING_FOLDER_PATH/firmware"
+    cp "$PQ_BUNDLED_FIRMWARE" "$CODESIGNING_FOLDER_PATH/firmware/"
+fi
