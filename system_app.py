@@ -33,7 +33,7 @@ PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_frame=False, input_fd=None,
             capabilities=None, guest_args=(), guest_environment=(), pid=42, timeout=120,
             network=False, trust_anchors=(), host_gles1=False, open_url=None, host_openal=False, host_audioqueue=False,
-            battery=Battery(), data_dir=None):
+            battery=Battery(), data_dir=None, experimental_configd=False):
     root = root.resolve(strict=True)
     if bundle is not None and system_app is not None:
         raise ValueError('choose either an imported application or a firmware application')
@@ -86,7 +86,8 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
                        installed_apps=(bundle,) if bundle is not None else (), app_home=home, network=network,
                        trust_anchors=trust_anchors, guest_environment=guest_environment,
                        host_gles1=host_gles1, initial_event=initial_event, host_openal=host_openal,
-                       host_audioqueue=host_audioqueue, battery=battery)
+                       host_audioqueue=host_audioqueue, battery=battery,
+                       experimental_configd=experimental_configd)
         if capabilities is not None:
             app.shared_memory.seed(CAPABILITIES, capabilities)
         app.status_bar = GuestStatusBar(profile, battery)
@@ -147,6 +148,8 @@ def main():
     parser.add_argument('--guest-env', action='append', default=[], type=guest_env_assignment, metavar='NAME=VALUE',
                         help='set an environment variable only in the iOS process')
     parser.add_argument('--network', action='store_true', help='let the iOS app use host TCP and UDP')
+    parser.add_argument('--experimental-configd', action='store_true',
+                        help='try the unfinished iOS 6 network dynamic store')
     parser.add_argument('--data-dir', type=Path, help='keep guest app and system data between launches')
     parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
                         help='translate supported iOS 6 OpenGL ES calls through macOS CGL')
@@ -169,6 +172,8 @@ def main():
         parser.error('--guest-pid must be a positive Darwin process ID')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
+    if args.experimental_configd and not args.network:
+        parser.error('--experimental-configd requires --network')
     if args.open_url is not None and not args.network:
         parser.error('--open-url requires --network')
     args.frame.parent.mkdir(parents=True, exist_ok=True)
@@ -188,7 +193,7 @@ def main():
                            trust_anchors=trust_anchors, host_gles1=args.host_gles1, open_url=args.open_url,
                            host_openal=args.host_openal, host_audioqueue=args.host_audioqueue,
                            battery=Battery(args.battery_level, args.battery_state, args.battery_percentage),
-                           data_dir=args.data_dir)
+                           data_dir=args.data_dir, experimental_configd=args.experimental_configd)
     except (OSError, ValueError) as exc:
         print(f'app: {exc}', file=sys.stderr)
         return 125

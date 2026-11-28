@@ -78,6 +78,7 @@ from guest_socket import (AF_INET, AF_INET6, AF_LOCAL, MSG_DONTWAIT, NONBLOCK, L
 from guest_surfaces import BGRA, SURFACE_CLASS, GuestSurfaces
 from guest_webbookmarks import BOOKMARKS_SERVICE, GuestWebBookmarks
 from guest_wifi import GuestWiFi, WIFI_SERVICE
+from guest_configd import GuestConfigd, CONFIGD_SERVICE
 from guest_workspace import SETTINGS, SETTINGS_PROGRAM, WORKSPACE_SERVICE, GuestWorkspace
 from macho import MH_DYLINKER, MH_EXECUTE, PAGE, read_image
 from mobile_display import DISPLAY_CLASS, DISPLAY_NOTIFY_PORT, IO_NOTIFICATION, IO_NOT_SUPPORTED, MobileDisplay
@@ -328,7 +329,7 @@ class Emulator:
                  workspace_frame_directory=None,
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
                  host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False, battery=Battery(),
-                 data_volume=None, wallpaper_directory=None):
+                 data_volume=None, wallpaper_directory=None, experimental_configd=False):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -380,11 +381,13 @@ class Emulator:
         self.firmware = None
         self.configured = configured
         self.network = network
+        self.experimental_configd = experimental_configd
         self.host_gles1 = host_gles1
         self.host_openal = host_openal
         self.host_audioqueue = host_audioqueue
         self.audio_queue = None
         self.wifi = None
+        self.configd = None
         self.trust_anchors = trust_anchors
         self.security_port = None
         self.backboard_check_in_port = None
@@ -766,6 +769,8 @@ class Emulator:
         while True:
             if self.wifi is not None:
                 self.wifi.pump()
+            if self.configd is not None:
+                self.configd.pump()
             if self.photos_bridge is not None:
                 self.photos_bridge.pump(self)
             self.deliver_host_events()
@@ -1328,6 +1333,21 @@ class Emulator:
                     return errno.EBADF, True
                 file = self.files[fd]
                 if isinstance(file, NetworkSocket):
+                    if request == 0xc020698e and self.wifi is not None:  # SIOCGIFEFLAGS, armv7
+                        interface = bytes(self.cpu.mem_read(args[2], 16))
+                        if interface.split(b'\0', 1)[0] != b'en0':
+                            return errno.ENXIO, True
+                        self.cpu.mem_write(args[2], interface + bytes(16))
+                        return 0, False
+                    if request == 0xc0286938 and self.wifi is not None:  # SIOCGIFMEDIA, armv7
+                        interface = bytes(self.cpu.mem_read(args[2], 16))
+                        if interface.split(b'\0', 1)[0] != b'en0':
+                            return errno.ENXIO, True
+                        media = 0x80  # IFM_IEEE80211 | IFM_AUTO
+                        status = 1 | (2 if self.wifi.powered and self.wifi.joined else 0)
+                        self.cpu.mem_write(args[2], interface + struct.pack('<6I',
+                                           media, 0, status, media, 0, 0))
+                        return 0, False
                     if request == 0x8004667e:  # FIONBIO
                         mode, = struct.unpack('<I', self.cpu.mem_read(args[2], 4))
                         flags = self.file_status[fd] & ~NONBLOCK
@@ -3129,6 +3149,9 @@ class Emulator:
                                   powered=volume.wifi_powered,
                                   save_power=lambda powered: setattr(volume, 'wifi_powered', powered))
             self.bootstrap_services[WIFI_SERVICE] = self.wifi.port
+            if self.experimental_configd:
+                self.configd = GuestConfigd(self, self.wifi)
+                self.bootstrap_services[CONFIGD_SERVICE] = self.configd.port
         self.surfaces = GuestSurfaces(
             lambda size: self.map_anonymous(size, UC_PROT_READ | UC_PROT_WRITE),
             self.cpu.mem_write,
@@ -3969,6 +3992,8 @@ class Emulator:
                 return 0
         if self.wifi is not None and self.wifi.handles(remote) and self.send_rights[remote]:
             return self.wifi.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
+        if self.configd is not None and self.configd.handles(remote) and self.send_rights[remote]:
+            return self.configd.send(remote, bits, local, message_id, data[MSG_HEADER.size:])
         if self.web_bookmarks is not None:
             if remote == self.web_bookmarks.port and self.send_rights[remote]:
                 if bits != 0x80000013 or local or message_id != XPC_CONNECT:
@@ -5185,6 +5210,8 @@ def main():
     parser.add_argument('--inspect', action='store_true', help='print the Mach-O layout and stop')
     parser.add_argument('--trace', action='store_true')
     parser.add_argument('--network', action='store_true', help='enable guest TCP/UDP networking through the host')
+    parser.add_argument('--experimental-configd', action='store_true',
+                        help='try the unfinished iOS 6 network dynamic store')
     parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
                         help='translate supported iOS 6 OpenGL ES calls through macOS CGL')
     parser.add_argument('--host-openal', action='store_true', help='play supported iOS 6 OpenAL effects through macOS')
@@ -5217,6 +5244,8 @@ def main():
         parser.error('--timeout must be finite and positive')
     if args.trust_anchor and not args.network:
         parser.error('--trust-anchor requires --network')
+    if args.experimental_configd and not args.network:
+        parser.error('--experimental-configd requires --network')
     if args.workspace_frame_directory is not None and args.launch_control_fd is None:
         parser.error('--workspace-frame-directory requires desktop launch control')
     if args.wallpaper_directory is not None and args.root is None:
@@ -5242,6 +5271,7 @@ def main():
                        stop_on_receive=stop_on_receive, frame_path=args.frame, stop_on_frame=args.stop_on_frame,
                        stop_on_notify=args.stop_on_notify, input_fd=sys.stdin.fileno() if args.input_stdin else None,
                        configured=args.configured, timeout=args.timeout, network=args.network,
+                       experimental_configd=args.experimental_configd,
                        trust_anchors=trust_anchors, host_gles1=args.host_gles1, host_openal=args.host_openal,
                        host_audioqueue=args.host_audioqueue,
                        battery=Battery(args.battery_level, args.battery_state, args.battery_percentage))

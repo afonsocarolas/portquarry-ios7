@@ -22,6 +22,12 @@
 
 原版日志出现 `WiFi: Joined PortQuarry Host`。对原版 `WiFiManager` 的临时只读探针确认：关联前 `connected=0, associating=1`，链路事件后 `connected=1, associating=0`，且当前网络对象非空。原版 Wi-Fi 页面仍在该行左侧显示转圈，尚未出现勾选标记：[当前状态截图](ios6-wifi-join-pending.png)。因此协议关联成功不等于设置页已完成连接展示。
 
-调查发现原版设置页多次查找 `com.apple.SystemConfiguration.configd`，而独立模拟器目前未提供该服务。临时开放服务端口后，原版客户端发送 `configopen`（ID 20000）和 `notifyset`（ID 20025）；消息编号与 Apple 开源的 [configd MIG 定义](https://github.com/apple-oss-distributions/configd/blob/configd-395.11/SystemConfiguration.fproj/config.defs) 相符。只回应握手和登记仍导致原版进程在 `0x321cc360` 发生空指针读取。该试验实现已移除。下一步需要先查明 `configd` 会话的初始化与通知要求，再提供与虚拟路由一致的 IPv4、DNS、默认路由状态，并重新验证原版页面能否结束转圈。
+实验性的虚拟 `configd` 服务已支持会话、通知登记、通知端口、变化键读取，以及单键和批量动态存储查询。原版客户端实际发送 `configopen`（ID 20000）、`notifyset`（20025）、`notifyviaport`（20021）、`notifychanges`（20020）和 `configget`（20010）；消息编号与 Apple 开源的 [configd MIG 定义](https://github.com/apple-oss-distributions/configd/blob/configd-395.11/SystemConfiguration.fproj/config.defs) 相符。`notifyset` 成功回复必须为 40 字节，含 MIG 返回码和服务状态；误用 36 字节会使原版客户端清空会话端口，并在后续添加空 run loop source 时崩溃。
 
-临时重建二进制和详细探针日志不属于交付物；保留自动回归的三张状态截图作为验证依据。
+服务提供虚拟 `en0`、AirPort 状态和入网后的 IPv4 元数据；原版设置页订阅 `State:/Network/Interface/[^/]+/AirPort`，关联及链路事件完成后会收到变化通知，并重新读取 `State:/Network/Interface/en0/AirPort`。另外为虚拟 `en0` 响应原版调用的 `SIOCGIFEFLAGS`；请求号来自 Apple 的 [XNU 私有 socket ioctl 定义](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/sockio_private.h)。虚拟服务没有公布一个实际不可用的 DNS 服务器地址，DNS 仍由 PortQuarry 的 mDNSResponder 路由处理。新增服务后，原版 Safari 的本地 HTTP 加载、JavaScript 执行和绘制回归通过；默认运行路径也再次通过这项回归：[本地 HTTP 截图](ios6-safari-http.png)。默认路径还实际打开并绘制了公网 HTTPS 页面：[HTTPS 截图](ios6-safari-https.png)。
+
+实验服务目前只在显式传入 `--experimental-configd` 时启用。完整原版 Wi-Fi 开关回归发现，服务启用后可以关闭无线电，但重新点击开关时原版控件不再发送打开请求；试过保留接口记录、撤掉断电通知及空扫描回调，问题仍在。因此默认运行路径保留已通过 ON→OFF→ON 的实现，不把实验服务带进日常使用。
+
+启用实验服务后界面仍转圈。原版 `WiFiManager` 的临时只读探针显示 `connected=1`、`associating=0`、当前网络对象非空，但路由可用标志为 0；`APNetworksController` 的 `joining` 已清零，待加入设置项仍保留。单纯在扫描记录中增加 `IPv4` 字典没有改善，已撤回。下一步需要追踪原版网络对象的 `router` 属性及配置字典来源，令其在真正可用的虚拟路由上获得正确值，并复测勾选、断线和重新连接。
+
+临时重建二进制和详细探针日志不属于交付物；保留自动回归截图作为验证依据。
