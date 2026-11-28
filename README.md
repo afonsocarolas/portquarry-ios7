@@ -120,6 +120,8 @@ PortQuarry 可直接运行 iPhone 4 GSM 原版 iOS 6.0（10A403）的「设置�
 
 独立启动应用时可用 `--data-dir /path/to/device-data` 保留来宾的照片图库、设置和应用存档。原版「照片」重启后可显示并打开先前保存的空相簿。macOS 启动器把独立模式及主屏启动的应用数据存到 `~/Library/Application Support/PortQuarry/Devices/`。同一设备目录一次只由一个应用写入；从主屏切换应用时，前一个应用会先保存并退出。SpringBoard 本身仍使用临时容器，但会读取该设备目录中已保存的锁屏与主屏壁纸文件。已用非默认测试壁纸验证原版 SpringBoard 的锁屏渲染；设置壁纸后的即时刷新仍待验证。
 
+原版「设置」的亮度滑块经 BackBoard 消息保存到同一设备目录，重启后恢复。macOS 窗口按保存值调暗模拟画面，不更改 Mac 的实体屏幕亮度。命令行输出的原始来宾帧不叠加这个调暗层。
+
 iOS 6 继续使用 ARMv7 和同类共享缓存格式。启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。显示与触摸服务迁到独立的 `backboardd`，应用清单查询改用 XPC。PortQuarry 在 UI 来宾中启动原版 QuartzCore 渲染服务，通过共享映射接收像素，并为原版 MobileInstallation 客户端提供应用清单。
 
 ```sh

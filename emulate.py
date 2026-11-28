@@ -160,6 +160,9 @@ BACKBOARD_CHECK_IN = b'com.apple.backboard.checkin'
 SYSTEM_APP_IS_WAITING = 6003000
 SYSTEM_APP_CAN_START = 6003001
 BACKBOARD_SET_ACCELEROMETER = 6000026
+BACKBOARD_BRIGHTNESS_GET = 6000027
+BACKBOARD_BRIGHTNESS_TRANSACTION = 6000028
+BACKBOARD_BRIGHTNESS_SET = 6000030
 BACKBOARD_DISPLAY_START = 6001000
 BACKBOARD_MAIN_SCREEN = 6001003
 HOST_INFO = 200
@@ -4006,19 +4009,30 @@ class Emulator:
             if bits != 0x80000013 or local or message_id != SYSTEM_APP_IS_WAITING:
                 return MACH_SEND_INVALID_DATA
             return self.backboard_check_in(data[MSG_HEADER.size:])
-        if remote == self.backboard_hid_port and self.send_rights[remote]:
-            if bits != 0x80000013 or local or message_id != BACKBOARD_SET_ACCELEROMETER:
+        if remote == self.backboard_hid_port:
+            if not self.send_rights[remote]:
+                return MACH_SEND_INVALID_DEST
+            if message_id == BACKBOARD_SET_ACCELEROMETER:
+                if bits != 0x80000013 or local:
+                    return MACH_SEND_INVALID_DATA
+                return self.backboard_accelerometer(data[MSG_HEADER.size:])
+            if message_id == BACKBOARD_BRIGHTNESS_SET:
+                if bits != 0x13 or local:
+                    return MACH_SEND_INVALID_DATA
+                return self.backboard_brightness_set(data[MSG_HEADER.size:])
+            if message_id not in (BACKBOARD_BRIGHTNESS_GET, BACKBOARD_BRIGHTNESS_TRANSACTION):
                 return MACH_SEND_INVALID_DATA
-            return self.backboard_accelerometer(data[MSG_HEADER.size:])
         if remote in self.receive_rights or remote in self.send_once:
             return self.send_local_mach(data, bits, remote, local, message_id, options)
 
         if remote not in (HOST_PORT, TASK_PORT, TASK_NAME_PORT, BOOTSTRAP_PORT, self.backboard_display_port,
+                          self.backboard_hid_port,
                           SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT, IO_MASTER_PORT, NOTIFY_PORT):
             if (remote not in self.threads and remote not in self.io_registry.values()
                     and remote not in self.io_connections and remote not in self.io_iterators):
                 return MACH_SEND_INVALID_DEST
         complex_request = ((remote, message_id) in ((BOOTSTRAP_PORT, 403), (TASK_PORT, SEMAPHORE_DESTROY),
+                                                   (self.backboard_hid_port, BACKBOARD_BRIGHTNESS_TRANSACTION),
                                                    (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION), (TASK_PORT, 3812),
                                                    (TASK_PORT, 3814), (TASK_PORT, 3825), (TASK_PORT, 3826),
                                                    (TASK_PORT, 4811), (TASK_PORT, 4813))
@@ -4046,6 +4060,20 @@ class Emulator:
                 or (receiver and receiver not in self.receive_rights)):
             return MACH_SEND_INVALID_DATA
         # The virtual iPhone has no motion source. Registration completes without events.
+        return 0
+
+    def backboard_brightness_set(self, body):
+        if len(body) != 16 or body[:8] != NDR:
+            return MACH_SEND_INVALID_DATA
+        brightness, persistent = struct.unpack_from('<fB', body, 8)
+        if persistent not in (0, 1) or not math.isfinite(brightness) or not 0 <= brightness <= 1:
+            return MACH_SEND_INVALID_DATA
+        try:
+            self.filesystem.data_volume.set_brightness(brightness)
+        except OSError as error:
+            self.log(f'BackBoard brightness save failed: {error}')
+            return MACH_SEND_INVALID_DATA
+        self.log(f'BackBoard brightness set to {brightness:.3f}')
         return 0
 
     def send_workspace_message(self, channel, payload, *, with_reply=False):
@@ -4616,6 +4644,17 @@ class Emulator:
                 reply_bits |= 0x80000000
                 # One inline port descriptor with a transferred send right.
                 payload = struct.pack('<IIIHBB', 1, port, 0, 0, 17, 0)
+        elif remote == self.backboard_hid_port and message_id == BACKBOARD_BRIGHTNESS_GET:
+            if data:
+                return None
+            payload = NDR + struct.pack('<if', 0, self.filesystem.data_volume.brightness)
+        elif remote == self.backboard_hid_port and message_id == BACKBOARD_BRIGHTNESS_TRANSACTION:
+            if len(data) != 16:
+                return None
+            count, port, _, _, disposition, kind = struct.unpack('<IIIHBB', data)
+            if count != 1 or disposition != 20 or kind or port not in self.receive_rights:
+                return None
+            payload = NDR + bytes(4)
         elif route == (HOST_PORT, HOST_GET_IO_MASTER):
             if data:
                 return None

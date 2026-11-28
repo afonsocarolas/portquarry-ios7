@@ -3,6 +3,7 @@ import errno
 import fcntl
 import io
 import json
+import math
 import os
 import shutil
 import stat
@@ -97,6 +98,7 @@ class GuestDataVolume:
         self.removed = set()
         self.app_bundles = set()
         self.wifi_powered = True
+        self.brightness = 1.0
         self.file_views = set()
         self.record_locks = GuestRecordLocks()
         self.closed = False
@@ -113,6 +115,12 @@ class GuestDataVolume:
                     raise OSError(errno.EBUSY, f'guest data directory is already in use: {directory}') from error
                 self.persistent_directory = directory
                 self.overlay = SimpleNamespace(name=str(directory))
+                brightness_file = directory / '.portquarry-brightness'
+                if brightness_file.exists():
+                    brightness = float(brightness_file.read_text())
+                    if not math.isfinite(brightness) or not 0 <= brightness <= 1:
+                        raise ValueError('invalid saved guest brightness')
+                    self.brightness = brightness
                 state = directory / '.portquarry-state.json'
                 if state.exists():
                     saved = json.loads(state.read_text())
@@ -139,6 +147,19 @@ class GuestDataVolume:
         if self.overlay is None:
             self.overlay = TemporaryDirectory(prefix='portquarry-fs-')
         return Path(self.overlay.name)
+
+    def set_brightness(self, brightness):
+        if not math.isfinite(brightness) or not 0 <= brightness <= 1:
+            raise ValueError('invalid guest brightness')
+        if self.persistent_directory is not None:
+            temporary = self.persistent_directory / '.portquarry-brightness.tmp'
+            try:
+                temporary.write_text(f'{brightness:.9g}\n')
+                temporary.replace(self.persistent_directory / '.portquarry-brightness')
+            except OSError:
+                temporary.unlink(missing_ok=True)
+                raise
+        self.brightness = brightness
 
     def close(self):
         if self.file_views:

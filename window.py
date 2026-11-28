@@ -4,11 +4,15 @@
 # ///
 """Show the iOS framebuffer and forward mouse and button input."""
 import argparse
+import base64
 import json
+import math
 import signal
 import socket
+import struct
 import subprocess
 import tkinter as tk
+import zlib
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,6 +27,18 @@ from guest_power import add_battery_arguments
 from host_firmware import open_firmware
 from host_process import portquarry_command
 from system_app import SETTINGS, SPRINGBOARD, guest_env_assignment
+
+
+def brightness_overlay(alpha):
+    """A black RGBA PNG that dims the guest canvas without changing its framebuffer."""
+    def chunk(kind, body):
+        return struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+
+    scanline = bytes(1) + bytes((0, 0, 0, alpha)) * 320
+    header = b'\x89PNG\r\n\x1a\n'
+    png = (header + chunk(b'IHDR', struct.pack('>2I5B', 320, 480, 8, 6, 0, 0, 0))
+           + chunk(b'IDAT', zlib.compress(scanline * 480)) + chunk(b'IEND', b''))
+    return base64.b64encode(png).decode('ascii')
 
 
 def main():
@@ -113,6 +129,12 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     screen = tk.Canvas(root, width=320, height=480, bg='black', highlightthickness=0)
     screen.grid()
     screen_image = screen.create_image(0, 0, anchor='nw')
+    brightness_image = screen.create_image(0, 0, anchor='nw', state='hidden')
+    brightness_photo = None
+    brightness_alpha = 0
+    brightness_stamp = None
+    brightness_path = (args.data_dir.expanduser().resolve() / '.portquarry-brightness'
+                       if args.data_dir is not None else None)
     status = tk.StringVar(value=f'Starting iOS {profile.version}…')
     toolbar = ttk.Frame(root, padding=(8, 6))
     toolbar.grid(sticky='ew')
@@ -296,7 +318,7 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
     root.bind('<Escape>', lambda _event: button('power'))
 
     def refresh_frame():
-        nonlocal active_photo, seen
+        nonlocal active_photo, seen, brightness_photo, brightness_alpha, brightness_stamp
         if shutting_down:
             root.destroy()
             return
@@ -328,6 +350,28 @@ def simulate(args, firmware, profile, bundles, direct, app_directory):
                 screen.itemconfigure(screen_image, image=active_photo)
                 status.set(title)
                 seen = stamp
+        if brightness_path is not None:
+            try:
+                stamp = brightness_path.stat().st_mtime_ns
+            except OSError:
+                stamp = None
+            if stamp != brightness_stamp:
+                try:
+                    level = float(brightness_path.read_text()) if stamp is not None else 1.0
+                    if not math.isfinite(level) or not 0 <= level <= 1:
+                        raise ValueError('invalid brightness')
+                except (OSError, ValueError):
+                    level = 1.0
+                alpha = round(220 * (1 - level))
+                if alpha != brightness_alpha:
+                    if alpha:
+                        brightness_photo = tk.PhotoImage(data=brightness_overlay(alpha), format='png')
+                        screen.itemconfigure(brightness_image, image=brightness_photo, state='normal')
+                    else:
+                        screen.itemconfigure(brightness_image, state='hidden')
+                        brightness_photo = None
+                    brightness_alpha = alpha
+                brightness_stamp = stamp
         if visible_app is not None:
             pid, app_frame, _ = apps[visible_app]
             if pid in pending_app_frames and seen is not None and seen[0] == app_frame:
