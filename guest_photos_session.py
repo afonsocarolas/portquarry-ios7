@@ -14,16 +14,25 @@ class PhotosSessionClosed(Exception):
     pass
 
 
-def stop_photos_session(_signal, _frame):
-    raise PhotosSessionClosed
-
-
 def run_photos_session(app, volume, image, dyld, argv, instruction_limit, *, seed_board_capabilities):
+    closing_session = False
+
+    def stop(_signal, _frame):
+        nonlocal closing_session
+        # A Python signal can arrive inside a Unicorn ctypes callback. Detect
+        # it at the scheduler boundary so the exception can unwind the guests.
+        closing_session = True
+
+    def check_closed():
+        if closing_session:
+            raise PhotosSessionClosed
+
     previous = None
     if threading.current_thread() is threading.main_thread():
-        previous = signal.signal(signal.SIGTERM, stop_photos_session)
+        previous = signal.signal(signal.SIGTERM, stop)
     try:
-        return run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_board_capabilities)
+        return run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_board_capabilities,
+                                 check_closed)
     except PhotosSessionClosed:
         return 0
     finally:
@@ -31,14 +40,14 @@ def run_photos_session(app, volume, image, dyld, argv, instruction_limit, *, see
             signal.signal(signal.SIGTERM, previous)
 
 
-def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_board_capabilities):
+def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_board_capabilities, check_closed):
     from guest_photos_bridge import GuestPhotosBridge
 
     daemon_pid = 43 if app.pid != 43 else 44
     startup_timeout = min(app.timeout, 35)
     checkpoint = Emulator(root=app.root, data_volume=volume, pid=daemon_pid, trace=app.trace, configured=True,
                           battery=app.power.battery, timeout=startup_timeout)
-    prepare_checkpoint(checkpoint, dyld, instruction_limit)
+    prepare_checkpoint(checkpoint, dyld, instruction_limit, check_closed)
 
     bridge = GuestPhotosBridge()
     assetsd = Emulator(root=app.root, data_volume=volume, pid=daemon_pid, trace=app.trace, configured=True,
@@ -49,6 +58,7 @@ def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_bo
                                    seed_board_capabilities=True)) as daemon:
         deadline = time.monotonic() + startup_timeout
         for active in daemon:
+            check_closed()
             if bridge.ready.is_set():
                 assetsd.log('original assetsd registered its Photos services')
                 break
@@ -63,6 +73,7 @@ def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_bo
                                    seed_board_capabilities=seed_board_capabilities)) as photos:
             daemon_active = False
             while True:
+                check_closed()
                 if daemon_active:
                     app.refresh_readonly_file_views()
                 try:

@@ -23,7 +23,7 @@ def send_checkpoint_message(runtime, port, bits, message_id, body):
         raise ValueError('the iOS 6 checkpoint daemon rejected its cache request')
 
 
-def prepare_checkpoint(runtime, dyld, instruction_limit):
+def prepare_checkpoint(runtime, dyld, instruction_limit, check_closed):
     executable = read_image(runtime.guest_path(CHECKPOINTD))
     if hashlib.sha256(executable.data).hexdigest() != CHECKPOINTD_SHA256:
         raise ValueError('Photos requires the original iPhone3,1 iOS 6 checkpoint daemon')
@@ -33,6 +33,7 @@ def prepare_checkpoint(runtime, dyld, instruction_limit):
     with closing(runtime.run_steps(executable, dyld, [CHECKPOINTD], instruction_limit,
                                    seed_board_capabilities=True)) as steps:
         for ran in steps:
+            check_closed()
             if sent:
                 cache = runtime.guest_path(CHECKPOINT_CACHE)
                 if cache.is_file():
