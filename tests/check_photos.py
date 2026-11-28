@@ -55,13 +55,15 @@ def shows_typed_title(pixels):
             and matching_pixels(pixels, (407, 377, 510, 415), lambda r, g, b: min(r, g, b) > 220) >= 500)
 
 
-def tap(guest, log_path, x, y):
+def tap(guest, log_path, x, y, *, wait_for_up=True):
     # Let UIKit receive the down event before sending up. A busy run loop can
     # hold both phases of a host-timed click until the same native receive batch.
     with log_path.open('rb') as trace:
         trace.seek(0, 2)
         for phase in ('down', 'up'):
             input_event(guest, f'touch {phase} {x} {y}')
+            if phase == 'up' and not wait_for_up:
+                break
             deadline = time.monotonic() + TOUCH_TIMEOUT
             while guest.poll() is None and time.monotonic() < deadline:
                 if any(line.startswith(TOUCH_RECEIVED) for line in trace):
@@ -74,8 +76,9 @@ def tap(guest, log_path, x, y):
                 time.sleep(0.25)
 
 
-def saved_album_title(data_directory, title):
-    databases = list(data_directory.glob('portquarry-fs-*/private/var/mobile/Media/PhotoData/Photos.sqlite'))
+def saved_album_title(data_directory, title, *, persistent=False):
+    databases = ([data_directory.resolve() / 'private/var/mobile/Media/PhotoData/Photos.sqlite'] if persistent else
+                 list(data_directory.glob('portquarry-fs-*/private/var/mobile/Media/PhotoData/Photos.sqlite')))
     if len(databases) != 1:
         return False
     try:
@@ -87,7 +90,7 @@ def saved_album_title(data_directory, title):
         return False
 
 
-def check(root, output, *, executable=None, environment=None):
+def check(root, output, *, executable=None, environment=None, data_dir=None):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     frame.unlink(missing_ok=True)
@@ -96,6 +99,8 @@ def check(root, output, *, executable=None, environment=None):
               [sys.executable, Path(__file__).resolve().parents[1] / 'system_app.py'])
     command = [*runner, '--root', root, '--system-app', 'com.apple.mobileslideshow', '--frame', frame,
                '--input-stdin', '--trace', '--timeout', '300']
+    if data_dir is not None:
+        command.extend(['--data-dir', data_dir])
     with TemporaryDirectory(prefix='guest-data-', dir=output) as data, log_path.open('wb') as log:
         guest_environment = dict(os.environ if environment is None else environment, TMPDIR=data)
         guest = subprocess.Popen(command, env=guest_environment, stdin=subprocess.PIPE,
@@ -118,10 +123,14 @@ def check(root, output, *, executable=None, environment=None):
             # The framebuffer can show the enabled button before UIKit finishes
             # processing the key-up event that committed the title.
             time.sleep(1)
-            tap(guest, log_path, 221, 196)
+            # The Save action can synchronously wait for assetsd after the up
+            # event enters GraphicsServices. The database commit is the useful
+            # completion signal; a second Mach receive is not guaranteed.
+            tap(guest, log_path, 221, 196, wait_for_up=False)
             deadline = time.monotonic() + 35
             while guest.poll() is None and time.monotonic() < deadline:
-                if saved_album_title(Path(data), 'Q'):
+                if saved_album_title(Path(data_dir) if data_dir is not None else Path(data), 'Q',
+                                     persistent=data_dir is not None):
                     break
                 time.sleep(0.25)
             else:
@@ -147,5 +156,6 @@ if __name__ == '__main__':
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--executable', type=Path, help='run an installed PortQuarry launcher')
+    parser.add_argument('--data-dir', type=Path, help='keep the guest Photos library after the test')
     args = parser.parse_args()
-    check(args.root, args.output, executable=args.executable)
+    check(args.root, args.output, executable=args.executable, data_dir=args.data_dir)

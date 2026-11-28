@@ -4,6 +4,7 @@
 # ///
 """Play and restart a round from a locally provided iOS Flappy Bird 1.2 IPA."""
 import argparse
+import json
 import subprocess
 import sys
 import time
@@ -56,7 +57,7 @@ def tap(guest, x, y, hold=0.4):
     input_event(guest, f'touch up {x} {y}')
 
 
-def check(root, app, output, executable):
+def check(root, app, output, executable, *, data_dir=None):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     log_path = output / 'guest.log'
@@ -66,6 +67,8 @@ def check(root, app, output, executable):
               [sys.executable, Path(__file__).resolve().parents[1] / 'system_app.py'])
     command = [*runner, '--root', root, '--app', app, '--frame', frame,
                '--host-gles', '--host-openal', '--input-stdin', '--timeout', '380']
+    if data_dir is not None:
+        command.extend(['--data-dir', data_dir])
     with log_path.open('wb') as log, subprocess.Popen(command, stdin=subprocess.PIPE, stdout=log, stderr=log) as guest:
         def capture(name, matches, timeout):
             _, screenshot = wait_for_frame(guest, frame, ((f'Flappy Bird {name}', matches),), timeout, log_path)
@@ -90,6 +93,9 @@ def check(root, app, output, executable):
                 except subprocess.TimeoutExpired:
                     guest.kill()
                     guest.wait()
+    if data_dir is not None:
+        state = json.loads((data_dir.resolve() / '.portquarry-state.json').read_text())
+        assert state['app_bundles'], 'the installed app bundle lost its read-only state on shutdown'
     print('PASS: original Flappy Bird entered flight, game over, and a new round')
 
 
@@ -99,5 +105,6 @@ if __name__ == '__main__':
     parser.add_argument('--app', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--executable', type=Path)
+    parser.add_argument('--data-dir', type=Path)
     args = parser.parse_args()
-    check(args.root, args.app, args.output, args.executable)
+    check(args.root, args.app, args.output, args.executable, data_dir=args.data_dir)

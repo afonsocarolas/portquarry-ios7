@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Darwin
 import SwiftUI
 import UniformTypeIdentifiers
@@ -102,6 +103,13 @@ private final class LauncherModel: ObservableObject {
         let frame = session.appendingPathComponent("frame.png")
         var arguments = ["--window", "--root", firmwarePath, "--frame", frame.path,
                          "--battery-level", String(batteryLevel), "--battery-state", batteryPower.rawValue]
+        if mode != .home {
+            let identity = SHA256.hash(data: Data(firmwarePath.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            let dataDirectory = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/PortQuarry/Devices/\(identity)", isDirectory: true)
+            arguments += ["--data-dir", dataDirectory.path]
+        }
         if batteryPercentage { arguments.append("--battery-percentage") }
         switch mode {
         case .settings:
@@ -242,7 +250,11 @@ private struct LauncherView: View {
                 ForEach(LaunchMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             if model.mode == .home {
-                Text("The iOS 6 Home Screen is experimental.").foregroundStyle(.secondary)
+                Text("The iOS 6 Home Screen is experimental; its data resets on exit.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Photos, settings, and app saves stay on this Mac between launches.")
+                    .foregroundStyle(.secondary)
             }
             if model.mode == .safari {
                 TextField("Initial web address (optional)", text: $model.webAddress)

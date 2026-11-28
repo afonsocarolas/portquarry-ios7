@@ -1,6 +1,8 @@
 """Read the firmware and keep guest writes in a temporary data volume."""
 import errno
+import fcntl
 import io
+import json
 import os
 import shutil
 import stat
@@ -10,6 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import NAMESPACE_URL, uuid5
 from weakref import WeakSet
+from types import SimpleNamespace
 
 
 USER_APPLICATIONS = '/var/mobile/Applications'
@@ -85,15 +88,46 @@ def app_paths(app):
 class GuestDataVolume:
     """Copy-on-write state shared by cooperating guests on one firmware root."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, persistent_directory=None):
         self.root = root.resolve(strict=True) if root is not None else None
         self.overlay = None
+        self.persistent_directory = None
+        self.lock = None
         self.owners = {}
         self.removed = set()
         self.app_bundles = set()
         self.file_views = set()
         self.record_locks = GuestRecordLocks()
         self.closed = False
+        if persistent_directory is not None:
+            directory = Path(persistent_directory).expanduser().resolve()
+            if self.root is None or directory.is_relative_to(self.root):
+                raise ValueError('persistent guest data requires a separate firmware root and data directory')
+            directory.mkdir(parents=True, exist_ok=True)
+            self.lock = (directory / '.portquarry.lock').open('a+b')
+            try:
+                try:
+                    fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as error:
+                    raise OSError(errno.EBUSY, f'guest data directory is already in use: {directory}') from error
+                self.persistent_directory = directory
+                self.overlay = SimpleNamespace(name=str(directory))
+                state = directory / '.portquarry-state.json'
+                if state.exists():
+                    saved = json.loads(state.read_text())
+                    if saved.get('version') != 1:
+                        raise ValueError('unsupported persistent guest data version')
+                    self.removed = {Path(item) for item in saved['removed']
+                                    if Path(item).parts[:2] == ('private', 'var') and '..' not in Path(item).parts}
+                    self.owners = {(dev, inode): (user, group)
+                                   for dev, inode, user, group in saved['owners']}
+                    self.app_bundles = {self.root / item for item in saved.get('app_bundles', ())
+                                        if Path(item).parts[:2] == ('private', 'var')
+                                        and '..' not in Path(item).parts}
+            except BaseException:
+                self.lock.close()
+                self.lock = None
+                raise
 
     def writable_root(self):
         if self.closed:
@@ -105,9 +139,24 @@ class GuestDataVolume:
     def close(self):
         if self.file_views:
             raise RuntimeError('close guest file mappings before their data volume')
-        if self.overlay is not None:
-            self.overlay.cleanup()
+        try:
+            if self.persistent_directory is not None:
+                state = self.persistent_directory / '.portquarry-state.json'
+                temporary = self.persistent_directory / '.portquarry-state.tmp'
+                temporary.write_text(json.dumps({
+                    'version': 1,
+                    'removed': sorted(map(str, self.removed)),
+                    'owners': [[*key, *owner] for key, owner in self.owners.items()],
+                    'app_bundles': sorted(str(path.relative_to(self.root)) for path in self.app_bundles),
+                }))
+                temporary.replace(state)
+            elif self.overlay is not None:
+                self.overlay.cleanup()
+        finally:
             self.overlay = None
+            if self.lock is not None:
+                self.lock.close()
+                self.lock = None
         self.record_locks.files.clear()
         self.closed = True
 
@@ -185,11 +234,23 @@ class GuestFiles:
 
     def install_app(self, app):
         container, bundle = app_paths(app)
-        self.mkdir(container, 0o700)
-        for name in ('Documents', 'Library', 'Library/Preferences', 'Library/Caches', 'tmp'):
-            self.mkdir(f'{container}/{name}', 0o700)
-        base, destination = self.writable_path(bundle)
-        shutil.copytree(app.path, destination, symlinks=True)
+        base = self.base_path(bundle, follow_final=False)
+        previous = base in self.data_volume.app_bundles
+        self.data_volume.app_bundles.discard(base)
+        try:
+            if not self.path(container).is_dir():
+                self.mkdir(container, 0o700)
+            for name in ('Documents', 'Library', 'Library/Preferences', 'Library/Caches', 'tmp'):
+                if not self.path(f'{container}/{name}').is_dir():
+                    self.mkdir(f'{container}/{name}', 0o700)
+            _, destination = self.writable_path(bundle)
+            if destination.exists():
+                shutil.rmtree(destination)
+            shutil.copytree(app.path, destination, symlinks=True)
+        except BaseException:
+            if previous:
+                self.data_volume.app_bundles.add(base)
+            raise
         self.data_volume.app_bundles.add(base)
         return container, bundle
 

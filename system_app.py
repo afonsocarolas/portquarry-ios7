@@ -5,14 +5,16 @@
 """Run an iOS application using UIKit's standalone mode."""
 import argparse
 import math
+import signal
 import sys
+import time
 from contextlib import closing, nullcontext
 from pathlib import Path
 
 from emulate import Emulator
 from firmware_profile import CAPABILITIES, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
-from guest_files import GuestFiles, app_paths
+from guest_files import GuestDataVolume, GuestFiles, app_paths
 from guest_input import SYSTEM_EVENT_SERVICE, open_url_event
 from guest_installation import GuestInstallation
 from guest_photo_privacy import PHOTOS_PATH
@@ -31,7 +33,7 @@ PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_frame=False, input_fd=None,
             capabilities=None, guest_args=(), guest_environment=(), pid=42, timeout=120,
             network=False, trust_anchors=(), host_gles1=False, open_url=None, host_openal=False, host_audioqueue=False,
-            battery=Battery()):
+            battery=Battery(), data_dir=None):
     root = root.resolve(strict=True)
     if bundle is not None and system_app is not None:
         raise ValueError('choose either an imported application or a firmware application')
@@ -73,9 +75,8 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
 
     if system_app == PHOTOS_IDENTIFIER and profile != IOS6:
         raise ValueError('Photos requires iPhone3,1 iOS 6.0 (10A403) firmware')
-    if profile == IOS6 and program == PHOTOS_PATH:
-        from guest_files import GuestDataVolume
-        volume_context = closing(GuestDataVolume(root))
+    if data_dir is not None or (profile == IOS6 and program == PHOTOS_PATH):
+        volume_context = closing(GuestDataVolume(root, persistent_directory=data_dir))
     else:
         volume_context = nullcontext()
     with volume_context as volume:
@@ -92,12 +93,39 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
             app.bootstrap_services[service] = 0
         # UIKit provides this mode for running without a SpringBoard event server.
         argv = [program, '-RegisterForSystemEvents', 'YES', *guest_args]
-        if volume is not None:
+        if profile == IOS6 and program == PHOTOS_PATH:
             from guest_photos_session import run_photos_session
             return run_photos_session(app, volume, image, dyld, argv, 120_000_000,
                                       seed_board_capabilities=seed_board_capabilities)
+        if volume is not None:
+            return run_persistent_app(app, image, dyld, argv, seed_board_capabilities)
         return app.run(image, dyld if image.interpreter else None, argv, 120_000_000,
                        seed_board_capabilities=seed_board_capabilities)
+
+
+def run_persistent_app(app, image, dyld, argv, seed_board_capabilities):
+    closing_session = False
+
+    def stop(_signal, _frame):
+        nonlocal closing_session
+        # Finish the current Unicorn slice, then close files and save the
+        # data volume at a Python scheduler boundary.
+        closing_session = True
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        with closing(app.run_steps(image, dyld if image.interpreter else None, argv, 120_000_000,
+                                   seed_board_capabilities=seed_board_capabilities)) as guest:
+            while not closing_session:
+                try:
+                    active = next(guest)
+                except StopIteration as result:
+                    return result.value
+                if not active:
+                    time.sleep(0.005)
+        return 0
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def guest_env_assignment(value):
@@ -118,6 +146,7 @@ def main():
     parser.add_argument('--guest-env', action='append', default=[], type=guest_env_assignment, metavar='NAME=VALUE',
                         help='set an environment variable only in the iOS process')
     parser.add_argument('--network', action='store_true', help='let the iOS app use host TCP and UDP')
+    parser.add_argument('--data-dir', type=Path, help='keep guest app and system data between launches')
     parser.add_argument('--host-gles', '--host-gles1', dest='host_gles1', action='store_true',
                         help='translate supported iOS 6 OpenGL ES calls through macOS CGL')
     parser.add_argument('--host-openal', action='store_true', help='play supported iOS 6 OpenAL effects through macOS')
@@ -157,7 +186,8 @@ def main():
                            pid=args.guest_pid, timeout=args.timeout, network=args.network,
                            trust_anchors=trust_anchors, host_gles1=args.host_gles1, open_url=args.open_url,
                            host_openal=args.host_openal, host_audioqueue=args.host_audioqueue,
-                           battery=Battery(args.battery_level, args.battery_state, args.battery_percentage))
+                           battery=Battery(args.battery_level, args.battery_state, args.battery_percentage),
+                           data_dir=args.data_dir)
     except (OSError, ValueError) as exc:
         print(f'app: {exc}', file=sys.stderr)
         return 125

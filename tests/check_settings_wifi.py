@@ -49,16 +49,19 @@ def wait_for(guest, frame, predicate, label, timeout):
     raise RuntimeError(f'{label} was not observed (guest exit {guest.poll()})')
 
 
-def check(root, output, *, executable=None):
+def check(root, output, *, executable=None, data_dir=None):
     output.mkdir(parents=True, exist_ok=True)
     frame = output / 'live.png'
     frame.unlink(missing_ok=True)
     runner = ([executable, '--system-app'] if executable else
               [sys.executable, Path(__file__).resolve().parents[1] / 'system_app.py'])
     log_path = output / 'guest.log'
+    command = [*runner, '--root', root, '--frame', frame,
+               '--input-stdin', '--network', '--trace', '--timeout', '360']
+    if data_dir is not None:
+        command.extend(['--data-dir', data_dir])
     with log_path.open('wb') as log, subprocess.Popen(
-            [*runner, '--root', root, '--frame', frame,
-             '--input-stdin', '--network', '--trace', '--timeout', '360'],
+            command,
             stdin=subprocess.PIPE, stdout=log, stderr=log) as guest:
         try:
             wait_for(guest, frame, lambda pixels: pixels[282 * ROW_SIZE + 1 + 400 * 3] > 235,
@@ -97,5 +100,6 @@ if __name__ == '__main__':
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--executable', type=Path, help='run an installed PortQuarry launcher')
+    parser.add_argument('--data-dir', type=Path, help='keep guest settings between launches')
     args = parser.parse_args()
-    check(args.root, args.output, executable=args.executable)
+    check(args.root, args.output, executable=args.executable, data_dir=args.data_dir)
