@@ -81,6 +81,26 @@ def check_battery_artwork(low, medium, charging):
         raise ValueError('The stock battery icon did not show a charging lightning bolt')
 
 
+def battery_percentage_glyphs(pixels):
+    glyphs = set()
+    for y in range(10, 31):
+        row = y * ROW_SIZE + 1
+        background = pixels[row + 510 * 3:row + 511 * 3]
+        for x in range(531, 590):
+            rgb = pixels[row + x * 3:row + (x + 1) * 3]
+            if max(abs(color - reference) for color, reference in zip(rgb, background)) >= 55:
+                glyphs.add((x, y))
+    return glyphs
+
+
+def check_battery_percentage(hidden, low, medium):
+    hidden_text, low_text, medium_text = map(battery_percentage_glyphs, (hidden, low, medium))
+    if len(hidden_text) > 30 or min(len(low_text), len(medium_text)) < 200:
+        raise ValueError('The original status bar did not toggle its battery percentage text')
+    if len(low_text ^ medium_text) < 75:
+        raise ValueError('The displayed battery percentage did not change with the configured charge level')
+
+
 if __name__ == '__main__':
     try:
         check(Path(sys.argv[1]))

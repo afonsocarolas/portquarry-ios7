@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from check_settings_frame import ROW_SIZE, decode_retina_frame
+from check_settings_frame import ROW_SIZE, battery_percentage_glyphs, decode_retina_frame
 
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
@@ -117,7 +117,8 @@ def check(root, output, *, executable=None, environment=None):
     runner = ([executable, '--emulate'] if executable else
               [sys.executable, Path(__file__).resolve().parents[1] / 'emulate.py'])
     command = [*runner, '--root', root, '--dyld', root / 'usr/lib/dyld', '--argv0', SPRINGBOARD,
-               '--configured', '--frame', frame, '--input-stdin', '--trace', '--limit', '120000000',
+               '--configured', '--battery-level', '73', '--battery-percentage', '--frame', frame,
+               '--input-stdin', '--trace', '--limit', '120000000',
                '--timeout', str(GUEST_TIMEOUT), root / SPRINGBOARD.lstrip('/')]
     with log_path.open('wb') as log, subprocess.Popen(command, env=environment, stdin=subprocess.PIPE,
                                                      stdout=log, stderr=log) as guest:
@@ -137,10 +138,14 @@ def check(root, output, *, executable=None, environment=None):
             wait_for_lock_state(guest, log_path, b'1')
             before_drag = log_path.stat().st_size
             slide_to_unlock(guest)
-            _, home_screenshot = wait_for_frame(guest, frame, (home,), UNLOCK_TIMEOUT, log_path)
+            home_with_percentage = ('Home with battery percentage',
+                                    lambda pixels: shows_home(pixels) and len(battery_percentage_glyphs(pixels)) >= 200)
+            _, home_screenshot = wait_for_frame(guest, frame, (home_with_percentage,), UNLOCK_TIMEOUT, log_path)
             wait_for_lock_state(guest, log_path, b'0', from_offset=before_drag)
             home_frame.write_bytes(home_screenshot)
-            print('PASS: original iOS 6 SpringBoard unlocked and drew the Home icon grid and dock')
+            if 'IOKit battery properties: 73% unplugged' not in log_path.read_text(errors='replace'):
+                raise RuntimeError(f'SpringBoard did not read the configured battery from IOKit ({log_path})')
+            print('PASS: original iOS 6 SpringBoard unlocked and drew the Home grid, dock and battery percentage')
         finally:
             if guest.poll() is None:
                 guest.terminate()

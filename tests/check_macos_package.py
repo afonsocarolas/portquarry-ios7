@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory, mkdtemp
 
 from check_photos import check as check_photos
 from check_safari_http import check as check_safari
-from check_settings_frame import check as check_settings_frame, check_battery_artwork, read_retina_frame, status_bar_visible
+from check_settings_frame import (
+    check as check_settings_frame, check_battery_artwork, check_battery_percentage, read_retina_frame, status_bar_visible,
+)
 from check_springboard_home import check as check_home
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -70,12 +72,16 @@ def main():
 
 def check_installed_settings(executable, firmware, output, home, environment):
     frames = []
-    for level, state in (('12', 'unplugged'), ('73', 'unplugged'), ('73', 'charging')):
-        frame = output / f'settings-{level}-{state}.png'
+    cases = (('12', 'unplugged', False), ('73', 'unplugged', False), ('73', 'charging', False),
+             ('12', 'charging', True), ('73', 'charging', True))
+    for level, state, show_percentage in cases:
+        flags = ['--battery-percentage'] if show_percentage else []
+        suffix = '-percent' if show_percentage else ''
+        frame = output / f'settings-{level}-{state}{suffix}.png'
         log_path = frame.with_suffix('.log')
         with log_path.open('wb') as log:
             result = subprocess.run([executable, '--system-app', '--root', firmware, '--frame', frame,
-                                     '--battery-level', level, '--battery-state', state, '--timeout', '145',
+                                     '--battery-level', level, '--battery-state', state, *flags, '--timeout', '145',
                                      '--stop-on-frame'], env=environment, cwd=home, stdout=log,
                                     stderr=subprocess.STDOUT, timeout=155)
         if result.returncode != 0:
@@ -86,9 +92,10 @@ def check_installed_settings(executable, firmware, output, home, environment):
         if not status_bar_visible(pixels):
             raise RuntimeError(f'Installed Settings did not draw the clock and battery ({frame})')
         frames.append(pixels)
-    check_battery_artwork(*frames)
-    print('PASS: installed Settings rendered the original clock, 12% and 73% battery fill, and charging artwork',
-          flush=True)
+    low, medium, charging, low_text, medium_text = frames
+    check_battery_artwork(low, medium, charging)
+    check_battery_percentage(charging, low_text, medium_text)
+    print('PASS: installed Settings rendered 12% and 73% battery fill and text, and charging artwork', flush=True)
 
 
 if __name__ == '__main__':
