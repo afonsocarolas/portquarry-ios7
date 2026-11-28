@@ -30,10 +30,16 @@
 
 截图、通过和失败的运行摘要，以及压缩后的来宾日志保存在本机 `~/Library/Application Support/PortQuarry/Builds/0.2.0-home-system-apps-321/Evidence/Photos Cancel Reopen/`。测试完成后已删除 `build/` 内重复输出。
 
+## 当前处理与验证
+
+原版 UIKit 在弹窗过渡时调用 `beginIgnoringInteractionEvents`，此时相簿列表可能已经被渲染出来，但仍不能接收触摸。PortQuarry 以前会在这一阶段调用原版 `CALayer renderInContext:` 抓取整个窗口栈，导致用户和自动测试看见尚不可操作的过渡画面。现在只对已校验的 iOS 6 原版「照片」进程，在屏蔽交互计数不为零时跳过这次窗口栈抓取；UIKit 自己仍继续运行，计数归零后正常提交画面。输入事件、动画时长和其他应用的窗口抓取均未更改。
+
+该处理下，`tests/check_photos.py --cancel-reopen` 在源码启动连续三次通过：首次打开、取消、一次重开、输入 `Q`、保存到原版图库数据库。`tests/check_photos_persistence.py` 通过创建、重启并打开保存的相簿。新构建的 macOS DMG 通过设置电池、Safari HTTP、主屏及照片冒烟测试；直接从 DMG 启动的原版「照片」也通过 `--cancel-reopen`。安装到本机的版本还通过从原版主屏图标打开「照片」的测试。这些结果证明本机 10A403 的所测流程可用，其他相册操作和长期稳定性仍需继续检查。
+
 ## 静态检查边界
 
 原版 `MobileSlideShow`（iOS 6.0 10A403，SHA-256 `0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f`）中，`WAlbumViewController::_addSelectionToNewAlbum:` 调用 `PLCreateAlbumAlertView::albumCreationAlertView` 和 `showWithCompletionHandler:`；该方法的调用者是动作菜单回调，并不能证明它就是相簿列表「+」的入口。对应的照片库框架代码位于旧版 dyld 共享缓存中。`ipsw dyld extract` 无法解析这份缓存（`failed to parse cache ... EOF`），后续改用缓存映射表检查其代码和数据。REA 证据：`ev_772b1e4e0b54c1582f8526f46150f59d886e4ba875cb819a21156cf38c47311c`。
 
 按旧缓存映射表定位 `PhotoLibrary` 的代码和数据后，静态检查到 `PLAbstractLibraryViewController::addAlbum:`（`0x31eb8dc8`）把本地相簿交给 `_addLocalAlbum:`（`0x31eb902c`），后者创建 `PLCreateAlbumAlertView`。该对话框的 `alertView:didDismissWithButtonIndex:`（`0x31eb598c`）在取消时以空标题调用完成回调，随后清除完成回调引用；本地相簿的完成块也清除自身保存的对话框引用。这是代码路径证据，不代表这些调用在失败运行中都执行。REA 证据：`ev_154d5974f26cfbb4eb532dc4204197763e76e78563b33cae2dc710cd06b103f8`、`ev_86a48c52b43c1f5375eb2a1c20c94a922ed55680629fd02213dae190657720c6`、`ev_cefa8da7a8c4edb8552a2dc601bcfa7ba20ae670215f853c710c4125649c904c`。`UIApplication sendEvent:` 的静态代码先执行 `handleEvent:withNewEvent:`，再遍历事件关联的窗口调用 `sendEvent:`；失败轨迹只到应用入口时，可能是事件没有关联窗口，也可能在此前分支被消费，当前记录不能再细分。REA 证据：`ev_147afdf002b309d4ad78debe7eb8d76a26a90fac2ab37c5ab78cfa674fc73acd`。
 
-下一步要观察 UIKit 命中测试、控件动作和取消后窗口的生命周期，区分是否有透明窗口先消费触摸，并单独排查弹框动画/画面更新为何有时停在过渡状态。不要仅因按下时长或重绘频率的单次通过就修改全局输入层。
+后续若再次出现首次触摸失效，要同时记录屏蔽交互计数、UIKit 窗口生命周期和画面抓取时序，区分未解除屏蔽与透明窗口消费事件。还需要覆盖相册删除、照片导入和从主屏启动后的取消重开流程。

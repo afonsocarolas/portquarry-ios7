@@ -3,8 +3,8 @@ import hashlib
 import struct
 import time
 
-from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R5, UC_ARM_REG_R7
+from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R5, UC_ARM_REG_R7
 
 from guest_input import SYSTEM_APP_EVENT_SERVICE
 from guest_photo_privacy import PHOTOS_EXECUTABLES, PHOTOS_PROCESS
@@ -131,6 +131,7 @@ def install_uikit_window_capture(runtime, executable):
     started = False
     original_context = None
     last_frame = float('-inf')
+    photos_application = None
 
     def install(cpu, address, size, data):
         nonlocal started, original_context
@@ -159,6 +160,16 @@ def install_uikit_window_capture(runtime, executable):
     def throttle(cpu, address, size, data):
         nonlocal last_frame
         now = time.monotonic()
+        if visible_windows and photos_application:
+            try:
+                flags, = struct.unpack('<I', cpu.mem_read(photos_application + 0x58, 4))
+            except UcError:
+                flags = 0
+            if (flags >> 17) & 0xf:
+                # UIKit can have a visible Albums frame while its alert window
+                # still blocks interaction. Present only the completed state.
+                cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+                return
         if springboard or visible_windows:
             event_name = runtime.bootstrap_services.get(SYSTEM_APP_EVENT_SERVICE)
             event_port = runtime.receive_rights.get(event_name)
@@ -194,3 +205,8 @@ def install_uikit_window_capture(runtime, executable):
     cpu.hook_add(UC_HOOK_CODE, throttle, begin=callback, end=callback)
     bitmap_ready = stub + (PHOTOS_BITMAP_READY if visible_windows else BITMAP_READY)
     cpu.hook_add(UC_HOOK_CODE, capture, begin=bitmap_ready, end=bitmap_ready)
+    if visible_windows:
+        def identify_application(cpu, address, size, data):
+            nonlocal photos_application
+            photos_application = cpu.reg_read(UC_ARM_REG_R0)
+        cpu.hook_add(UC_HOOK_CODE, identify_application, begin=0x34e04220, end=0x34e04220)
