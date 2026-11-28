@@ -44,6 +44,13 @@ def shows_new_album(pixels):
                and matching_pixels(pixels, bounds, lambda r, g, b: max(r, g, b) < 50) >= 200 for bounds in keys)
 
 
+def shows_typed_title(pixels):
+    # The native text replaces a light gray placeholder and enables the Save button.
+    return (shows_new_album(pixels)
+            and matching_pixels(pixels, (76, 276, 156, 308), lambda r, g, b: max(r, g, b) < 95) >= 100
+            and matching_pixels(pixels, (407, 377, 510, 415), lambda r, g, b: min(r, g, b) > 220) >= 500)
+
+
 def tap(guest, log_path, x, y):
     # Let UIKit receive the down event before sending up. A busy run loop can
     # hold both phases of a host-timed click until the same native receive batch.
@@ -85,6 +92,9 @@ def check(root, output, *, executable=None, environment=None):
             _, screenshot = wait_for_frame(guest, frame, (('settled New Album dialog and keyboard', shows_new_album),),
                                            45, log_path)
             (output / 'new-album.png').write_bytes(screenshot)
+            tap(guest, log_path, 16, 295)
+            _, screenshot = wait_for_frame(guest, frame, (('typed New Album title', shows_typed_title),), 30, log_path)
+            (output / 'typed-title.png').write_bytes(screenshot)
             tap(guest, log_path, 96, 196)
             _, screenshot = wait_for_frame(guest, frame, (('Albums screen after Cancel', shows_empty_albums),), 30,
                                            log_path)
@@ -99,7 +109,7 @@ def check(root, output, *, executable=None, environment=None):
                     guest.wait()
     if guest.returncode != 0:
         raise RuntimeError(f'Photos or assetsd failed before the guest session could close ({log_path})')
-    print('PASS: original Photos showed Albums, New Album and its keyboard, then returned to Albums', flush=True)
+    print('PASS: original Photos entered text with its software keyboard and returned to Albums after Cancel', flush=True)
 
 
 if __name__ == '__main__':
