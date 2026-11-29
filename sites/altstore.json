@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.4.0",
+          "date": "2026-11-28",
+          "size": 11629173,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.4.0/PortQuarry-0.4.0-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "Faster: Settings opens in under half the time and scrolls at several frames a second."
+        },
+        {
           "version": "0.3.0",
           "date": "2026-11-28",
           "size": 11615151,
@@ -38,11 +46,11 @@
           "localizedDescription": "The app now downloads and unpacks the iOS 6 firmware itself."
         }
       ],
-      "version": "0.3.0",
+      "version": "0.4.0",
       "versionDate": "2026-11-28",
-      "versionDescription": "The original lock screen and Home screen: open apps from their icons and go back with the Home button.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.3.0/PortQuarry-0.3.0-iOS-arm64-unsigned.ipa",
-      "size": 11615151
+      "versionDescription": "Faster: Settings opens in under half the time and scrolls at several frames a second.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.4.0/PortQuarry-0.4.0-iOS-arm64-unsigned.ipa",
+      "size": 11629173
     }
   ],
   "news": []

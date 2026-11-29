@@ -30,6 +30,20 @@ _FRAME_GL = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, 
 FOREVER = 10 * 365 * 24 * 3600.0
 
 
+if os.environ.get('PQ_CAPTURE'):
+    # For unattended checks: log how many frames reached the screen in each second that had any.
+    _show, _second = _FRAME, [0, 0]
+
+    def _FRAME(pixels, width, height, stride):  # noqa: N802 - replaces the callback of the same name
+        now = int(time.monotonic())
+        if now != _second[0]:
+            if _second[1]:
+                print(f'frames: {_second[1]} in one second', flush=True)
+            _second[0], _second[1] = now, 0
+        _second[1] += 1
+        _show(pixels, width, height, stride)
+
+
 def deliver_gl(pixels, width, height, red_first):
     """Show an OpenGL readback: rows bottom to top, RGBA or BGRA."""
     _FRAME_GL(ctypes.addressof(pixels), width, height, width * 4, 2 | bool(red_first))
