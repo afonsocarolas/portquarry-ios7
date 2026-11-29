@@ -39,6 +39,16 @@ ADDRESS_BOOK_EXECUTABLES = {
 }
 
 
+# Apps of the firmware whose whole purpose is the address book. They are recognised by where
+# they are installed; the caller checks that the image really is the firmware's own file.
+ADDRESS_BOOK_APPLICATIONS = frozenset(path.encode('ascii') + b'\0' for path in (
+    '/Applications/Contacts~iphone.app/Contacts~iphone',
+    '/Applications/MobilePhone.app/MobilePhone',
+    '/Applications/MobileSMS.app/MobileSMS',
+    '/Applications/MobileMail.app/MobileMail',
+))
+
+
 def guest_privacy_service(path, image):
     if path == SETTINGS_PHOTOS_PROCESS and hashlib.sha256(image).hexdigest() == SETTINGS_PHOTOS_DIGEST:
         return PHOTOS_SERVICE

@@ -8,6 +8,7 @@ from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0
 from guest_fast_paths import install_fast_paths
 from guest_input import SYSTEM_APP_EVENT_SERVICE
 from guest_patterns import install_pattern_tiling
+from guest_system_sounds import install_system_sounds
 from macho import PAGE
 
 IOS6_CACHE_SHA256 = '8f673493487f9964e0327cea51756c04e2780a7ee3616c09448d46dc04abdf74'
@@ -53,6 +54,7 @@ def prepare_ios6_renderer(runtime, cache_path, entry):
     cpu.mem_protect(stub, PAGE, UC_PROT_READ | UC_PROT_EXEC)
     if cache_path is not None:
         install_pattern_tiling(runtime, cache_path)
+        install_system_sounds(runtime, cache_path)
     started = False
     main_context = None
 

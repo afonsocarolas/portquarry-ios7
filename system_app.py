@@ -28,6 +28,7 @@ from macho import read_image
 
 SPRINGBOARD = '/System/Library/CoreServices/SpringBoard.app/SpringBoard'
 SETTINGS = '/Applications/Preferences.app/Preferences'
+MAIL = '/Applications/MobileMail.app/MobileMail'
 PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 
 
@@ -58,6 +59,10 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
                 raise ValueError(f'firmware application not found: {system_app}')
             program = f"{record['Path']}/{record['CFBundleExecutable']}"
         executable = filesystem.path(program)
+    if profile == IOS6 and program == MAIL:
+        # Mail asks the system's network configuration store about reachability as it starts and
+        # does not survive its absence, so it always runs with the virtual network and that store.
+        network = experimental_configd = True
     image = read_image(executable)
     dyld = read_image(root / 'usr/lib/dyld')
 

@@ -68,7 +68,7 @@ from guest_power import (
     Battery, GuestPower, add_battery_arguments,
 )
 from guest_openal import GuestOpenAL
-from guest_photo_privacy import (ASSETSD_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
+from guest_photo_privacy import (ADDRESS_BOOK_APPLICATIONS, ADDRESS_BOOK_SERVICE, ASSETSD_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
                                  GuestPhotoPrivacy, guest_privacy_service, photos_database_write_result)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
@@ -459,6 +459,7 @@ class Emulator:
         self.frame = DisplayFrame(frame_path) if frame_path else None
         self.uikit_window_presents_frames = False
         self.displayed_surface = None
+        self.bundle_identifier = None
         self.touch_down_queued = False
         self.touch_down_taken = None
         self.uikit_frame_pending = False
@@ -645,6 +646,12 @@ class Emulator:
         self.load_device_info()
         self.photo_privacy = None
         service = guest_privacy_service(self.process_path, main.data) if self.firmware == IOS6 else None
+        if service is None and self.firmware == IOS6 and self.process_path in ADDRESS_BOOK_APPLICATIONS:
+            try:
+                if main.path.resolve() == self.guest_path(os.fsdecode(self.process_path[:-1])).resolve():
+                    service = ADDRESS_BOOK_SERVICE
+            except OSError:
+                pass
         if service is not None:
             database_writer = False
             if (self.process_path == ASSETSD_PROCESS
@@ -3367,6 +3374,20 @@ class Emulator:
             self.log(f'IOSurface default framebuffer backing -> 0x{self.default_surface.address:x}')
         return self.default_surface.identifier
 
+    def owns_service(self, name):
+        """True for a service that an app may check in by itself: one named after its own bundle."""
+        if self.bundle_identifier is None:
+            self.bundle_identifier = b''
+            try:
+                with (self.guest_path(os.fsdecode(self.process_path[:-1])).parent / 'Info.plist').open('rb') as source:
+                    identifier = plistlib.load(source).get('CFBundleIdentifier')
+                if isinstance(identifier, str) and identifier.count('.') >= 2:
+                    self.bundle_identifier = identifier.encode()
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                pass
+        identifier = self.bundle_identifier
+        return bool(identifier) and self.process_name != b'SpringBoard' and name.startswith(identifier + b'.')
+
     def show_display_surface(self):
         """Hand the frame sink what the window server last put on the display."""
         surface = self.surfaces.surfaces.get(self.displayed_surface)
@@ -5011,7 +5032,7 @@ class Emulator:
                     payload = NDR + struct.pack('<i', 0)
                 else:
                     payload = NDR + struct.pack('<i', 1103 if valid_right else 4)
-            elif port is None or (message_id == 404 and not port):
+            elif (port is None and not (message_id == 402 and self.owns_service(name))) or (message_id == 404 and not port):
                 payload = NDR + struct.pack('<i', 1102)  # BOOTSTRAP_UNKNOWN_SERVICE
             elif message_id == 402 and port:
                 payload = NDR + struct.pack('<i', 1103)  # BOOTSTRAP_SERVICE_ACTIVE
