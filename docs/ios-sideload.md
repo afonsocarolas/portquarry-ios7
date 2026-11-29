@@ -72,6 +72,20 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 手机不方便下载时，可以在电脑上下载 [iPhone3,1_6.0_10A403_Restore.ipsw](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw)，放进应用在「文件」App 或 Finder 文件共享里的文件夹，应用里会出现 `Install from …` 按钮；也可以点 `Choose a Firmware File…` 直接选择它。`.ipa` 放进其中的 `Apps` 文件夹。
 
+## 设置和问题反馈
+
+首页右上角的齿轮打开设置页：
+
+| 项目 | 说明 |
+| --- | --- |
+| Options | Safari 的起始地址、来宾联网、游戏声音 |
+| Report a Problem… | 在浏览器里打开一个新的 GitHub issue，正文里已经填好应用版本、系统版本、设备型号、内存、温度状态和固件是否装好；上一次运行失败时还带上失败信息。提交之前什么都不会发出，需要 GitHub 账号 |
+| Discord、Telegram | 提问、随手反馈、看新版本消息 |
+
+- GitHub issues : https://github.com/atomsprout/portquarry/issues
+- Discord : https://discord.gg/eGzEaP6TzR
+- Telegram : https://t.me/atomsprout
+
 ## 常见问题
 
 | 现象 | 处理 |

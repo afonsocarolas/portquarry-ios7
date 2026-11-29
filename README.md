@@ -62,6 +62,13 @@ SpringBoard、launchd 和各应用分别运行在独立的来宾进程环境里�
 | 解锁后 SpringBoard 在后台自动启动邮件，把它当成了前台应用 | 后台挂起式的启动请求一律回报失败（`guest_workspace.py`） |
 | 相机启动后退出，没有取景画面，也拍不了照 | 相机和「照片」一样与原版图库守护进程一起运行；宿主提供画面，来宾在自己的主线程上被告知预览已开始并把画面放进取景层；快门改为把当前画面交给原版图库保存（`guest_camera.py`）。为此内核层补了：对已有内存创建内存对象、把大消息和内存对象转交给图库守护进程、`link()`、扩展属性、`open()` 的加锁标志、带地址提示的 `mmap`、映射到文件末页的共享映射 |
 
+## 反馈
+
+iOS 应用首页右上角的齿轮里有 `Report a Problem…`：它在浏览器里打开一个新的 issue，并填好应用版本、系统版本、设备型号和固件状态。也可以直接到下面这些地方：
+
+- [GitHub issues](https://github.com/atomsprout/portquarry/issues)：不能用、崩溃、卡住这类问题
+- [Discord](https://discord.gg/eGzEaP6TzR) 和 [Telegram](https://t.me/atomsprout)：提问、随手反馈、新版本消息
+
 ## macOS 本地测试包
 
 在 Apple Silicon Mac 上运行 `make macos-package`，构建可拖入「应用程序」的 DMG。包内带有运行所需的 Python 和项目自己的 ARMv7 解释器。使用时自行提供原版固件。构建方式、启动入口和验证步骤见 [macOS 安装包说明](docs/macos-install.md)。

@@ -52,7 +52,7 @@ uv run --script cpu/tools/shadow/summarize.py /tmp/shadow
 | Unicorn 2.1.4 | 约 24 秒 | 其中约 22 秒在 Unicorn 内 |
 | 解释器 | 约 7 秒 | 解释器内约 6.2 秒，约 125 MIPS；解码缓存未命中 250 万次 |
 
-0.4 之后的数字（同一台 Mac，「设置」启动）：
+进一步优化之后的数字（同一台 Mac，「设置」启动）：
 
 | 改动 | 结果 |
 | --- | --- |

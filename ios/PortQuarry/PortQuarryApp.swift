@@ -116,12 +116,6 @@ struct LauncherView: View {
                         Text(pickerError).font(.footnote).foregroundStyle(.red)
                     }
                 }
-                Section("Options") {
-                    TextField("Safari address", text: $safariAddress)
-                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Toggle("Guest network access", isOn: $network)
-                    Toggle("Game sound", isOn: $sound)
-                }
                 if case .failed(let message) = session.phase {
                     Section("Last session") { Text(message).font(.footnote).foregroundStyle(.red) }
                 }
@@ -130,6 +124,15 @@ struct LauncherView: View {
                 }
             }
             .navigationTitle("PortQuarry")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink {
+                        SettingsView()
+                    } label: {
+                        Label("Settings", systemImage: "gearshape")
+                    }
+                }
+            }
             // Archives and .ipa files have no reliable uniform types, so any file can be picked.
             .fileImporter(isPresented: $showsPicker, allowedContentTypes: [.item]) { result in
                 pickerError = nil
