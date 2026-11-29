@@ -258,7 +258,19 @@ def run_guest(command, input_fd):
         from home_session import HomeSession
 
         home_title = command.get('title', 'Guest')
-        session = HomeSession(root, _FRAME, deliver_gl=deliver_gl, apps=command.get('apps', ()), data_dir=data_dir,
+        show_gl = deliver_gl
+        if os.environ.get('PQ_AUTOPLAY') == 'flappy' and os.environ.get('PQ_INPUT_WRITE_FD'):
+            # The pilot reads frames in the guest's layout; games opened from the Home screen hand over
+            # OpenGL readbacks, so each one is turned around for it first.
+            from guest_gles import GuestGLES
+
+            pilot = FlappyPilot(int(os.environ['PQ_INPUT_WRITE_FD']))
+
+            def show_gl(pixels, width, height, red_first):
+                rows = bytes(GuestGLES.retina_pixels(bytes(pixels), width, height, swap=red_first))
+                pilot.frame(rows, width * 2, height * 2, width * 8)
+                deliver_gl(pixels, width, height, red_first)
+        session = HomeSession(root, _FRAME, deliver_gl=show_gl, apps=command.get('apps', ()), data_dir=data_dir,
                               network=bool(command.get('network')), sound=bool(command.get('sound')),
                               on_title=lambda title: status('running', title=title or home_title),
                               hibernation=command.get('hibernation'),
