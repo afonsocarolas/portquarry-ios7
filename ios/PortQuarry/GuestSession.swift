@@ -46,6 +46,8 @@ final class GuestSession: ObservableObject {
             .appendingPathComponent("Home/springboard.saved")
     }
     private var homeCanBeSaved = false
+    /// Whether the guest that runs or last ran is the Home screen session, rather than one app by itself.
+    private(set) var runsHome = false
     private var awayTask = UIBackgroundTaskIdentifier.invalid
 
     private var awayWork: DispatchWorkItem?
@@ -260,6 +262,7 @@ final class GuestSession: ObservableObject {
     func runHome(network: Bool, sound: Bool) {
         guard let firmware else { return }
         image = nil
+        runsHome = true
         var command: [String: Any] = ["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path,
                                       "network": network, "sound": sound, "apps": applications.map(\.path),
                                       "data_dir": dataDirectory.path]
@@ -277,6 +280,7 @@ final class GuestSession: ObservableObject {
     func runSettings(network: Bool) {
         guard let firmware else { return }
         image = nil
+        runsHome = false
         send(["action": "run", "title": "Settings", "firmware": firmware.path, "network": network,
               "data_dir": dataDirectory.path])
     }
@@ -284,6 +288,7 @@ final class GuestSession: ObservableObject {
     func runSystemApp(_ identifier: String, title: String, network: Bool, url: String? = nil) {
         guard let firmware else { return }
         image = nil
+        runsHome = false
         var command: [String: Any] = ["action": "run", "title": title, "firmware": firmware.path, "system_app": identifier,
                                       "network": network, "data_dir": dataDirectory.path]
         if let url { command["url"] = url }
@@ -293,6 +298,7 @@ final class GuestSession: ObservableObject {
     func runApplication(_ url: URL, network: Bool, sound: Bool) {
         guard let firmware else { return }
         image = nil
+        runsHome = false
         send(["action": "run", "title": url.deletingPathExtension().lastPathComponent, "firmware": firmware.path,
               "app": url.path, "network": network, "sound": sound, "data_dir": dataDirectory.path])
     }

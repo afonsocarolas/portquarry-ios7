@@ -264,6 +264,8 @@ struct FirmwareControls: View {
 
 struct ScreenView: View {
     @EnvironmentObject private var session: GuestSession
+    @AppStorage("guestNetwork") private var network = false
+    @AppStorage("sound") private var sound = true
     let title: String
     @Binding var showsSettings: Bool
     private let guestSize = CGSize(width: 320, height: 480)
@@ -297,8 +299,13 @@ struct ScreenView: View {
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             }
             Button {
-                session.button("home", down: true)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { session.button("home", down: false) }
+                if session.runsHome {
+                    session.button("home", down: true)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { session.button("home", down: false) }
+                } else {
+                    // An app opened by itself has no SpringBoard to go back to: the button opens the Home screen.
+                    session.switchTo { session.runHome(network: network, sound: sound) }
+                }
             } label: {
                 Image(systemName: "square").font(.title2).frame(width: 64, height: 64)
                     .overlay(Circle().stroke(.secondary, lineWidth: 2))
