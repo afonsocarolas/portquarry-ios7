@@ -72,6 +72,15 @@ _MESSAGES = {
 }
 
 
+# PQ_CPU_STATS=1 prints the interpreter's throughput when the process exits.
+_STATS = [0.0, 0] if os.environ.get('PQ_CPU_STATS') else None
+if _STATS is not None:
+    import atexit
+
+    atexit.register(lambda: print(f'interpreter: {_STATS[1]} instructions in {_STATS[0]:.2f} s, '
+                                  f'{_STATS[1] / max(_STATS[0], 1e-9) / 1e6:.1f} MIPS', file=sys.stderr))
+
+
 class UcError(Exception):
     def __init__(self, errno, detail=None):
         self.errno = errno
@@ -358,7 +367,13 @@ class Uc:
         while True:
             budget = min(remaining, _SLICE) if deadline is not None else remaining
             before = _lib.pq_executed(cpu)
-            reason = _lib.pq_run(cpu, budget, until)
+            if _STATS is None:
+                reason = _lib.pq_run(cpu, budget, until)
+            else:
+                started = time.perf_counter()
+                reason = _lib.pq_run(cpu, budget, until)
+                _STATS[0] += time.perf_counter() - started
+                _STATS[1] += _lib.pq_executed(cpu) - before
             remaining -= _lib.pq_executed(cpu) - before
             if self._pending_error is not None:
                 error, self._pending_error = self._pending_error, None

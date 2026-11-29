@@ -81,6 +81,21 @@ pub enum Op {
     Mcr,
     /// VFP and Advanced SIMD; `imm` carries the instruction in its ARM encoding.
     Simd,
+    // The commonest forms of `Dp`, `Load` and `Store`, picked out when an instruction enters the
+    // decode cache. None of them involves the PC, a shift, write-back or (except the compares) flags.
+    MovReg,
+    MovImm,
+    AddReg,
+    AddImm,
+    SubImm,
+    /// The same three with flags, set as `Inst::s` says.
+    MovImmFlags,
+    AddImmFlags,
+    SubImmFlags,
+    CmpReg,
+    CmpImm,
+    LoadWord,
+    StoreWord,
 }
 
 pub const DP_AND: u8 = 0;

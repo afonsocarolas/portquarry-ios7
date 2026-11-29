@@ -146,6 +146,36 @@ fn add_with_carry(x: u32, y: u32, carry: bool) -> (u32, bool, bool) {
     (result, wide >> 32 != 0, overflow)
 }
 
+/// Rewrites the commonest instruction forms into ops that `Cpu::step` runs without the general
+/// decoding of operands. The meaning of the instruction does not change.
+pub fn specialize(mut i: Inst) -> Inst {
+    match i.op {
+        Op::Dp => {
+            let register = i.k == K_SHIFT_IMM && i.rs == SH_LSL && i.b == 0 && i.rm != 15;
+            let immediate = i.k == K_IMM;
+            let op = match i.a {
+                DP_MOV if i.s == S_NO && i.rd != 15 && register => Op::MovReg,
+                DP_MOV if i.s == S_NO && i.rd != 15 && immediate => Op::MovImm,
+                DP_ADD if i.s == S_NO && i.rd != 15 && i.rn != 15 && register => Op::AddReg,
+                DP_ADD if i.s == S_NO && i.rd != 15 && i.rn != 15 && immediate => Op::AddImm,
+                DP_SUB if i.s == S_NO && i.rd != 15 && i.rn != 15 && immediate => Op::SubImm,
+                DP_MOV if i.rd != 15 && immediate => Op::MovImmFlags,
+                DP_ADD if i.rd != 15 && i.rn != 15 && immediate => Op::AddImmFlags,
+                DP_SUB if i.rd != 15 && i.rn != 15 && immediate => Op::SubImmFlags,
+                DP_CMP if i.s == S_YES && i.rn != 15 && register => Op::CmpReg,
+                DP_CMP if i.s == S_YES && i.rn != 15 && immediate => Op::CmpImm,
+                _ => Op::Dp,
+            };
+            i.op = op;
+        }
+        Op::Load | Op::Store if i.a == LS_WORD && i.f == F_INDEX | F_ADD && i.rd != 15 && i.rn != 15 => {
+            i.op = if i.op == Op::Load { Op::LoadWord } else { Op::StoreWord };
+        }
+        _ => {}
+    }
+    i
+}
+
 #[inline(always)]
 pub fn shift_c(value: u32, kind: u8, amount: u32, carry: bool) -> (u32, bool) {
     if kind == SH_RRX {
@@ -318,7 +348,88 @@ impl Cpu {
             cond = i.cond;
         }
         if cond >= 14 || self.condition(cond) {
-            if let Err(trap) = self.execute(i) {
+            let (rd, rn, rm) = (i.rd as usize & 15, i.rn as usize & 15, i.rm as usize & 15);
+            let outcome = match i.op {
+                Op::MovReg => {
+                    self.st.r[rd] = self.st.r[rm];
+                    Ok(())
+                }
+                Op::MovImm => {
+                    self.st.r[rd] = i.imm;
+                    Ok(())
+                }
+                Op::AddReg => {
+                    self.st.r[rd] = self.st.r[rn].wrapping_add(self.st.r[rm]);
+                    Ok(())
+                }
+                Op::AddImm => {
+                    self.st.r[rd] = self.st.r[rn].wrapping_add(i.imm);
+                    Ok(())
+                }
+                Op::SubImm => {
+                    self.st.r[rd] = self.st.r[rn].wrapping_sub(i.imm);
+                    Ok(())
+                }
+                Op::MovImmFlags => {
+                    self.st.r[rd] = i.imm;
+                    if i.s == S_YES || !self.in_it {
+                        self.set_nz(i.imm);
+                        // A rotated immediate carries its top bit out; `b` records whether one was.
+                        if i.b != 0 {
+                            self.st.c = i.b != 1;
+                        }
+                    }
+                    Ok(())
+                }
+                Op::AddImmFlags | Op::SubImmFlags => {
+                    let (result, carry, overflow) = if i.op == Op::AddImmFlags {
+                        add_with_carry(self.st.r[rn], i.imm, false)
+                    } else {
+                        add_with_carry(self.st.r[rn], !i.imm, true)
+                    };
+                    self.st.r[rd] = result;
+                    if i.s == S_YES || !self.in_it {
+                        self.set_nz(result);
+                        self.st.c = carry;
+                        self.st.v = overflow;
+                    }
+                    Ok(())
+                }
+                Op::B => {
+                    let ahead = if self.st.thumb { 4 } else { 8 };
+                    self.branch_to(pc.wrapping_add(ahead).wrapping_add(i.imm));
+                    Ok(())
+                }
+                Op::It => {
+                    self.st.it = i.imm as u8;
+                    Ok(())
+                }
+                Op::Movw => {
+                    self.st.r[rd] = i.imm;
+                    Ok(())
+                }
+                Op::CmpReg | Op::CmpImm => {
+                    let operand = if i.op == Op::CmpReg { self.st.r[rm] } else { i.imm };
+                    let (result, carry, overflow) = add_with_carry(self.st.r[rn], !operand, true);
+                    self.set_nz(result);
+                    self.st.c = carry;
+                    self.st.v = overflow;
+                    Ok(())
+                }
+                Op::LoadWord => match self.mem.read32(self.st.r[rn].wrapping_add(i.imm)) {
+                    Ok(value) => {
+                        self.st.r[rd] = value;
+                        Ok(())
+                    }
+                    Err(fault) => Err(Trap::Fault(fault)),
+                },
+                Op::StoreWord => {
+                    let value = self.st.r[rd];
+                    self.mem.write32(self.st.r[rn].wrapping_add(i.imm), value).map_err(Trap::Fault)
+                }
+                _ => self.execute(i),
+            };
+            if let Err(trap) = outcome {
                 match trap {
                     Trap::Svc => self.st.r[15] = self.npc,
                     _ => self.st.it = it,
@@ -330,52 +441,61 @@ impl Cpu {
         Ok(())
     }
 
-    pub fn run(&mut self, mut budget: u64, until: u32) -> Stop {
+    pub fn run(&mut self, budget: u64, until: u32) -> Stop {
         self.stop_requested = false;
         let check_breaks = !self.breaks.is_empty();
-        loop {
-            if budget == 0 {
-                return Stop::Count;
+        let mut left = budget;
+        // The page of the instructions being run, once it is known to hold no break address.
+        let mut clear_page = u32::MAX;
+        let stop = loop {
+            if left == 0 {
+                break Stop::Count;
             }
             let pc = self.st.r[15];
             if pc == until {
-                return Stop::Until;
+                break Stop::Until;
             }
-            if check_breaks && self.break_pages[(pc >> (PAGE_SHIFT + 6)) as usize] >> (pc >> PAGE_SHIFT & 63) & 1 != 0 {
-                if !self.skip_break && self.breaks.contains(&pc) {
-                    return Stop::Break;
+            if pc >> PAGE_SHIFT != clear_page {
+                if check_breaks && self.break_pages[(pc >> (PAGE_SHIFT + 6)) as usize] >> (pc >> PAGE_SHIFT & 63) & 1 != 0 {
+                    if !self.skip_break && self.breaks.contains(&pc) {
+                        break Stop::Break;
+                    }
+                } else {
+                    clear_page = pc >> PAGE_SHIFT;
                 }
+                self.skip_break = false;
             }
-            self.skip_break = false;
             let key = pc | self.st.thumb as u32;
             let index = (pc >> 1) as usize & ((1 << CACHE_BITS) - 1);
             let epoch = self.mem.code_epoch as u32;
-            let cached = self.cache[index];
+            let cached = unsafe { self.cache.get_unchecked(index) };
             let inst = if cached.key == key && cached.epoch == epoch {
                 cached.inst
             } else {
                 let inst = match self.fetch() {
                     Ok(inst) => inst,
-                    Err(trap) => return self.trap(trap),
+                    Err(trap) => break self.trap(trap),
                 };
                 self.cache_misses += 1;
                 // Writes to these pages now take the slow path, which bumps the epoch.
                 self.mem.set_page_flag(pc, inst.len as u64, CODE, true);
+                let inst = specialize(inst);
                 self.cache[index] = Cached { key, epoch, inst };
                 inst
             };
             if let Err(trap) = self.step(&inst) {
                 if matches!(trap, Trap::Svc) {
-                    self.executed += 1;
+                    left -= 1;
                 }
-                return self.trap(trap);
+                break self.trap(trap);
             }
-            budget -= 1;
-            self.executed += 1;
+            left -= 1;
             if self.stop_requested {
-                return Stop::Requested;
+                break Stop::Requested;
             }
-        }
+        };
+        self.executed += budget - left;
+        stop
     }
 
     fn trap(&mut self, trap: Trap) -> Stop {
@@ -409,12 +529,12 @@ impl Cpu {
                     _ => self.mem.read16(address)? as i16 as u32,
                 };
                 if i.f & F_WBACK != 0 {
-                    self.st.r[i.rn as usize] = moved;
+                    self.st.r[i.rn as usize & 15] = moved;
                 }
                 if i.rd == 15 {
                     self.bx_write(value);
                 } else {
-                    self.st.r[i.rd as usize] = value;
+                    self.st.r[i.rd as usize & 15] = value;
                 }
             }
             Op::Store => {
@@ -427,7 +547,7 @@ impl Cpu {
                     _ => self.mem.write16(address, value as u16)?,
                 }
                 if i.f & F_WBACK != 0 {
-                    self.st.r[i.rn as usize] = moved;
+                    self.st.r[i.rn as usize & 15] = moved;
                 }
             }
             Op::Ldrd => {
@@ -436,9 +556,9 @@ impl Cpu {
                 let low = self.mem.read32(address)?;
                 let high = self.mem.read32(address.wrapping_add(4))?;
                 if i.f & F_WBACK != 0 {
-                    self.st.r[i.rn as usize] = moved;
+                    self.st.r[i.rn as usize & 15] = moved;
                 }
-                self.st.r[i.rd as usize] = low;
+                self.st.r[i.rd as usize & 15] = low;
                 self.st.r[i.rs as usize & 15] = high;
             }
             Op::Strd => {
@@ -449,12 +569,12 @@ impl Cpu {
                 self.mem.write32(address, low)?;
                 self.mem.write32(address.wrapping_add(4), high)?;
                 if i.f & F_WBACK != 0 {
-                    self.st.r[i.rn as usize] = moved;
+                    self.st.r[i.rn as usize & 15] = moved;
                 }
             }
             Op::Ldm => {
                 let count = i.imm.count_ones();
-                let base = self.st.r[i.rn as usize];
+                let base = self.st.r[i.rn as usize & 15];
                 let mut address = match i.a {
                     1 => base,
                     3 => base.wrapping_add(4),
@@ -471,7 +591,7 @@ impl Cpu {
                     }
                 }
                 if i.f & F_WBACK != 0 {
-                    self.st.r[i.rn as usize] = if i.a & 1 != 0 { base.wrapping_add(4 * count) } else { base.wrapping_sub(4 * count) };
+                    self.st.r[i.rn as usize & 15] = if i.a & 1 != 0 { base.wrapping_add(4 * count) } else { base.wrapping_sub(4 * count) };
                 }
                 used = 0;
                 for register in 0..15 {
@@ -486,7 +606,7 @@ impl Cpu {
             }
             Op::Stm => {
                 let count = i.imm.count_ones();
-                let base = self.st.r[i.rn as usize];
+                let base = self.st.r[i.rn as usize & 15];
                 let mut address = match i.a {
                     1 => base,
                     3 => base.wrapping_add(4),
@@ -501,7 +621,7 @@ impl Cpu {
                     }
                 }
                 if i.f & F_WBACK != 0 {
-                    self.st.r[i.rn as usize] = if i.a & 1 != 0 { base.wrapping_add(4 * count) } else { base.wrapping_sub(4 * count) };
+                    self.st.r[i.rn as usize & 15] = if i.a & 1 != 0 { base.wrapping_add(4 * count) } else { base.wrapping_sub(4 * count) };
                 }
             }
             Op::B => {
@@ -536,7 +656,7 @@ impl Cpu {
                 self.bx_write(target);
             }
             Op::Cbz => {
-                if (self.st.r[i.rn as usize] == 0) != (i.a != 0) {
+                if (self.st.r[i.rn as usize & 15] == 0) != (i.a != 0) {
                     let target = self.reg(15).wrapping_add(i.imm);
                     self.branch_to(target);
                 }
@@ -554,19 +674,19 @@ impl Cpu {
             }
             Op::It => self.st.it = i.imm as u8,
             Op::Nop => {}
-            Op::Movw => self.st.r[i.rd as usize] = i.imm,
+            Op::Movw => self.st.r[i.rd as usize & 15] = i.imm,
             Op::Movt => {
-                let register = &mut self.st.r[i.rd as usize];
+                let register = &mut self.st.r[i.rd as usize & 15];
                 *register = (*register & 0xffff) | i.imm << 16;
             }
             Op::Adr => {
                 let base = self.reg(15) & !3;
-                self.st.r[i.rd as usize] = if i.f & F_ADD != 0 { base.wrapping_add(i.imm) } else { base.wrapping_sub(i.imm) };
+                self.st.r[i.rd as usize & 15] = if i.f & F_ADD != 0 { base.wrapping_add(i.imm) } else { base.wrapping_sub(i.imm) };
             }
             Op::Extend => {
                 let rotated = self.reg(i.rm).rotate_right(i.b as u32);
-                let addend = if i.rn == 15 { 0 } else { self.st.r[i.rn as usize] };
-                self.st.r[i.rd as usize] = match i.a {
+                let addend = if i.rn == 15 { 0 } else { self.st.r[i.rn as usize & 15] };
+                self.st.r[i.rd as usize & 15] = match i.a {
                     EXT_SXTH => addend.wrapping_add(rotated as i16 as u32),
                     EXT_UXTH => addend.wrapping_add(rotated & 0xffff),
                     EXT_SXTB => addend.wrapping_add(rotated as i8 as u32),
@@ -583,26 +703,26 @@ impl Cpu {
             }
             Op::Mul => {
                 let result = self.reg(i.rn).wrapping_mul(self.reg(i.rm));
-                self.st.r[i.rd as usize] = result;
+                self.st.r[i.rd as usize & 15] = result;
                 if i.s == S_YES || (i.s == S_OUTSIDE_IT && !self.in_it) {
                     self.set_nz(result);
                 }
             }
             Op::Mla => {
                 let result = self.reg(i.rn).wrapping_mul(self.reg(i.rm)).wrapping_add(self.reg(i.rs));
-                self.st.r[i.rd as usize] = result;
+                self.st.r[i.rd as usize & 15] = result;
                 if i.s == S_YES {
                     self.set_nz(result);
                 }
             }
             Op::Mls => {
                 let result = self.reg(i.rs).wrapping_sub(self.reg(i.rn).wrapping_mul(self.reg(i.rm)));
-                self.st.r[i.rd as usize] = result;
+                self.st.r[i.rd as usize & 15] = result;
             }
             Op::Umull | Op::Umlal | Op::Smull | Op::Smlal | Op::Umaal => {
                 let x = self.reg(i.rn);
                 let y = self.reg(i.rm);
-                let high = self.st.r[i.rd as usize];
+                let high = self.st.r[i.rd as usize & 15];
                 let low = self.st.r[i.rs as usize & 15];
                 let accumulator = (high as u64) << 32 | low as u64;
                 let result = match i.op {
@@ -612,41 +732,41 @@ impl Cpu {
                     Op::Smlal => (x as i32 as i64 * y as i32 as i64).wrapping_add(accumulator as i64) as u64,
                     _ => x as u64 * y as u64 + high as u64 + low as u64,
                 };
-                self.st.r[i.rd as usize] = (result >> 32) as u32;
+                self.st.r[i.rd as usize & 15] = (result >> 32) as u32;
                 self.st.r[i.rs as usize & 15] = result as u32;
                 if i.s == S_YES {
                     self.st.n = result >> 63 != 0;
                     self.st.z = result == 0;
                 }
             }
-            Op::Clz => self.st.r[i.rd as usize] = self.reg(i.rm).leading_zeros(),
-            Op::Rbit => self.st.r[i.rd as usize] = self.reg(i.rm).reverse_bits(),
-            Op::Rev => self.st.r[i.rd as usize] = self.reg(i.rm).swap_bytes(),
+            Op::Clz => self.st.r[i.rd as usize & 15] = self.reg(i.rm).leading_zeros(),
+            Op::Rbit => self.st.r[i.rd as usize & 15] = self.reg(i.rm).reverse_bits(),
+            Op::Rev => self.st.r[i.rd as usize & 15] = self.reg(i.rm).swap_bytes(),
             Op::Rev16 => {
                 let value = self.reg(i.rm);
-                self.st.r[i.rd as usize] = (value >> 8 & 0x00ff_00ff) | (value & 0x00ff_00ff) << 8;
+                self.st.r[i.rd as usize & 15] = (value >> 8 & 0x00ff_00ff) | (value & 0x00ff_00ff) << 8;
             }
             Op::Revsh => {
                 let value = self.reg(i.rm);
-                self.st.r[i.rd as usize] = (value as u16).swap_bytes() as i16 as u32;
+                self.st.r[i.rd as usize & 15] = (value as u16).swap_bytes() as i16 as u32;
             }
             Op::Bfc => {
                 let mask = ((1u64 << i.b) - 1) as u32;
-                self.st.r[i.rd as usize] &= !(mask << i.a);
+                self.st.r[i.rd as usize & 15] &= !(mask << i.a);
             }
             Op::Bfi => {
                 let mask = ((1u64 << i.b) - 1) as u32;
                 let value = self.reg(i.rn) & mask;
-                let register = &mut self.st.r[i.rd as usize];
+                let register = &mut self.st.r[i.rd as usize & 15];
                 *register = (*register & !(mask << i.a)) | value << i.a;
             }
             Op::Ubfx => {
                 let mask = ((1u64 << i.b) - 1) as u32;
-                self.st.r[i.rd as usize] = self.reg(i.rn) >> i.a & mask;
+                self.st.r[i.rd as usize & 15] = self.reg(i.rn) >> i.a & mask;
             }
             Op::Sbfx => {
                 let shift = 32 - i.b as u32;
-                self.st.r[i.rd as usize] = (((self.reg(i.rn) >> i.a) << shift) as i32 >> shift) as u32;
+                self.st.r[i.rd as usize & 15] = (((self.reg(i.rn) >> i.a) << shift) as i32 >> shift) as u32;
             }
             Op::Svc => return Err(Trap::Svc),
             Op::Bkpt => return Err(Trap::Bkpt),
@@ -720,7 +840,7 @@ impl Cpu {
                 }
                 return Ok(());
             }
-            self.st.r[i.rd as usize] = result;
+            self.st.r[i.rd as usize & 15] = result;
         }
         if set_flags {
             self.set_nz(result);
@@ -754,7 +874,7 @@ impl Cpu {
                 self.st.excl_addr = address;
                 self.st.excl_value = value;
                 self.st.excl_valid = true;
-                self.st.r[i.rd as usize] = value as u32;
+                self.st.r[i.rd as usize & 15] = value as u32;
                 if i.a == LS_DUAL {
                     self.st.r[i.rs as usize & 15] = (value >> 32) as u32;
                 }
@@ -794,10 +914,10 @@ impl Cpu {
                     }
                 }
                 self.st.excl_valid = false;
-                self.st.r[i.rd as usize] = status;
+                self.st.r[i.rd as usize & 15] = status;
             }
             Op::Clrex => self.st.excl_valid = false,
-            Op::Mrs => self.st.r[i.rd as usize] = self.st.apsr() | 0x10,
+            Op::Mrs => self.st.r[i.rd as usize & 15] = self.st.apsr() | 0x10,
             Op::Msr => {
                 let value = if i.rn == 0xff { i.imm } else { self.reg(i.rn) };
                 self.st.set_apsr(value, i.a & 2 != 0, i.a & 1 != 0);
@@ -814,7 +934,7 @@ impl Cpu {
                 if i.rd == 15 {
                     return Err(Trap::Unimplemented);
                 }
-                self.st.r[i.rd as usize] = value;
+                self.st.r[i.rd as usize & 15] = value;
             }
             Op::Mcr => {
                 if i.rs != 15 || i.a != 0 {
@@ -829,21 +949,21 @@ impl Cpu {
             Op::Smulxy | Op::Smlaxy => {
                 let product = Self::half(self.reg(i.rn), i.a & 1 != 0).wrapping_mul(Self::half(self.reg(i.rm), i.a & 2 != 0));
                 if i.op == Op::Smulxy {
-                    self.st.r[i.rd as usize] = product as u32;
+                    self.st.r[i.rd as usize & 15] = product as u32;
                 } else {
                     let (result, overflow) = product.overflowing_add(self.reg(i.rs) as i32);
                     self.st.q |= overflow;
-                    self.st.r[i.rd as usize] = result as u32;
+                    self.st.r[i.rd as usize & 15] = result as u32;
                 }
             }
             Op::Smulwy | Op::Smlawy => {
                 let product = ((self.reg(i.rn) as i32 as i64 * Self::half(self.reg(i.rm), i.a & 2 != 0) as i64) >> 16) as i32;
                 if i.op == Op::Smulwy {
-                    self.st.r[i.rd as usize] = product as u32;
+                    self.st.r[i.rd as usize & 15] = product as u32;
                 } else {
                     let (result, overflow) = product.overflowing_add(self.reg(i.rs) as i32);
                     self.st.q |= overflow;
-                    self.st.r[i.rd as usize] = result as u32;
+                    self.st.r[i.rd as usize & 15] = result as u32;
                 }
             }
             Op::Smlalxy | Op::Smlald => {
@@ -861,9 +981,9 @@ impl Cpu {
                         low + high
                     }
                 };
-                let accumulator = ((self.st.r[i.rd as usize] as u64) << 32 | self.st.r[i.rs as usize & 15] as u64) as i64;
+                let accumulator = ((self.st.r[i.rd as usize & 15] as u64) << 32 | self.st.r[i.rs as usize & 15] as u64) as i64;
                 let result = accumulator.wrapping_add(product) as u64;
-                self.st.r[i.rd as usize] = (result >> 32) as u32;
+                self.st.r[i.rd as usize & 15] = (result >> 32) as u32;
                 self.st.r[i.rs as usize & 15] = result as u32;
             }
             Op::Smuad | Op::Smlad => {
@@ -878,7 +998,7 @@ impl Cpu {
                 if result != result as i32 as i64 {
                     self.st.q = true;
                 }
-                self.st.r[i.rd as usize] = result as u32;
+                self.st.r[i.rd as usize & 15] = result as u32;
             }
             Op::Smmul | Op::Smmla => {
                 let product = self.reg(i.rn) as i32 as i64 * self.reg(i.rm) as i32 as i64;
@@ -895,7 +1015,7 @@ impl Cpu {
                 if i.a & 1 != 0 {
                     result = result.wrapping_add(0x8000_0000);
                 }
-                self.st.r[i.rd as usize] = (result >> 32) as u32;
+                self.st.r[i.rd as usize & 15] = (result >> 32) as u32;
             }
             Op::Usad8 | Op::Usada8 => {
                 let x = self.reg(i.rn).to_le_bytes();
@@ -904,18 +1024,18 @@ impl Cpu {
                 for lane in 0..4 {
                     sum = sum.wrapping_add((x[lane] as i32 - y[lane] as i32).unsigned_abs());
                 }
-                self.st.r[i.rd as usize] = sum;
+                self.st.r[i.rd as usize & 15] = sum;
             }
             Op::Pkh => {
                 let operand = shift_c(self.reg(i.rm), i.rs, i.b as u32, self.st.c).0;
                 let rn = self.reg(i.rn);
-                self.st.r[i.rd as usize] = if i.a != 0 { (rn & 0xffff_0000) | (operand & 0xffff) } else { (rn & 0xffff) | (operand & 0xffff_0000) };
+                self.st.r[i.rd as usize & 15] = if i.a != 0 { (rn & 0xffff_0000) | (operand & 0xffff) } else { (rn & 0xffff) | (operand & 0xffff_0000) };
             }
             Op::Ssat | Op::Usat => {
                 let operand = shift_c(self.reg(i.rn), i.rs, i.b as u32, self.st.c).0 as i32 as i64;
                 let (result, saturated) = if i.op == Op::Ssat { signed_sat(operand, i.imm + 1) } else { unsigned_sat(operand, i.imm) };
                 self.st.q |= saturated;
-                self.st.r[i.rd as usize] = result;
+                self.st.r[i.rd as usize & 15] = result;
             }
             Op::Ssat16 | Op::Usat16 => {
                 let value = self.reg(i.rn);
@@ -926,7 +1046,7 @@ impl Cpu {
                     self.st.q |= saturated;
                     result |= (part & 0xffff) << (16 * lane);
                 }
-                self.st.r[i.rd as usize] = result;
+                self.st.r[i.rd as usize & 15] = result;
             }
             Op::Qadd => {
                 let x = self.reg(i.rm) as i32 as i64;
@@ -938,7 +1058,7 @@ impl Cpu {
                 }
                 let (result, saturated) = signed_sat(if i.a & 1 != 0 { x - y } else { x + y }, 32);
                 self.st.q |= saturated;
-                self.st.r[i.rd as usize] = result;
+                self.st.r[i.rd as usize & 15] = result;
             }
             Op::Sel => {
                 let x = self.reg(i.rn);
@@ -949,7 +1069,7 @@ impl Cpu {
                         mask |= 0xff << (8 * lane);
                     }
                 }
-                self.st.r[i.rd as usize] = (x & mask) | (y & !mask);
+                self.st.r[i.rd as usize & 15] = (x & mask) | (y & !mask);
             }
             Op::Parallel => self.parallel(i),
             _ => return Err(Trap::Unimplemented),
@@ -1005,6 +1125,6 @@ impl Cpu {
         if prefix == 1 {
             self.st.ge = ge;
         }
-        self.st.r[i.rd as usize] = result;
+        self.st.r[i.rd as usize & 15] = result;
     }
 }

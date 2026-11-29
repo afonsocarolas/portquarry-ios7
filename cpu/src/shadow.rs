@@ -182,7 +182,8 @@ impl Shadow {
             }
             steps += 1;
             let inst = match self.cpu.fetch() {
-                Ok(inst) => inst,
+                // The same specialised forms that the decode cache holds, so the comparison covers them.
+                Ok(inst) => crate::cpu::specialize(inst),
                 Err(_) => {
                     self.faults += 1;
                     outcome = 2;
