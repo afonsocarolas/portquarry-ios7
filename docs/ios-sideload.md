@@ -84,4 +84,4 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 | 提示固件与校验值不符 | 下载的文件已损坏，应用会删除它，再点一次下载 |
 | Safari 显示未连接互联网 | 检查手机是否联网，以及是否允许 PortQuarry 使用无线数据 |
 
-我们只在一台 iPhone 14（iOS 17.3.1）上用 Xcode 的开发描述文件验证过安装；Sideloadly、AltStore、SideStore 和 TrollStore 的步骤来自各工具的公开说明，没有逐一实测。应用内下载的完整流程在模拟器上验证过；那台 iPhone 上应用没有网络权限，验证的是「把 IPSW 放进应用文件夹再安装」这条路径，以及断网时的提示。
+我们只在一台 iPhone 14（iOS 17.3.1）上用 Xcode 的开发描述文件验证过安装；Sideloadly、AltStore、SideStore 和 TrollStore 的步骤来自各工具的公开说明，没有逐一实测。应用内下载的完整流程在模拟器和这台 iPhone 上都验证过：一份全新安装的应用在允许使用无线数据之后，自己从苹果下载固件、查到密钥、解包并打开「设置」，前后约一分钟（无线局域网）。第一次启动时系统会询问是否允许使用无线数据，在回答之前下载会报「未联网」，允许后再点一次下载即可。「把 IPSW 放进应用文件夹再安装」和断网时的提示也验证过。
