@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.1.1",
+          "date": "2026-11-29",
+          "size": 11690968,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.1/PortQuarry-0.1.1-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "The Home screen moves: unlocking, page turns and the keyboard are animated by the original compositor instead of appearing one frame at a time."
+        },
+        {
           "version": "0.1.0",
           "date": "2026-11-29",
           "size": 11690762,
@@ -30,11 +38,11 @@
           "localizedDescription": "First public release: the original iOS 6 lock screen, Home screen and stock apps, Camera, Safari, and games you add yourself."
         }
       ],
-      "version": "0.1.0",
+      "version": "0.1.1",
       "versionDate": "2026-11-29",
-      "versionDescription": "First public release: the original iOS 6 lock screen, Home screen and stock apps, Camera, Safari, and games you add yourself.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.0/PortQuarry-0.1.0-iOS-arm64-unsigned.ipa",
-      "size": 11690762
+      "versionDescription": "The Home screen moves: unlocking, page turns and the keyboard are animated by the original compositor instead of appearing one frame at a time.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.1/PortQuarry-0.1.1-iOS-arm64-unsigned.ipa",
+      "size": 11690968
     }
   ],
   "news": []
