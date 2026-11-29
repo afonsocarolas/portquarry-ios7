@@ -68,7 +68,7 @@ from guest_power import (
     Battery, GuestPower, add_battery_arguments,
 )
 from guest_openal import GuestOpenAL
-from guest_photo_privacy import (ADDRESS_BOOK_APPLICATIONS, ADDRESS_BOOK_SERVICE, ASSETSD_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
+from guest_photo_privacy import (ADDRESS_BOOK_APPLICATIONS, ADDRESS_BOOK_SERVICE, ASSETSD_PROCESS, CAMERA_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
                                  GuestPhotoPrivacy, guest_privacy_service, photos_database_write_result)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
@@ -655,7 +655,8 @@ class Emulator:
         if service is not None:
             database_writer = False
             if (self.process_path == ASSETSD_PROCESS
-                    or (self.process_path in (PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS) and self.photos_bridge is not None
+                    or (self.process_path in (PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, CAMERA_PROCESS)
+                        and self.photos_bridge is not None
                         and self.filesystem.shared_volume)):
                 try:
                     program = os.fsdecode(self.process_path[:-1])

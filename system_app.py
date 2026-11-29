@@ -18,7 +18,7 @@ from guest_app_bundle import prepare_app
 from guest_files import GuestDataVolume, GuestFiles, app_paths
 from guest_input import SYSTEM_EVENT_SERVICE, open_url_event
 from guest_installation import GuestInstallation
-from guest_photo_privacy import PHOTOS_PATH
+from guest_photo_privacy import CAMERA_PATH, PHOTOS_PATH
 from guest_photos_bridge import PHOTOS_IDENTIFIER
 from guest_power import Battery, add_battery_arguments
 from guest_status_bar import STATUS_BAR_SERVICE, GuestStatusBar
@@ -82,7 +82,8 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
     if system_app == PHOTOS_IDENTIFIER and profile != IOS6:
         raise ValueError('Photos requires iPhone3,1 iOS 6.0 (10A403) firmware')
     settings_assets = profile == IOS6 and program == SETTINGS
-    if data_dir is not None or (profile == IOS6 and program == PHOTOS_PATH) or settings_assets:
+    library_client = profile == IOS6 and (program in (PHOTOS_PATH, CAMERA_PATH) or settings_assets)
+    if data_dir is not None or library_client:
         volume_context = closing(GuestDataVolume(root, persistent_directory=data_dir))
     else:
         volume_context = nullcontext()
@@ -101,7 +102,7 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
             app.bootstrap_services[service] = 0
         # UIKit provides this mode for running without a SpringBoard event server.
         argv = [program, '-RegisterForSystemEvents', 'YES', *guest_args]
-        if profile == IOS6 and (program == PHOTOS_PATH or settings_assets):
+        if library_client:
             from guest_photos_session import run_photos_session
             return run_photos_session(app, volume, image, dyld, argv, 120_000_000,
                                       seed_board_capabilities=seed_board_capabilities)

@@ -14,6 +14,8 @@ ASSETSD_PATH = '/System/Library/Frameworks/AssetsLibrary.framework/Support/asset
 ASSETSD_PROCESS = ASSETSD_PATH.encode('ascii') + b'\0'
 PHOTOS_PATH = '/Applications/MobileSlideShow.app/MobileSlideShow'
 PHOTOS_PROCESS = PHOTOS_PATH.encode('ascii') + b'\0'
+CAMERA_PATH = '/Applications/Camera.app/Camera'
+CAMERA_PROCESS = CAMERA_PATH.encode('ascii') + b'\0'
 PHOTOS_DATABASE = '/var/mobile/Media/PhotoData/Photos.sqlite'
 SANDBOX_CHECK = struct.Struct('<Qq4Q')
 PHOTOS_SERVICE = b'kTCCServicePhotos'
@@ -28,6 +30,7 @@ PHOTO_PREFLIGHT = {
 PHOTOS_EXECUTABLES = {
     PHOTOS_PROCESS: '0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f',
     ASSETSD_PROCESS: 'fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d',
+    CAMERA_PROCESS: '8c006a0c5fa70f72c1a50776a322115ed763c1fb7b0f0af38ef14cc767f45e8d',
 }
 SETTINGS_PHOTOS_PROCESS = b'/Applications/Preferences.app/Preferences\0'
 SETTINGS_PHOTOS_DIGEST = '099154cdbc65d7b7f590400fe451ae5652bb5fd036329351e87d9d0370156e06'
