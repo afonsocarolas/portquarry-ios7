@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.1.3",
+          "date": "2026-11-29",
+          "size": 11746492,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.3/PortQuarry-0.1.3-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "Smoother: dragging the Home screen now runs at 60 frames a second on the iPhone 14 and iPhone 17 Pro we tested, and Settings scrolls about twice as fast. In apps opened by themselves, the Home button now goes to the Home screen."
+        },
+        {
           "version": "0.1.2",
           "date": "2026-11-29",
           "size": 11739998,
@@ -46,11 +54,11 @@
           "localizedDescription": "First public release: the original iOS 6 lock screen, Home screen and stock apps, Camera, Safari, and games you add yourself."
         }
       ],
-      "version": "0.1.2",
+      "version": "0.1.3",
       "versionDate": "2026-11-29",
-      "versionDescription": "Opens where you left it: the Home screen is saved when the app goes to the background and comes back in a fraction of a second instead of starting for 18. Page turns and scrolling are smoother.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.2/PortQuarry-0.1.2-iOS-arm64-unsigned.ipa",
-      "size": 11739998
+      "versionDescription": "Smoother: dragging the Home screen now runs at 60 frames a second on the iPhone 14 and iPhone 17 Pro we tested, and Settings scrolls about twice as fast. In apps opened by themselves, the Home button now goes to the Home screen.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.3/PortQuarry-0.1.3-iOS-arm64-unsigned.ipa",
+      "size": 11746492
     }
   ],
   "news": []
