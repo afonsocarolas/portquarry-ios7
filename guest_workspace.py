@@ -224,6 +224,13 @@ class GuestWorkspace:
         if state.locked or state.suspended or state.pending_launch is not None:
             self.emit(channel, activation_response(token, bundle=bundle, failed=True))
             return
+        # SpringBoard starts some apps by itself, suspended, so that they can fetch in the background
+        # (Mail after every unlock). Nothing runs in the background here, and the host shows
+        # whatever was launched last, so such a launch is reported as failed.
+        if settings.get('suspended') == xpc_bool(True):
+            self.trace(f'BackBoard declined the background launch of {bundle}')
+            self.emit(channel, activation_response(token, bundle=bundle, failed=True))
+            return
         pid = self.launch(bundle)
         if not 0 < pid <= 32767:
             self.emit(channel, activation_response(token, bundle=bundle, failed=True))

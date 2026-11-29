@@ -84,7 +84,7 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 make ios-device-check IOS_DEVICE=<设备 UDID>
 ```
 
-应用和固件已经装在设备上时，这条命令依次运行七个脚本场景并逐项报告 PASS 或 FAIL：设置首帧、设置滚动的帧数、键盘出现后切到窗口截取、照片、Safari、主屏（解锁并从图标打开设置）和游戏帧率。诊断文件保存在 `build/ios-device-check/`。
+应用和固件已经装在设备上时，这条命令依次运行十一个脚本场景并逐项报告 PASS 或 FAIL：设置首帧、设置滚动的帧数、键盘出现后切到窗口截取、计算器、备忘录、通讯录、邮件、照片、Safari、主屏（解锁并从图标打开设置）和游戏帧率。`PQ_AUTORUN=system:<包标识>` 可以直接打开固件里的任何应用。诊断文件保存在 `build/ios-device-check/`。
 
 ## 无人值守检查
 

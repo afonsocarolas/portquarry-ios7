@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.5.1",
+          "date": "2026-11-28",
+          "size": 11632835,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.1/PortQuarry-0.5.1-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "More of the stock apps work: Calculator, Notes, Contacts and Mail, and typing no longer stalls on every key."
+        },
+        {
           "version": "0.5.0",
           "date": "2026-11-28",
           "size": 11630378,
@@ -54,11 +62,11 @@
           "localizedDescription": "The app now downloads and unpacks the iOS 6 firmware itself."
         }
       ],
-      "version": "0.5.0",
+      "version": "0.5.1",
       "versionDate": "2026-11-28",
-      "versionDescription": "The original keyboard and alerts appear in every UIKit app, and a second game is verified.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.0/PortQuarry-0.5.0-iOS-arm64-unsigned.ipa",
-      "size": 11630378
+      "versionDescription": "More of the stock apps work: Calculator, Notes, Contacts and Mail, and typing no longer stalls on every key.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.1/PortQuarry-0.5.1-iOS-arm64-unsigned.ipa",
+      "size": 11632835
     }
   ],
   "news": []

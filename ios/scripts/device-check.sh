@@ -40,6 +40,15 @@ check settings-scroll 20 "s['phase'] == 'running Settings' and max(int(line.spli
 # General > About > Name: the keyboard's window makes the display switch to capturing every window.
 check keyboard 60 "'Settings is shown by window capture' in log" \
     PQ_AUTORUN=settings "PQ_SCRIPT=wait:8;tap:160,361;wait:6;tap:160,97;wait:6;tap:160,97;wait:16;tap:191,350;wait:6;tap:240,296"
+# Stock apps without a button of their own in the launcher; each must start and draw.
+check calculator 18 "s['phase'].startswith('running') and 'first frame' in log" \
+    PQ_AUTORUN=system:com.apple.calculator "PQ_SCRIPT=wait:8;tap:43,264;wait:2;tap:277,325;wait:2;tap:120,264;wait:2;tap:277,420"
+check notes 22 "s['phase'].startswith('running') and 'first frame' in log" \
+    PQ_AUTORUN=system:com.apple.mobilenotes "PQ_SCRIPT=wait:8;tap:300,41"
+check contacts 22 "s['phase'].startswith('running') and 'first frame' in log" \
+    PQ_AUTORUN=system:com.apple.MobileAddressBook "PQ_SCRIPT=wait:8;tap:300,41"
+check mail 26 "s['phase'].startswith('running') and 'first frame' in log" \
+    PQ_AUTORUN=system:com.apple.mobilemail "PQ_SCRIPT=wait:16;tap:160,380"
 check photos 20 "s['phase'] == 'running Photos' and s['frames'] >= 1" PQ_AUTORUN=photos
 check safari 22 "s['phase'] == 'running Safari' and s['frames'] >= 1" PQ_AUTORUN=safari
 check home 70 "'SpringBoard drew its first frame' in log and 'Preferences[backboard] as guest' in log and 'is on screen' in log and s['phase'] == 'running iOS 6'" \
