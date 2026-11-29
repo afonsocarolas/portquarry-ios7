@@ -180,7 +180,7 @@ pub unsafe extern "C" fn pq_break_add(cpu: *mut Cpu, address: u32) {
 /// Returns 0 when the routine is unknown.
 #[no_mangle]
 pub unsafe extern "C" fn pq_native_add(cpu: *mut Cpu, address: u32, id: u32) -> i32 {
-    if !(native::SPAN_NEAREST..=native::SPAN_SOURCE_OVER).contains(&id) {
+    if !(native::SPAN_NEAREST..=native::SPAN_BILINEAR).contains(&id) {
         return 0;
     }
     let cpu = &mut *cpu;

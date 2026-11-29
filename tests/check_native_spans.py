@@ -15,7 +15,8 @@ from unicorn import UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_ALL, Uc  # noqa: E402
 from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,  # noqa: E402
                                UC_ARM_REG_SP)
 
-from guest_fast_paths import QUARTZCORE_ROUTINES, SPAN_BILINEAR_OPAQUE, SPAN_NEAREST, SPAN_SOURCE_OVER  # noqa: E402
+from guest_fast_paths import (QUARTZCORE_ROUTINES, SPAN_BILINEAR, SPAN_BILINEAR_OPAQUE, SPAN_NEAREST,  # noqa: E402
+                              SPAN_NEAREST_OPAQUE, SPAN_SOURCE_OVER)
 from guest_render import verify_ios6_cache  # noqa: E402
 
 CACHE = 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
@@ -102,8 +103,11 @@ def main():
     if not hasattr(native, 'native_add'):
         raise SystemExit('run this check on the interpreter: PYTHONPATH=cpu/python')
     random_source = random.Random(6)
-    makers = {SPAN_NEAREST: sampler_case, SPAN_BILINEAR_OPAQUE: sampler_case, SPAN_SOURCE_OVER: blend_case}
-    names = {SPAN_NEAREST: 'nearest sampler', SPAN_BILINEAR_OPAQUE: 'bilinear sampler', SPAN_SOURCE_OVER: 'source-over blend'}
+    makers = {SPAN_NEAREST: sampler_case, SPAN_BILINEAR_OPAQUE: sampler_case, SPAN_SOURCE_OVER: blend_case,
+              SPAN_NEAREST_OPAQUE: sampler_case, SPAN_BILINEAR: sampler_case}
+    names = {SPAN_NEAREST: 'nearest sampler', SPAN_BILINEAR_OPAQUE: 'opaque bilinear sampler',
+             SPAN_SOURCE_OVER: 'source-over blend', SPAN_NEAREST_OPAQUE: 'opaque nearest sampler',
+             SPAN_BILINEAR: 'bilinear sampler'}
     for address, routine in QUARTZCORE_ROUTINES:
         slower = faster = 0
         for case in range(args.cases):

@@ -11,14 +11,18 @@ use crate::mem::Fault;
 pub const SPAN_NEAREST: u32 = 1;
 pub const SPAN_BILINEAR_OPAQUE: u32 = 2;
 pub const SPAN_SOURCE_OVER: u32 = 3;
+pub const SPAN_NEAREST_OPAQUE: u32 = 4;
+pub const SPAN_BILINEAR: u32 = 5;
 
 /// Runs routine `id` with the guest's registers as arguments. Returns `false` when it could not
 /// complete, in which case the guest code runs as usual; the routines only write their output
 /// span, so starting over is harmless.
 pub fn call(cpu: &mut Cpu, id: u32) -> bool {
     let done = match id {
-        SPAN_NEAREST => span_nearest(cpu),
-        SPAN_BILINEAR_OPAQUE => span_bilinear_opaque(cpu),
+        SPAN_NEAREST => span_nearest(cpu, 0),
+        SPAN_NEAREST_OPAQUE => span_nearest(cpu, 0xff00_0000),
+        SPAN_BILINEAR_OPAQUE => span_bilinear(cpu, true),
+        SPAN_BILINEAR => span_bilinear(cpu, false),
         SPAN_SOURCE_OVER => span_source_over(cpu),
         _ => return false,
     };
@@ -44,6 +48,12 @@ fn even(word: u32) -> u32 {
 #[inline(always)]
 fn odd_opaque(word: u32) -> u32 {
     (word >> 8 & 0xff) | 0x00ff_0000
+}
+
+/// The green and alpha bytes of a texel, packed like the even ones.
+#[inline(always)]
+fn odd(word: u32) -> u32 {
+    word >> 8 & 0x00ff_00ff
 }
 
 struct Texture {
@@ -84,7 +94,8 @@ impl Texture {
 }
 
 /// `span(state, count, output)`: one texel per pixel, coordinates in 16.16 fixed point.
-fn span_nearest(cpu: &mut Cpu) -> Result<(), Fault> {
+/// `alpha` is OR-ed into every texel: zero, or the opaque byte for sources without alpha.
+fn span_nearest(cpu: &mut Cpu, alpha: u32) -> Result<(), Fault> {
     let (state, count, mut output) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]);
     if count == 0 {
         return Ok(());
@@ -93,7 +104,7 @@ fn span_nearest(cpu: &mut Cpu) -> Result<(), Fault> {
     for _ in 0..count {
         let row = t.row(clamp(t.v, t.max_y));
         let texel = t.texel(cpu, row, clamp(t.u, t.max_x))?;
-        cpu.mem.write32(output, texel)?;
+        cpu.mem.write32(output, texel | alpha)?;
         output = output.wrapping_add(4);
         t.u = t.u.wrapping_add(t.du);
         t.v = t.v.wrapping_add(t.dv);
@@ -102,8 +113,10 @@ fn span_nearest(cpu: &mut Cpu) -> Result<(), Fault> {
 }
 
 /// `span(state, count, output)`: four texels blended by the fractions of the coordinates,
-/// two colour channels at a time; the result is opaque.
-fn span_bilinear_opaque(cpu: &mut Cpu) -> Result<(), Fault> {
+/// two channels at a time. The guest has one routine that takes the texels' alpha as opaque
+/// and one that blends it like a colour.
+fn span_bilinear(cpu: &mut Cpu, opaque: bool) -> Result<(), Fault> {
+    let odd_of = if opaque { odd_opaque } else { odd };
     let (state, count, mut output) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]);
     if count == 0 {
         return Ok(());
@@ -128,8 +141,8 @@ fn span_bilinear_opaque(cpu: &mut Cpu) -> Result<(), Fault> {
         let lerp = |a: u32, b: u32, f: u32| a.wrapping_add(b.wrapping_sub(a).wrapping_mul(f) >> 8);
         let even_right = even(lerp(even(p01), even(p11), fy));
         let even_left = even(lerp(even(p00), even(p10), fy));
-        let odd_left = even(lerp(odd_opaque(p00), odd_opaque(p10), fy));
-        let odd_right = even(lerp(odd_opaque(p01), odd_opaque(p11), fy));
+        let odd_left = even(lerp(odd_of(p00), odd_of(p10), fy));
+        let odd_right = even(lerp(odd_of(p01), odd_of(p11), fy));
         let low = even(lerp(even_left, even_right, fx));
         let high = (odd_right.wrapping_sub(odd_left).wrapping_mul(fx).wrapping_add(odd_left << 8)) & !0x00ff_00ff;
         cpu.mem.write32(output, low | high)?;

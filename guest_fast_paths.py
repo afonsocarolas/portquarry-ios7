@@ -11,12 +11,16 @@ import os
 SPAN_NEAREST = 1
 SPAN_BILINEAR_OPAQUE = 2
 SPAN_SOURCE_OVER = 3
+SPAN_NEAREST_OPAQUE = 4
+SPAN_BILINEAR = 5
 
 # Thumb entry points in QuartzCore of the iPhone3,1 10A403 cache, at its preferred address.
 QUARTZCORE_ROUTINES = (
     (0x314b972c, SPAN_NEAREST),
     (0x314ba13c, SPAN_BILINEAR_OPAQUE),
     (0x314bdddc, SPAN_SOURCE_OVER),
+    (0x314b9f9c, SPAN_NEAREST_OPAQUE),
+    (0x314b98c4, SPAN_BILINEAR),
 )
 
 
