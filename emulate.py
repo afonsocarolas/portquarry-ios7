@@ -1669,8 +1669,6 @@ class Emulator:
                         return self.map_shared_memory(file, flags, offset, size, protection)
                     if isinstance(file, (ConsoleDevice, EventQueue, GuestDirectory, LocalSocket, RandomDevice)):
                         return errno.ENODEV, True
-                    self.log(f'BSD mmap(fd={handle}, flags=0x{flags:x}, protection={protection}, hint=0x{start:x}, '
-                             f'size=0x{size:x}, file={type(file).__name__}, status={self.file_status.get(handle)})')
                     if flags == 1 and protection & UC_PROT_WRITE:
                         if self.file_status[handle] & 3 != 2:
                             return errno.EACCES, True

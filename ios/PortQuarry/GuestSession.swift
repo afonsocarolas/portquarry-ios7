@@ -54,6 +54,7 @@ final class GuestSession: ObservableObject {
         setenv("PQ_INPUT_WRITE_FD", String(inputPipe.fileHandleForWriting.fileDescriptor), 1)
         setenv("PQ_FRAME_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallback, to: Int.self))), 1)
         setenv("PQ_FRAME_GL_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallbackGL, to: Int.self))), 1)
+        setenv("PQ_CAMERA_CALLBACK", String(UInt(bitPattern: unsafeBitCast(cameraCallback, to: Int.self))), 1)
         setenv("PQ_STATUS_CALLBACK", String(UInt(bitPattern: unsafeBitCast(statusCallback, to: Int.self))), 1)
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
         if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
@@ -380,6 +381,15 @@ final class GuestSession: ObservableObject {
             }
         }
     }
+}
+
+/// Fills `target` with a new camera frame and returns 1, or returns 0. A null target stops the camera.
+private let cameraCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32 = { target, capacity in
+    guard let target else {
+        CameraFeed.shared.stop()
+        return 0
+    }
+    return CameraFeed.shared.copy(into: target, capacity: Int(capacity)) ? 1 : 0
 }
 
 private let frameCallbackGL: @convention(c) (UnsafeRawPointer?, Int32, Int32, Int32, Int32) -> Void = { pixels, width, height, stride, flags in

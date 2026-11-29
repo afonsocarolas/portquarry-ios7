@@ -134,7 +134,7 @@ firmware-flappy-score-persistence:
 	uv run --with unicorn==2.1.4 python tests/check_flappy_score_persistence.py --root "$(FIRMWARE_ROOT)" --app "$(APP)" --output build/ios6-flappy-score-persistence
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
-firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test firmware-gles2-test safari-http-smoke home-session-smoke native-spans-check
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test firmware-gles2-test safari-http-smoke home-session-smoke native-spans-check camera-smoke
 	uv run python tests/check_boot_logo.py "$(IOS6_BOOT_FRAME)"
 	uv run python tests/check_settings_frame.py "$(SETTINGS_FRAME)"
 
@@ -169,6 +169,11 @@ home-session-smoke: cpu | build
 native-spans-check: cpu
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_native_spans.py --root "$(FIRMWARE_ROOT)"
+
+# The original Camera with the host's picture; on the interpreter, which carries the late hooks.
+camera-smoke: cpu | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	PYTHONPATH="$(INTERPRETER_PATH):tests" uv run python tests/check_camera.py --root "$(FIRMWARE_ROOT)" --output build/ios6-camera
 
 settings-wifi-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }

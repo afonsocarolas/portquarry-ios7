@@ -51,8 +51,9 @@ class GuestCamera:
     def __init__(self, runtime, source=None):
         self.runtime = runtime
         # `source()` returns WIDTH × HEIGHT BGRA rows from the top, or None when there is no new frame.
-        self.source = source or getattr(runtime, 'camera_source', None) or (
-            lambda: test_pattern(WIDTH, HEIGHT, time.monotonic()))
+        host = source or getattr(runtime, 'camera_source', None)
+        self.has_host_camera = host is not None
+        self.source = host or (lambda: test_pattern(WIDTH, HEIGHT, time.monotonic()))
         self.started = time.monotonic()
         self.selectors, self.classes = {}, {}
         self.timer = self.layer = self.surface = None
@@ -137,14 +138,16 @@ class GuestCamera:
             print('[camera] the app has no camera view', flush=True)
             return
         self.surface = self.runtime.surfaces.create(WIDTH, HEIGHT, WIDTH * 4, 4, BGRA)
-        cpu.mem_write(self.surface.address, test_pattern(WIDTH, HEIGHT, 0))
+        # Black until the host's camera delivers; the moving bars are for hosts without one.
+        cpu.mem_write(self.surface.address, bytes(WIDTH * HEIGHT * 4) if self.has_host_camera
+                      else test_pattern(WIDTH, HEIGHT, 0))
         reference = yield (self.functions['surface'], self.surface.identifier)
         layers = yield from self.lookup(tools, b'CALayer')
         layer = yield from self.message(tools, layers, b'layer')
         yield from self.message(tools, layer, b'setFrame:', *(float_bits(value) for value in PREVIEW))
         yield from self.message(tools, layer, b'setContents:', reference)
         parent = yield from self.message(tools, view, b'layer')
-        yield from self.message(tools, parent, b'insertSublayer:atIndex:', layer, int(os.environ.get('PQ_CAMERA_LAYER', '1')))
+        yield from self.message(tools, parent, b'insertSublayer:atIndex:', layer, 1)  # above the app's black backdrop, below its controls
         self.layer = layer
         self.controller, self.view = controller, view
         # Without the media server the controller is never ready and has nothing to capture with.
@@ -163,7 +166,8 @@ class GuestCamera:
 
     def capture(self, cpu, _address, _size, _data):
         """In place of -[PLCameraController capturePhoto]: save what the viewfinder shows."""
-        pixels = self.latest or test_pattern(WIDTH, HEIGHT, time.monotonic())
+        pixels = self.latest or (bytes(WIDTH * HEIGHT * 4) if self.has_host_camera
+                                 else test_pattern(WIDTH, HEIGHT, time.monotonic()))
         file = png(pixels, WIDTH, HEIGHT)
         cpu.mem_write(self.photo, file)
 

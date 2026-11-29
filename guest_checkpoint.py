@@ -27,6 +27,14 @@ def prepare_checkpoint(runtime, dyld, instruction_limit, check_closed):
     executable = read_image(runtime.guest_path(CHECKPOINTD))
     if hashlib.sha256(executable.data).hexdigest() != CHECKPOINTD_SHA256:
         raise ValueError('Photos requires the original iPhone3,1 iOS 6 checkpoint daemon')
+    # A data volume that was used before already holds the cache this daemon exists to write.
+    try:
+        with runtime.guest_path(CHECKPOINT_CACHE).open('rb') as source:
+            if plistlib.load(source).get('PhotoVideosSupported'):
+                runtime.log('the guest device cache is already in place')
+                return
+    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+        pass
     runtime.checkpoint_signal_wait = True
     request = None
     sent = False

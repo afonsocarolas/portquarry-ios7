@@ -28,6 +28,17 @@ _FRAME = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, cty
 _FRAME_GL = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)(
     int(os.environ['PQ_FRAME_GL_CALLBACK']))
 FOREVER = 10 * 365 * 24 * 3600.0
+_CAMERA = None
+if os.environ.get('PQ_CAMERA_CALLBACK'):
+    _CAMERA = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int)(int(os.environ['PQ_CAMERA_CALLBACK']))
+    _camera_frame = ctypes.create_string_buffer(480 * 640 * 4)
+
+
+def camera_source():
+    """The device camera's newest frame for the guest's Camera app, or None."""
+    if _CAMERA is not None and _CAMERA(ctypes.addressof(_camera_frame), len(_camera_frame)):
+        return _camera_frame.raw
+    return None
 
 
 if os.environ.get('PQ_CAPTURE'):
@@ -225,6 +236,7 @@ def run_guest(command, input_fd):
     from system_app import run_app
 
     emulate.DisplayFrame = NativeFrame
+    emulate.Emulator.camera_source = staticmethod(camera_source)
     if os.environ.get('PQ_CAPTURE'):
         report_sound()
     root = Path(command['firmware'])
@@ -362,7 +374,11 @@ def main():
                     command = json.loads(line)
                     try:
                         if command['action'] == 'run':
-                            code = run_guest(command, input_fd)
+                            try:
+                                code = run_guest(command, input_fd)
+                            finally:
+                                if _CAMERA is not None:
+                                    _CAMERA(None, 0)  # the camera goes off with the guest that used it
                             status('stopped', code=code)
                         elif command['action'] == 'import':
                             import_firmware(command)

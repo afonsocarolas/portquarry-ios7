@@ -49,6 +49,8 @@ check contacts 22 "s['phase'].startswith('running') and 'first frame' in log" \
     PQ_AUTORUN=system:com.apple.MobileAddressBook "PQ_SCRIPT=wait:8;tap:300,41"
 check mail 26 "s['phase'].startswith('running') and 'first frame' in log" \
     PQ_AUTORUN=system:com.apple.mobilemail "PQ_SCRIPT=wait:16;tap:160,380"
+check camera 24 "s['phase'].startswith('running') and 'viewfinder layer installed' in log" \
+    PQ_AUTORUN=system:com.apple.camera
 check photos 20 "s['phase'] == 'running Photos' and s['frames'] >= 1" PQ_AUTORUN=photos
 check safari 22 "s['phase'] == 'running Safari' and s['frames'] >= 1" PQ_AUTORUN=safari
 check home 70 "'SpringBoard drew its first frame' in log and 'Preferences[backboard] as guest' in log and 'is on screen' in log and s['phase'] == 'running iOS 6'" \
