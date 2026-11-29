@@ -334,7 +334,7 @@ class Emulator:
                  workspace_frame_directory=None,
                  app_home=None, pid=42, timeout=5, network=False, trust_anchors=(), guest_environment=(),
                  host_gles1=False, initial_event=None, host_openal=False, host_audioqueue=False, battery=Battery(),
-                 data_volume=None, wallpaper_directory=None, experimental_configd=False):
+                 data_volume=None, wallpaper_directory=None, experimental_configd=False, gate=None):
         self.cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
         self.cpu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_A9)
         self.cpu.reg_write(UC_ARM_REG_C1_C0_2, 0x00F00000)  # enable VFP/NEON
@@ -376,6 +376,8 @@ class Emulator:
         self.guest_processes = {pid: None}
         self.launch_job = launch_job
         self.workspace_frame_directory = workspace_frame_directory
+        # A threading.Event of the host; while it is clear the guest stands still, like a suspended app.
+        self.gate = gate
         self.io_registry = {}
         self.io_devices = {}
         self.io_services = {}
@@ -777,6 +779,8 @@ class Emulator:
         self.thread.entry = entry
         self.ready.append(self.thread)
         while True:
+            if self.gate is not None and not self.gate.is_set():
+                self.gate.wait()
             if self.wifi is not None:
                 self.wifi.pump()
             if self.configd is not None:
@@ -1148,6 +1152,11 @@ class Emulator:
                 self.log(f'BSD exit({self.exit_status})')
                 self.cpu.emu_stop()
                 return 0, False
+            case 328 if args[1] == 6:  # __pthread_kill(thread, SIGABRT): abort() after an uncaught exception
+                self.exit_status = 128 + 6
+                self.log('BSD __pthread_kill(SIGABRT): the guest aborted')
+                self.cpu.emu_stop()
+                return 0, False
             case 3 | 396:
                 fd, address, count = args[:3]
                 file = self.files.get(fd)
@@ -1197,9 +1206,12 @@ class Emulator:
                 name = self.cstring(path)
                 self.log(f'BSD open({name!r}, 0x{flags:x})')
                 directory = bool(flags & 0x00100000)  # O_DIRECTORY
-                supported = 0x01100000 | 0x0e0f  # O_{CLOEXEC,DIRECTORY,EXCL,TRUNC,CREAT,APPEND,NONBLOCK,ACCMODE}
+                # O_{CLOEXEC,DIRECTORY,EXCL,TRUNC,CREAT,NOFOLLOW,APPEND,NONBLOCK,ACCMODE}
+                supported = 0x01100000 | 0x0f0f
                 if flags & ~supported or flags & 3 == 3:
                     return errno.ENOTSUP, True
+                if flags & 0x100 and self.guest_path(name, follow_final=False).is_symlink():
+                    return errno.ELOOP, True  # SQLite opens its temporary files with O_NOFOLLOW
                 fd = self.free_fd()
                 if fd is None:
                     return errno.EMFILE, True
@@ -3173,8 +3185,9 @@ class Emulator:
             self.cpu.mem_write,
             wide_addresses=self.firmware == IOS6,
         )
-        self.display = MobileDisplay(self.default_layer_id, self.present_display,
-                                     vsync=self.firmware == IOS6 and self.host_gles1)
+        # Display links drive games and UIKit's own motion, such as a scroll view coasting to a stop.
+        # The guest asks for refresh notifications only while a display link is running.
+        self.display = MobileDisplay(self.default_layer_id, self.present_display, vsync=self.firmware == IOS6)
         self.io_devices.update({DISPLAY_CLASS: self.display, SURFACE_CLASS: self.surfaces,
                                 POWER_ROOT: self.power, BATTERY_CLASS: self.power})
         if self.firmware == IOS6 and self.process_name == b'SpringBoard':

@@ -44,6 +44,9 @@ class IconDecoder:
         self.colorspace = bind(cg, 'CGColorSpaceCreateDeviceRGB', ref)
         self.context = bind(cg, 'CGBitmapContextCreate', ref, ref, size, size, size, size, ref, ffi.c_uint32)
         self.draw = bind(cg, 'CGContextDrawImage', None, ref, Rect, ref)
+        self.rounded = bind(cg, 'CGPathCreateWithRoundedRect', ref, Rect, ffi.c_double, ffi.c_double, ref)
+        self.add_path = bind(cg, 'CGContextAddPath', None, ref, ref)
+        self.clip = bind(cg, 'CGContextClip', None, ref)
 
     def bitmap(self, path, *, legacy=False):
         with ExitStack() as release:
@@ -59,7 +62,7 @@ class IconDecoder:
             image = own(self.decode(source, 0, None))
             size = self.width(image), self.height(image)
             width, height = 118, 120
-            allowed_sizes = {(width, height), (57, 57), (114, 114)} if legacy else {(width, height)}
+            allowed_sizes = {(width, height), (57, 57), (114, 114), (120, 120)} if legacy else {(width, height)}
             if size not in allowed_sizes:
                 raise ValueError(f'unexpected icon size in {path.name}')
             offset = 64
@@ -69,7 +72,15 @@ class IconDecoder:
             pixels = (ffi.c_ubyte * (height * stride)).from_buffer(bitmap, offset)
             colorspace = own(self.colorspace())
             context = own(self.context(pixels, width, height, 8, stride, colorspace, BGRA_BITMAP_INFO))
-            self.draw(context, Rect(0, 0, width, height), image)
+            area = Rect(0, 0, width, height)
+            if legacy:
+                # An app's own artwork is square; SpringBoard's cache holds it with rounded corners,
+                # at the top of a cell that leaves room for the shadow.
+                area = Rect(2, 5, 114, 114)
+                outline = own(self.rounded(area, 20, 20, None))
+                self.add_path(context, outline)
+                self.clip(context)
+            self.draw(context, area, image)
         return bitmap
 
 
@@ -103,20 +114,24 @@ def seed_icon_cache(filesystem, applications, trace):
                     candidates.append(f'{stem}.png')
         legacy = record['ApplicationType'] == 'User'
         if legacy:
-            declared = record.get('CFBundleIconFiles')
-            icons = declared if isinstance(declared, list) else []
-            for name in [*icons, record.get('CFBundleIconFile'), 'Icon.png']:
+            listed = record.get('CFBundleIconFiles')
+            icons = listed if isinstance(listed, list) else []
+            # Later apps list every size under CFBundleIcons; the Home screen icon is the 57 or 60 point one.
+            primary_icons = [name for name in (declared if isinstance(declared, list) else []) if isinstance(name, str)]
+            primary_icons.sort(key=lambda name: 0 if '57' in name else 1 if '60' in name else 2)
+            for name in [*icons, record.get('CFBundleIconFile'), 'Icon.png', *primary_icons]:
                 if not isinstance(name, str) or PurePosixPath(name).name != name:
                     continue
                 stem = PurePosixPath(name).stem.lower()
                 candidates.extend([f'{stem}@2x.png', f'{stem}.png', name.lower()])
-        asset = next((names[name] for name in candidates if name in names), None)
-        if asset is None:
-            continue
-        try:
-            bitmap = decoder.bitmap(filesystem.path(f'{bundle}/{asset}'), legacy=legacy)
-        except (OSError, ValueError) as error:
-            trace(f'guest icon cache: {error}')
+        bitmap = None
+        for asset in dict.fromkeys(names[name] for name in candidates if name in names):
+            try:
+                bitmap = decoder.bitmap(filesystem.path(f'{bundle}/{asset}'), legacy=legacy)
+                break
+            except (OSError, ValueError) as error:
+                trace(f'guest icon cache: {error}')
+        if bitmap is None:
             continue
         for variant in (15, 25):
             write(f'{identifier}_defaultRole-defaultIcon-{variant}', bitmap)

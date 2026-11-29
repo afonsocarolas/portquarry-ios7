@@ -8,6 +8,7 @@ Host input uses the lines that window.py writes: `touch down X Y`, `home down`, 
 """
 import ctypes
 import os
+import plistlib
 import select
 import tempfile
 import threading
@@ -28,6 +29,22 @@ from system_app import SETTINGS, SPRINGBOARD, run_app
 FOREVER = 10 * 365 * 24 * 3600.0
 BOARD = 'springboard'
 TERMINATED = 15  # wait status of a guest that the session stopped
+
+
+def display_name(root, info, identifier):
+    """The name under an app's icon: its English localisation, else what its Info.plist says."""
+    for folder in ('English.lproj', 'en.lproj'):
+        try:
+            strings = plistlib.loads((root / info['Path'].lstrip('/') / folder / 'InfoPlist.strings').read_bytes())
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            continue
+        name = strings.get('CFBundleDisplayName') or strings.get('CFBundleName')
+        if isinstance(name, str) and name:
+            return name
+    name = info.get('CFBundleDisplayName') or info.get('CFBundleName')
+    if isinstance(name, str) and name:
+        return name.partition('~')[0]
+    return {'com.apple.mobilephone': 'Phone'}.get(identifier, identifier)  # SpringBoard names Phone itself
 
 
 class GuestFrame:
@@ -64,6 +81,8 @@ class Guest:
         self.read, self.write = os.pipe()
         self.thread = None
         self.code = None
+        self.gate = threading.Event()  # clear while the guest is suspended in the background
+        self.gate.set()
 
     def send(self, line):
         try:
@@ -74,6 +93,7 @@ class Guest:
     def interrupt(self):
         """Raise KeyboardInterrupt in the guest's thread and wake it if it is waiting for input."""
         if self.thread is not None and self.thread.is_alive():
+            self.gate.set()
             ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(self.thread.ident),
                                                        ctypes.py_object(KeyboardInterrupt))
             self.send(b'')
@@ -176,6 +196,7 @@ class HomeSession:
         with self.lock:
             self.visible = program
             self.pending.add(entry.pid)
+            entry.gate.set()
         self.log(f'launch {label} as guest {entry.pid}')
         return entry.pid
 
@@ -187,7 +208,7 @@ class HomeSession:
                 entry.code = run_app(
                     self.root, self.scratch / f'{entry.key}.png', bundle=bundle, system_app=system_app,
                     capabilities=capabilities, pid=entry.pid, input_fd=entry.read, timeout=self.timeout, trace=self.trace,
-                    network=self.network, host_gles1=bundle is not None,
+                    network=self.network, host_gles1=bundle is not None, gate=entry.gate,
                     host_openal=bundle is not None and self.sound, battery=self.battery, data_dir=self.data_dir)
         except KeyboardInterrupt:
             entry.code = -TERMINATED
@@ -272,6 +293,10 @@ class HomeSession:
                     self.refresh()
                     if abandoned:
                         entry.interrupt()
+                    else:
+                        # SpringBoard animates from the app's last frame; the app itself stands
+                        # still until its icon is tapped again, as a suspended app does.
+                        entry.gate.clear()
                 self.board.send(line)
             elif fields[0] == b'touch':
                 # Until an app has drawn something the Home screen is still what the user sees and touches;
@@ -289,9 +314,8 @@ class HomeSession:
         for identifier, info in system_apps.items():
             if identifier in identifiers:
                 continue
-            name = info.get('CFBundleDisplayName') or info.get('CFBundleName')
             self.catalog[f"{info['Path']}/{info['CFBundleExecutable']}"] = (
-                identifier, name if isinstance(name, str) else identifier, None)
+                identifier, display_name(self.root, info, identifier), None)
             identifiers.add(identifier)
         for bundle in bundles:
             if bundle.identifier in identifiers:

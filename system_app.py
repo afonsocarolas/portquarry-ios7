@@ -34,7 +34,7 @@ PUBLISHED_CAPABILITIES = b'GSCapabilitiesChanged'
 def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_frame=False, input_fd=None,
             capabilities=None, guest_args=(), guest_environment=(), pid=42, timeout=120,
             network=False, trust_anchors=(), host_gles1=False, open_url=None, host_openal=False, host_audioqueue=False,
-            battery=Battery(), data_dir=None, experimental_configd=False):
+            battery=Battery(), data_dir=None, experimental_configd=False, gate=None):
     root = root.resolve(strict=True)
     if bundle is not None and system_app is not None:
         raise ValueError('choose either an imported application or a firmware application')
@@ -88,7 +88,7 @@ def run_app(root, frame, *, bundle=None, system_app=None, trace=False, stop_on_f
                        trust_anchors=trust_anchors, guest_environment=guest_environment,
                        host_gles1=host_gles1, initial_event=initial_event, host_openal=host_openal,
                        host_audioqueue=host_audioqueue, battery=battery,
-                       experimental_configd=experimental_configd)
+                       experimental_configd=experimental_configd, gate=gate)
         if capabilities is not None:
             app.shared_memory.seed(CAPABILITIES, capabilities)
         app.status_bar = GuestStatusBar(profile, battery)
