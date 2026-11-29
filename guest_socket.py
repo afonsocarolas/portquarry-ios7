@@ -1,11 +1,13 @@
 """Guest Unix services and opt-in TCP/UDP transport."""
 import errno
+import fcntl
 import io
 import ipaddress
 import plistlib
 import select
 import socket
 import struct
+import termios
 import time
 from dataclasses import dataclass
 
@@ -134,6 +136,7 @@ SOL_SOCKET = 0xffff
 SO_RCVTIMEO = 0x1006
 SO_SNDTIMEO = 0x1005
 SO_NOSIGPIPE = 0x1022
+SO_NREAD = 0x1020
 SOCKET_OPTIONS = {
     0x0004: 'SO_REUSEADDR', 0x0008: 'SO_KEEPALIVE', 0x0010: 'SO_DONTROUTE',
     0x0020: 'SO_BROADCAST', 0x0100: 'SO_OOBINLINE', 0x0200: 'SO_REUSEPORT',
@@ -273,6 +276,12 @@ class NetworkSocket:
                 if value is not None:
                     self.no_sigpipe = bool(self.option_int(value))
                 return struct.pack('<i', int(self.no_sigpipe))
+            if name == SO_NREAD:
+                # CFNetwork asks this after every read and waits for the socket's read callback again
+                # only when nothing is left; without an answer a kept-alive connection never wakes.
+                if value is not None:
+                    raise OSError(errno.ENOPROTOOPT, 'the bytes waiting on a socket cannot be set')
+                return fcntl.ioctl(self.backend.fileno(), termios.FIONREAD, bytes(4))
             if name in self.timeouts:
                 if value is not None:
                     if len(value) != 8:

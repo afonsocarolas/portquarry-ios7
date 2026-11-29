@@ -22,12 +22,12 @@
       ],
       "versions": [
         {
-          "version": "0.5.2",
+          "version": "0.5.3",
           "date": "2026-11-28",
-          "size": 11646604,
+          "size": 11646796,
           "minOSVersion": "17.0",
-          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.2/PortQuarry-0.5.2-iOS-arm64-unsigned.ipa",
-          "localizedDescription": "Camera works: the original iOS 6 Camera shows this device's camera in its viewfinder and the shutter saves photos."
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.3/PortQuarry-0.5.3-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "Safari no longer waits a minute on every page: connections that are kept open now wake up when the next reply arrives."
         },
         {
           "version": "0.5.2",
@@ -36,6 +36,14 @@
           "minOSVersion": "17.0",
           "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.2/PortQuarry-0.5.2-iOS-arm64-unsigned.ipa",
           "localizedDescription": "Camera works: the original iOS 6 Camera shows this device's camera in its viewfinder and the shutter saves photos."
+        },
+        {
+          "version": "0.5.1",
+          "date": "2026-11-28",
+          "size": 11632835,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.1/PortQuarry-0.5.1-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "More of the stock apps work: Calculator, Notes, Contacts and Mail, and typing no longer stalls on every key."
         },
         {
           "version": "0.5.0",
@@ -70,11 +78,11 @@
           "localizedDescription": "The app now downloads and unpacks the iOS 6 firmware itself."
         }
       ],
-      "version": "0.5.2",
+      "version": "0.5.3",
       "versionDate": "2026-11-28",
-      "versionDescription": "Camera works: the original iOS 6 Camera shows this device's camera in its viewfinder and the shutter saves photos.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.2/PortQuarry-0.5.2-iOS-arm64-unsigned.ipa",
-      "size": 11646604
+      "versionDescription": "Safari no longer waits a minute on every page: connections that are kept open now wake up when the next reply arrives.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.3/PortQuarry-0.5.3-iOS-arm64-unsigned.ipa",
+      "size": 11646796
     }
   ],
   "news": []

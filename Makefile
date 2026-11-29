@@ -10,7 +10,7 @@ SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
-PACKAGE_VERSION ?= 0.5.2
+PACKAGE_VERSION ?= 0.5.3
 MACOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64.dmg
 SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
@@ -254,6 +254,7 @@ test: demo build/workqueue-probe build/runtime-probe network-test
 	$(PYTHON) --trace build/runtime-probe
 	uv run python tests/check_event_queue.py
 	uv run python tests/check_lockdown.py
+	uv run python tests/check_guest_socket.py
 	uv run python tests/check_guest_files.py
 	uv run python tests/check_guest_persistent_volume.py
 	uv run --with unicorn==2.1.4 python tests/check_guest_shared_volume.py

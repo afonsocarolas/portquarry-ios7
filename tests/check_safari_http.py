@@ -52,6 +52,10 @@ def check(root, executable, *, environment=None, capture=None, diagnostics=None,
     requests = Queue()
 
     class Fixture(BaseHTTPRequestHandler):
+        # Keep the connection open, as real servers do: the second request then arrives on a
+        # socket the guest has already read from once.
+        protocol_version = 'HTTP/1.1'
+
         def do_GET(self):
             if self.path == '/test-page':
                 self.send_response(200)
@@ -61,6 +65,7 @@ def check(root, executable, *, environment=None, capture=None, diagnostics=None,
                 self.wfile.write(PAGE)
             elif self.path == '/did-load':
                 self.send_response(204)
+                self.send_header('Content-Length', '0')
                 self.end_headers()
             else:
                 self.send_error(404)
