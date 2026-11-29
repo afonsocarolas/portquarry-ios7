@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.6.0",
+          "date": "2026-11-28",
+          "size": 11646791,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.6.0/PortQuarry-0.6.0-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "The stock apps round: Camera with the device camera, Calculator, Notes, Contacts and Mail, and Safari on real sites without the one-minute wait."
+        },
+        {
           "version": "0.5.3",
           "date": "2026-11-28",
           "size": 11646796,
@@ -78,11 +86,11 @@
           "localizedDescription": "The app now downloads and unpacks the iOS 6 firmware itself."
         }
       ],
-      "version": "0.5.3",
+      "version": "0.6.0",
       "versionDate": "2026-11-28",
-      "versionDescription": "Safari no longer waits a minute on every page: connections that are kept open now wake up when the next reply arrives.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.3/PortQuarry-0.5.3-iOS-arm64-unsigned.ipa",
-      "size": 11646796
+      "versionDescription": "The stock apps round: Camera with the device camera, Calculator, Notes, Contacts and Mail, and Safari on real sites without the one-minute wait.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.6.0/PortQuarry-0.6.0-iOS-arm64-unsigned.ipa",
+      "size": 11646791
     }
   ],
   "news": []
