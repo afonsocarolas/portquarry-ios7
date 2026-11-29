@@ -112,36 +112,53 @@ def visible_windows_observer():
 def install_uikit_window_capture(runtime, executable):
     # Called only after the original iPhone3,1 10A403 QuartzCore cache check.
     profile = WINDOW_EXECUTABLES.get(runtime.process_path)
-    if profile is None or os.environ.get('PQ_NO_WINDOW_CAPTURE'):
+    if os.environ.get('PQ_NO_WINDOW_CAPTURE'):
         return
+    if profile is None:
+        # Any other UIKit app: the window server shows it, and the capture below only steps in
+        # for what the server leaves out. Games draw through OpenGL ES and need neither.
+        if runtime.host_gles1 or runtime.stop_on_frame or os.environ.get('PQ_NO_WINDOW_SERVER_FRAMES'):
+            return
+        profile = (runtime.process_name.decode(errors='replace'), None)
     label, digest = profile
+    generic = digest is None
     springboard = label == 'SpringBoard'
     # Settings and Photos need completed control transitions even on closely spaced touches.
     frame_interval = {'SpringBoard': 0.8, 'Safari': 1.8}.get(label, 0.0)
     if springboard and (not runtime.configured or runtime.stop_on_frame):
         return
-    if hashlib.sha256(executable.read_bytes()).hexdigest() != digest:
+    if not generic and hashlib.sha256(executable.read_bytes()).hexdigest() != digest:
         return
     if springboard and runtime.workspace_frame_directory is not None:
         install_settings_snapshot(runtime, runtime.workspace_frame_directory)
+    # Settings and apps without a profile of their own are drawn by the original window server
+    # whenever that shows all of them: the compositor repaints only what changed, where a
+    # capture rasterizes whole windows. It shows the application's main window and the status
+    # bar; an alert or the keyboard lives in a window of its own, and while one is up the
+    # capture takes over.
+    composited = ((label == 'Settings' or generic) and not runtime.stop_on_frame and runtime.display is not None
+                  and not os.environ.get('PQ_NO_WINDOW_SERVER_FRAMES'))
     # SpringBoard first presents the original boot logo through its display IOSurface.
-    runtime.uikit_window_presents_frames = not springboard
+    runtime.uikit_window_presents_frames = not springboard and not composited
     cpu = runtime.cpu
     stub = runtime.map_anonymous(PAGE, UC_PROT_READ | UC_PROT_WRITE)
     callback = stub + OBSERVER_ENTRY
-    visible_windows = label == 'Photos'
+    # Every visible window is captured, back to front, where a keyboard or an alert may be among them.
+    visible_windows = label == 'Photos' or composited
     cpu.mem_write(stub, thumb_stub(callback | 1, visible_windows=visible_windows))
     cpu.mem_protect(stub, PAGE, UC_PROT_READ | UC_PROT_EXEC)
     started = False
     original_context = None
+    installed_at = MAKE_KEY_AND_VISIBLE | 1
     last_frame = float('-inf')
     photos_application = None
 
     def install(cpu, address, size, data):
-        nonlocal started, original_context
+        nonlocal started, original_context, installed_at
         if started:
             return
         started = True
+        installed_at = address | 1
         original_context = cpu.context_save()
         cpu.reg_write(UC_ARM_REG_PC, stub | 1)
         runtime.thread.yielded = True
@@ -157,20 +174,14 @@ def install_uikit_window_capture(runtime, executable):
             runtime.uikit_frame_pending = True
         cpu.context_restore(original_context)
         original_context = None
-        cpu.reg_write(UC_ARM_REG_PC, MAKE_KEY_AND_VISIBLE | 1)
+        cpu.reg_write(UC_ARM_REG_PC, installed_at)
         runtime.thread.yielded = True
         cpu.emu_stop()
 
-    # Settings is drawn by the original window server whenever that shows all of it: the
-    # compositor repaints only what changed, where a capture rasterizes the whole window.
-    # It shows the application's main window and the status bar; an alert or the keyboard
-    # lives in a window of its own, and while one is up the capture takes over.
-    composited = (label == 'Settings' and not runtime.stop_on_frame and runtime.display is not None
-                  and not os.environ.get('PQ_NO_WINDOW_SERVER_FRAMES'))
     calls = GuestCalls(runtime) if composited else None
     names = {}
     deciding, decided = set(), set()
-    server_frames = False
+    server_frames = composited
 
     def count_windows(scratch):
         send = functions['send']
@@ -191,6 +202,9 @@ def install_uikit_window_capture(runtime, executable):
             window = yield (send, windows, names[b'objectAtIndex:'], index)
             others += not (yield (send, window, names[b'isKindOfClass:'], names[b'UITextEffectsWindow'])) & 0xff
         visible[0] = others + 2 * bool(keyboard) if count <= 8 else count
+        if [count, others, keyboard] != visible[1:]:
+            visible[1:] = count, others, keyboard
+            runtime.log(f'{label} has {count} visible windows, {others} besides the keyboard\'s; keyboard up: {bool(keyboard)}')
 
     def choose_source(cpu):
         nonlocal server_frames
@@ -208,16 +222,20 @@ def install_uikit_window_capture(runtime, executable):
         if use_server:
             cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
         else:
+            # What changes in a window the server does not show never reaches the display,
+            # so nothing announces it: capture whenever the run loop has run.
+            runtime.uikit_frame_pending = True
             decided.add(thread)
 
-    visible = [0]
+    visible = [0, None, None, None]
     functions = {}
     if composited:
         symbols = CacheSymbols(runtime.guest_path(CACHE_PATH))
         try:
             functions = {'send': symbols.address('libobjc.A.dylib', '_objc_msgSend'),
                          'sel': symbols.address('libobjc.A.dylib', '_sel_registerName'),
-                         'class': symbols.address('libobjc.A.dylib', '_objc_getClass')}
+                         'class': symbols.address('libobjc.A.dylib', '_objc_getClass'),
+                         'main': symbols.address('UIKit', '_UIApplicationMain') & ~1}
         finally:
             symbols.close()
 
@@ -273,6 +291,9 @@ def install_uikit_window_capture(runtime, executable):
 
     # Keep the native callbacks alive for the Unicorn engine's lifetime.
     cpu.hook_add(UC_HOOK_CODE, install, begin=MAKE_KEY_AND_VISIBLE, end=MAKE_KEY_AND_VISIBLE)
+    if generic and 'main' in functions:
+        # An app whose window comes out of a nib never calls makeKeyAndVisible itself.
+        cpu.hook_add(UC_HOOK_CODE, install, begin=functions['main'], end=functions['main'])
     cpu.hook_add(UC_HOOK_CODE, resume, begin=stub + INSTALL_RETURN, end=stub + INSTALL_RETURN)
     cpu.hook_add(UC_HOOK_CODE, throttle, begin=callback, end=callback)
     if label == 'Settings':
@@ -283,7 +304,7 @@ def install_uikit_window_capture(runtime, executable):
         cpu.hook_add(UC_HOOK_CODE, wifi_rows_updated, begin=0x3745e1d0, end=0x3745e1d0)
     bitmap_ready = stub + (PHOTOS_BITMAP_READY if visible_windows else BITMAP_READY)
     cpu.hook_add(UC_HOOK_CODE, capture, begin=bitmap_ready, end=bitmap_ready)
-    if visible_windows:
+    if label == 'Photos':
         def identify_application(cpu, address, size, data):
             nonlocal photos_application
             photos_application = cpu.reg_read(UC_ARM_REG_R0)

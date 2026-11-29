@@ -102,6 +102,7 @@ MAPPING_END = 0x70000000
 WORKER_STACK_SIZE = 512 * 1024
 MAX_WORKERS = 512
 THREAD_QUANTUM = 250_000
+TOUCH_SEPARATION = 0.05  # seconds between the guest taking a touch's beginning and being sent the rest
 FD_LIMIT = 256
 STAT64_SIZE = 108
 DIRTY_TRACKED = 0x1
@@ -458,6 +459,8 @@ class Emulator:
         self.frame = DisplayFrame(frame_path) if frame_path else None
         self.uikit_window_presents_frames = False
         self.displayed_surface = None
+        self.touch_down_queued = False
+        self.touch_down_taken = None
         self.uikit_frame_pending = False
         self.stop_on_frame = stop_on_frame
         self.stop_on_notify = stop_on_notify
@@ -893,6 +896,8 @@ class Emulator:
             backends.add((self.audio_queue.fileno(), read_filter))
         if self.host_input is not None and not self.host_input.pending and self.host_input.descriptor is not None:
             backends.add((self.host_input.descriptor, read_filter))
+        elif self.host_input is not None and self.host_input.pending:
+            deadlines.append(time.monotonic() + 0.02)  # an event is being held back; look again soon
         for thread in self.event_waiters:
             wait = thread.event_wait
             if wait.deadline is not None:
@@ -942,13 +947,30 @@ class Emulator:
             return
         pending = self.host_input.pending
         while pending and len(port.messages) < port.queue_limit:
-            body = pending.popleft()
+            body = pending[0]
+            kind, = struct.unpack_from('<I', body)
+            touch = kind == 3001 and len(body) >= EVENT_RECORD.size + 38
+            if touch and self.touch_down_queued and struct.unpack_from('<I', body, EVENT_RECORD.size)[0] != 1:
+                # A quick tap can reach a busy guest as one batch, and the keyboard ignores a touch
+                # that began and ended in the same pass of the run loop. Whatever follows a touch's
+                # beginning waits until the guest has taken that, and a moment longer.
+                now = time.monotonic()
+                if port.messages:
+                    self.touch_down_taken = None
+                    break
+                if self.touch_down_taken is None:
+                    self.touch_down_taken = now
+                if now < self.touch_down_taken + TOUCH_SEPARATION:
+                    break
+                self.touch_down_queued = False
+            pending.popleft()
             header = MSG_HEADER.pack(17 << 8, MSG_HEADER.size + len(body), 0, name, 0, GRAPHICS_EVENT_MESSAGE)
             self.enqueue_mach_message(port, header + body)
-            kind, = struct.unpack_from('<I', body)
-            if kind == 3001 and len(body) >= EVENT_RECORD.size + 38:
+            if touch:
                 x, y = struct.unpack_from('<ff', body, 16)
                 phase, = struct.unpack_from('<I', body, EVENT_RECORD.size)
+                if phase == 1:
+                    self.touch_down_queued, self.touch_down_taken = True, None
                 identity = body[EVENT_RECORD.size + 37]
                 self.log(f'input GraphicsServices touch phase={phase} id={identity} x={x:g} y={y:g} -> 0x{name:x}')
             else:
