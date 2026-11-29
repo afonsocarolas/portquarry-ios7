@@ -25,7 +25,7 @@ from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_D0, UC_ARM_REG_LR, UC
 
 from guest_fast_paths import (EDGE_SETUP, EDGE_STEP, QUARTZCORE_LOOPS, QUARTZCORE_ROUTINES, SPAN_BILINEAR,  # noqa: E402
                               SPAN_BILINEAR_OPAQUE, SPAN_FILL, SPAN_NEAREST, SPAN_NEAREST_OPAQUE, SPAN_OFFSET,
-                              SPAN_SOURCE_OVER, TEXTURE_SPAN)
+                              SPAN_SOURCE_OVER, ROW_END, ROW_SETUP, TEXTURE_SPAN)
 from guest_render import verify_ios6_cache  # noqa: E402
 
 CACHE = 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
@@ -199,7 +199,7 @@ def check_session(root):
     if differing:
         report = '\n'.join(line for line in run.stderr.splitlines() if 'differs from the guest code' in line)
         raise AssertionError(f'native routines differ from the guest code: {differing}\n{report}')
-    for routine, name in ((EDGE_SETUP, 'edge setup loop'), (EDGE_STEP, 'edge step loops'), (SPAN_FILL, 'span routine'),
+    for routine, name in ((ROW_SETUP, 'scanline setup'), (ROW_END, 'scanline end'), (SPAN_FILL, 'span routine'),
                           (TEXTURE_SPAN, 'texture span routine')):
         ran, _, declined = totals.get(routine, (0, 0, 0))
         if not ran:

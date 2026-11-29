@@ -231,8 +231,8 @@ pub unsafe extern "C" fn pq_context_reg_write(saved: *mut State, id: u32, value:
 
 /// Runs until the budget is spent or execution stops. Returns a `Stop` code.
 /// The second core's run loop. A stop request is kept until it has ended a run, so one that
-/// arrives between two runs is not lost; when the first core asked for it to change the memory
-/// map, the run goes on afterwards.
+/// arrives between two runs is not lost; when the first core held it to change the memory map,
+/// the run goes on afterwards.
 unsafe fn run_second(cpu: *mut Cpu, budget: u64, until: u32) -> Stop {
     let link = &*(*cpu).link;
     loop {
@@ -250,7 +250,9 @@ unsafe fn run_second(cpu: *mut Cpu, budget: u64, until: u32) -> Stop {
             return stop;
         }
         (*cpu).stop_requested.store(false, SeqCst);
-        if !link.hold.load(SeqCst) {
+        // Only the host's own request ends the run here: a hold, even one that is already over,
+        // means going on once the memory map has changed.
+        if link.asked.swap(false, SeqCst) {
             return stop;
         }
     }
@@ -274,6 +276,9 @@ pub unsafe extern "C" fn pq_run(cpu: *mut Cpu, budget: u64, until: u32) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn pq_stop(cpu: *mut Cpu) {
+    if (*cpu).side {
+        (*(*cpu).link).asked.store(true, SeqCst);
+    }
     (*cpu).stop_requested.store(true, SeqCst);
 }
 

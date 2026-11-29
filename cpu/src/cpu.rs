@@ -160,6 +160,9 @@ pub struct Link {
     pub hold: std::sync::atomic::AtomicBool,
     /// The second core is executing guest code.
     pub running: std::sync::atomic::AtomicBool,
+    /// The host asked the second core to stop, as opposed to the first core holding it while
+    /// the memory map changes; both end its run through `stop_requested`.
+    pub asked: std::sync::atomic::AtomicBool,
 }
 
 /// Bookkeeping of the native-routine check: per routine number, how often it ran, declined

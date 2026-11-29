@@ -41,6 +41,7 @@ from unicorn.arm_const import (
 )
 
 import guest_clock
+import guest_profile
 from display_frame import DisplayFrame
 from event_queue import DARWIN_NSIG, EventQueue, EventWait, KEVENT32, KEVENT64
 from firmware_profile import (
@@ -72,7 +73,7 @@ from guest_openal import GuestOpenAL
 from guest_photo_privacy import (ADDRESS_BOOK_APPLICATIONS, ADDRESS_BOOK_SERVICE, ASSETSD_PROCESS, CAMERA_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
                                  GuestPhotoPrivacy, guest_privacy_service, photos_database_write_result)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
-from guest_second_core import FIRST_CORE_QUANTUM, second_core_for
+from guest_second_core import FIRST_CORE_QUANTUM, RENDER_SERVER_THREAD, second_core_for
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
 from guest_uikit_window import install_uikit_window_capture
 from guest_dns import DNS_PATH, open_resolver
@@ -457,7 +458,7 @@ class Emulator:
         self.sleeping = []
         self.timed_semaphores = []
         self.next_mapping = MAPPING_START
-        self.cpu.hook_add(UC_HOOK_INTR, self.interrupt)
+        self.cpu.hook_add(UC_HOOK_INTR, self.profiled_interrupt if guest_profile.ENABLED else self.interrupt)
         self.cpu.hook_add(UC_HOOK_MEM_INVALID, self.invalid_memory)
         self.images = []
         self.process_name = b''
@@ -647,15 +648,21 @@ class Emulator:
             return self.drive(guest)
 
     def drive(self, guest):
-        while True:
-            if self.between_steps is not None:
-                self.between_steps(self)
-            try:
-                ran = next(guest)
-            except StopIteration as result:
-                return result.value
-            if not ran and not self.wait_for_guest_wake():
-                self.report_no_runnable_threads()
+        with guest_profile.start(lambda: os.fsdecode(getattr(self, 'process_name', b'guest'))) as profile:
+            while True:
+                if self.between_steps is not None:
+                    self.between_steps(self)
+                if profile is not None:
+                    profile.tick()
+                try:
+                    ran = next(guest)
+                except StopIteration as result:
+                    return result.value
+                if not ran:
+                    with guest_profile.section('idle'):
+                        woke = self.wait_for_guest_wake()
+                    if not woke:
+                        self.report_no_runnable_threads()
 
     def resume(self):
         """Goes on running a guest that guest_hibernate has restored. Returns its exit status."""
@@ -834,10 +841,11 @@ class Emulator:
     def pause_until_wake(self, seconds):
         """Sleeps for `seconds`, or less when the thread on the second core comes back first."""
         runner = self.second_core
-        if runner is not None and runner.thread is not None:
-            runner.wait(seconds)
-        else:
-            time.sleep(seconds)
+        with guest_profile.section('idle'):
+            if runner is not None and runner.thread is not None:
+                runner.wait(seconds)
+            else:
+                time.sleep(seconds)
 
     def recall_second_core(self, thread=None):
         """Brings the thread on the second core back among the ready ones; with `thread`, only if it is that one."""
@@ -932,7 +940,15 @@ class Emulator:
             elif second is not None and second.thread is not None:
                 # The thread on the second core may need the kernel layer at any moment.
                 quantum = min(quantum, THREAD_QUANTUM)
-            self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
+            profile = guest_profile.current()
+            if profile is None:
+                self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
+            else:
+                before = self.cpu.instructions_executed
+                bucket = 'render' if thread.name == RENDER_SERVER_THREAD else 'guest'
+                with guest_profile.section(bucket):
+                    self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
+                profile.count(f'{bucket}_k', (self.cpu.instructions_executed - before) / 1000)
             if self.exit_status is not None or self.reached_checkpoint():
                 return
             thread.context = self.cpu.context_save()
@@ -1216,6 +1232,10 @@ class Emulator:
             if not self.trace:
                 print(f'reached executable entry {self.location(address)}')
             cpu.emu_stop()
+
+    def profiled_interrupt(self, cpu, number, data):
+        with guest_profile.section('kernel'):
+            return self.interrupt(cpu, number, data)
 
     def interrupt(self, cpu, number, _):
         pc = cpu.reg_read(UC_ARM_REG_PC)
@@ -3560,6 +3580,10 @@ class Emulator:
             self.frame.capture(surface, self.cpu.mem_read)
 
     def present_display(self, layer_ids, *, from_gles=False):
+        with guest_profile.section('frame'):
+            return self.present_display_now(layer_ids, from_gles=from_gles)
+
+    def present_display_now(self, layer_ids, *, from_gles=False):
         if any(identifier not in self.surfaces.surfaces for identifier in layer_ids):
             return False
         if len(layer_ids) == 1:

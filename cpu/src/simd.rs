@@ -664,6 +664,26 @@ pub(crate) fn vfp32(st: &State, bits: u32) -> f32 {
     in32(bits, vfp_mode(st))
 }
 
+/// `vdiv.f32` under the current FPSCR.
+#[inline(always)]
+pub(crate) fn vfp_div32(st: &State, a: u32, b: u32) -> u32 {
+    op32(a, b, vfp_mode(st), |x, y| x / y)
+}
+
+/// The NZCV bits `vcmpe.f32` puts in FPSCR, in the low four bits.
+#[inline(always)]
+pub(crate) fn vfp_compare32(st: &State, a: u32, b: u32) -> u32 {
+    let mode = vfp_mode(st);
+    let (x, y) = (in32(a, mode), in32(b, mode));
+    compare_flags(x < y, x == y, x.is_nan() || y.is_nan())
+}
+
+/// `vcvt.f32.s32` of Advanced SIMD on one lane.
+#[inline(always)]
+pub(crate) fn s32_to_float(bits: u32) -> u32 {
+    (bits as i32 as f32).to_bits()
+}
+
 /// A two-lane single-precision operation on D registers, as Advanced SIMD computes it.
 #[inline(always)]
 pub(crate) fn float_pair(a: u64, b: u64, f: impl Fn(f32, f32) -> f32) -> u64 {

@@ -22,7 +22,9 @@ pub const EDGE_STEP: u32 = 7;
 pub const SPAN_OFFSET: u32 = 8;
 pub const SPAN_FILL: u32 = 9;
 pub const TEXTURE_SPAN: u32 = 10;
-pub const LAST: u32 = TEXTURE_SPAN;
+pub const ROW_SETUP: u32 = 11;
+pub const ROW_END: u32 = 12;
+pub const LAST: u32 = ROW_END;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -48,6 +50,8 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         SPAN_OFFSET => return span_offset(cpu).ok().flatten(),
         SPAN_FILL => return span_fill(cpu).ok().flatten(),
         TEXTURE_SPAN => return texture_span(cpu).ok().flatten(),
+        ROW_SETUP => return row_setup(cpu).ok().flatten(),
+        ROW_END => return row_end(cpu).ok().flatten(),
         _ => return None,
     };
     done.ok().map(|_| Next::Return)
@@ -346,6 +350,202 @@ fn add_slopes(cpu: &mut Cpu, mut mask: u32, mut slopes: u32, mut values: u32, d0
             return Ok((slopes, values));
         }
     }
+}
+
+// floorf and ceilf of libsystem_m, which the rasterizer calls through stubs for every scanline.
+// They work on the bits of the float; the lazy pointers of the stubs are bound in the cache.
+const FLOORF_POINTER: u32 = 0x3979_6f84;
+const FLOORF: u32 = 0x3665_0338;
+const CEILF_POINTER: u32 = 0x3979_6f10;
+const CEILF: u32 = 0x3664_e5e8;
+
+/// The result of floorf (or ceilf) at 0x36650338 (0x3664e5e8), computed as their instructions do.
+fn libm_round(x: u32, ceil: bool) -> u32 {
+    let above_one = (x & 0x7fff_ffff).wrapping_sub(0x3f80_0000);
+    if (above_one as i32) < 0 {
+        // |x| < 1: zero with the sign of x, or one away from it.
+        let sign = x & 0x8000_0000;
+        return if ceil {
+            if (x as i32) >= 0x80_0000 { 0x3f80_0000 } else { sign }
+        } else if x >= 0x8080_0000 {
+            sign | 0x3f80_0000
+        } else {
+            sign
+        };
+    }
+    // Clear the fraction bits below the binary point, after adding them up when rounding away from zero.
+    let amount = above_one >> 23;
+    let fraction = if amount >= 32 { 0 } else { 0x007f_ffffu32 >> amount };
+    let keep = if amount >= 32 { 0xffff_ffff } else { (0xff80_0000u32 as i32 >> amount) as u32 };
+    let negative = (x as i32) < 0;
+    let rounded = if negative != ceil { x.wrapping_add(fraction) } else { x };
+    rounded & keep
+}
+
+#[inline(always)]
+fn pair(word: u32) -> u64 {
+    (word as u64) << 32 | word as u64
+}
+
+/// Sets the flags as `cmp a, b` does.
+fn compare(cpu: &mut Cpu, a: u32, b: u32) {
+    let (result, borrow) = a.overflowing_sub(b);
+    let st = &mut cpu.st;
+    (st.n, st.z, st.c, st.v) = ((result as i32) < 0, result == 0, !borrow, ((a ^ b) & (a ^ result)) >> 31 != 0);
+}
+
+fn set_fpscr_flags(cpu: &mut Cpu, flags: u32) {
+    cpu.st.fpscr = (cpu.st.fpscr & 0x0fff_ffff) | flags << 28;
+}
+
+/// One scanline of the rasterizer at 0x314b7678, up to its call of the span routine at 0x314b7808.
+///
+/// The two edges of the polygon cross the scanline at the values in sp+0x250 and sp+0x2a0; d10
+/// widens them by the pixel's extent. floorf and ceilf of the crossings, clamped to the layer
+/// (from the state in sp+0x40), give the first and last pixel. The interpolated values are set up
+/// for the first pixel (the loop at 0x314b7762) and the arguments of the span routine are laid
+/// out. An empty scanline, and a layer with the flag at +0xa4 set, take other paths, which are
+/// left to the guest code.
+fn row_setup(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    use crate::simd::{float_pair, neon_to_s32, s32_to_float, vfp_compare32, vfp_div32};
+    if cpu.mem.read32(FLOORF_POINTER)? != FLOORF || cpu.mem.read32(CEILF_POINTER)? != CEILF {
+        return Ok(None);
+    }
+    let st = cpu.st;
+    let sp = st.r[13];
+    let layer = cpu.mem.read32(sp.wrapping_add(0x40))?;
+    if cpu.mem.read8(layer.wrapping_add(0xa4))? & 1 != 0 {
+        return Ok(None);
+    }
+    // 0x314b7678: which crossing is further right.
+    let (first, second) = (sp.wrapping_add(0x250), sp.wrapping_add(0x2a0));
+    let right_of = vfp_compare32(&st, cpu.mem.read32(second)?, cpu.mem.read32(first)?) == 0x2;
+    let (high, low_end) = if right_of { (second, first) } else { (first, second) };
+    let d12 = low(st.d[12], cpu.mem.read32(high)?);
+    let d2 = float_pair(d12, st.d[10], |x, y| x + y);
+    let d11 = low(st.d[11], cpu.mem.read32(low_end)?);
+    let widened = float_pair(d11, st.d[10], |x, y| x + y);
+    let floor = libm_round(d2 as u32, false);
+    let ceil = libm_round(widened as u32, true);
+    let d13 = pair(floor);
+    let d0 = pair(neon_to_s32(floor));
+    let d1 = pair(neon_to_s32(ceil));
+    let left = d0 as u32;
+    let limit_low = cpu.mem.read32(layer.wrapping_add(0x94))?;
+    let d16 = pair(s32_to_float(left));
+    let limit_high = cpu.mem.read32(layer.wrapping_add(0x9c))?;
+    let right = d1 as u32;
+    let d0 = float_pair(d12, d16, |x, y| x - y);
+    let whole = vfp_compare32(&st, d0 as u32, st.d[8] as u32);
+    let last = left.wrapping_sub((whole == 0x6) as u32);
+    let last = if (last as i32) < (limit_high as i32) { last } else { limit_high.wrapping_sub(1) };
+    let start = if (right as i32) < (limit_low as i32) { limit_low } else { right };
+    if !writable(cpu, sp, 0x14) {
+        return Ok(None);
+    }
+    if (start as i32) > (last as i32) {
+        return Ok(None); // nothing of this scanline is inside the layer: rare, left to the guest code
+    }
+    // 0x314b7714: the reciprocal of the scanline's extent and the values in use.
+    let span_state = cpu.mem.read32(sp.wrapping_add(0x60))?;
+    let one_side = cpu.mem.read8(span_state.wrapping_add(0x30))? & 1 == 0;
+    let mask = cpu.mem.read32(sp.wrapping_add(if one_side { 0x28 } else { 0x24 }))?;
+    let d1 = float_pair(d12, d11, |x, y| x - y);
+    let extent = vfp_compare32(&st, d1 as u32, 0);
+    let d0 = if extent == 0x6 { st.d[9] } else { low(st.d[9], vfp_div32(&st, st.d[9] as u32, d1 as u32)) };
+    let d16 = float_pair(pair(s32_to_float(start)), st.d[8], |x, y| x + y);
+    let (slopes, values) = (sp.wrapping_add(0x110), sp.wrapping_add(0x160));
+    if mask != 0 {
+        let steps = mask_steps(mask);
+        for array in [high, low_end, slopes, values] {
+            if !writable(cpu, array, steps) {
+                return Ok(None);
+            }
+        }
+    }
+    cpu.mem.write32(sp.wrapping_add(0x48), high)?;
+    cpu.mem.write32(sp.wrapping_add(0x4c), low_end)?;
+    cpu.mem.write32(sp.wrapping_add(0x38), last)?;
+    cpu.mem.write32(sp.wrapping_add(0x3c), start)?;
+    {
+        let st = &mut cpu.st;
+        (st.d[0], st.d[1], st.d[2], st.d[11], st.d[12], st.d[13], st.d[16]) = (d0, d1, d2, d11, d12, d13, d16);
+        (st.r[3], st.r[14]) = (last, 0x314b_76c9);
+    }
+    if mask != 0 {
+        let st = &mut cpu.st;
+        st.d[16] = float_pair(d16, d11, |x, y| x - y);
+        (st.r[2], st.r[3], st.r[14], st.r[0], st.r[4]) = (high, low_end, slopes, values, mask);
+        if edge_setup(cpu)?.is_none() {
+            return Ok(None); // not reached: its arrays were checked above
+        }
+    }
+    // 0x314b77ae, then 0x314b77ee: the span routine's arguments.
+    for (offset, value) in [(0, values), (4, slopes), (8, 0), (0xc, 0), (0x10, mask)] {
+        cpu.mem.write32(sp.wrapping_add(offset), value)?;
+    }
+    let first_offset = 1u32.wrapping_sub(start);
+    let count = first_offset.wrapping_add(last);
+    let st = &mut cpu.st;
+    (st.r[0], st.r[1], st.r[2], st.r[3], st.r[4], st.r[5], st.r[12]) = (span_state, start, st.r[10], count, 0, start, values);
+    set_fpscr_flags(cpu, extent);
+    let (sum, carry) = first_offset.overflowing_add(last);
+    let st = &mut cpu.st;
+    (st.n, st.z, st.c, st.v) = ((sum as i32) < 0, sum == 0, carry, (!(first_offset ^ last) & (first_offset ^ sum)) >> 31 != 0);
+    Ok(Some(Next::Continue(0x314b_7808)))
+}
+
+/// The end of a scanline, at 0x314b780c after the span routine: the edges move down (the loops
+/// at 0x314b781c), the next scanline is counted, and the guest goes on with it at 0x314b7678 or
+/// wherever the rasterizer's checks lead.
+fn row_end(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let saved = cpu.st;
+    let sp = saved.r[13];
+    let mask = cpu.mem.read32(sp.wrapping_add(0x2c))?;
+    let [edges, span_state, pending, claimed, band_end, last_row] =
+        [0x58, 0x60, 0x5c, 0x50, 0x6c, 0x68].map(|offset| cpu.mem.read32(sp.wrapping_add(offset)));
+    let (edges, span_state, pending, claimed, band_end, last_row) = (edges?, span_state?, pending?, claimed?, band_end?, last_row?);
+    cpu.st.r[5] = mask;
+    if mask != 0 {
+        let st = &mut cpu.st;
+        (st.r[2], st.r[3], st.r[4], st.r[9]) = (sp.wrapping_add(0x2a0), sp.wrapping_add(0x200), mask, mask);
+        if edge_step(cpu)?.is_none() {
+            cpu.st = saved;
+            return Ok(None);
+        }
+    }
+    // 0x314b7884
+    let st = &mut cpu.st;
+    let row = st.r[10].wrapping_add(1);
+    (st.r[1], st.r[4], st.r[9], st.r[10], st.r[12]) = (span_state, pending, claimed, row, edges);
+    let (r6, r8) = (st.r[6], st.r[8]);
+    let signed = |a: u32| a as i32;
+    st.r[0] = band_end;
+    let next = if signed(row) >= signed(band_end) {
+        compare(cpu, row, band_end);
+        0x314b_789c
+    } else {
+        compare(cpu, row, claimed);
+        if signed(row) >= signed(claimed) {
+            0x314b_789c
+        } else {
+            // 0x314b7ae8
+            cpu.st.r[0] = last_row;
+            compare(cpu, row, last_row);
+            if signed(row) >= signed(last_row) {
+                0x314b_789c
+            } else {
+                compare(cpu, row, r6);
+                if signed(row) >= signed(r6) {
+                    0x314b_7af4
+                } else {
+                    compare(cpu, row, r8);
+                    if signed(row) >= signed(r8) { 0x314b_7678 } else { 0x314b_7b34 }
+                }
+            }
+        }
+    };
+    Ok(Some(Next::Continue(next)))
 }
 
 /// The two loops from 0x314b781c to 0x314b7884: both edges move down one scanline.

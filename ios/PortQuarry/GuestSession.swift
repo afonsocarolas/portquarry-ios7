@@ -193,10 +193,12 @@ final class GuestSession: ObservableObject {
                     guard values.count == 4 else { continue }
                     self.touch("down", x: values[0], y: values[1])
                     Thread.sleep(forTimeInterval: 0.16)
-                    for step in 1...16 {
-                        self.touch("move", x: values[0] + (values[2] - values[0]) * step / 16,
-                                   y: values[1] + (values[3] - values[1]) * step / 16)
-                        Thread.sleep(forTimeInterval: 0.11)
+                    // A finger reports where it is 60 times a second; the drag takes as long as it always did.
+                    let began = Date()
+                    for step in 1...106 {
+                        self.touch("move", x: values[0] + (values[2] - values[0]) * step / 106,
+                                   y: values[1] + (values[3] - values[1]) * step / 106)
+                        Thread.sleep(until: began.addingTimeInterval(Double(step) / 60))
                     }
                     Thread.sleep(forTimeInterval: 0.6)
                     self.touch("up", x: values[2], y: values[3])

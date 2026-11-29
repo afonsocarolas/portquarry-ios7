@@ -44,8 +44,9 @@ def main():
         changes += 1
     worker.join()
     count, = struct.unpack('<I', first.mem_read(DATA, 4))
-    assert count == 2 * ROUNDS, f'two cores counted {count} instead of {2 * ROUNDS}: an exclusive store was lost'
+    # Holding the second core for the map changes must not end its run.
     assert reasons == [1], f'the second core stopped for reason {reasons}, not on its supervisor call'
+    assert count == 2 * ROUNDS, f'two cores counted {count} instead of {2 * ROUNDS}: an exclusive store was lost'
     assert second.reg_read(UC_ARM_REG_PC) == SUPERVISOR_CALL, 'the second core did not leave the PC on the call'
     assert first.reg_read(UC_ARM_REG_PC) == SUPERVISOR_CALL + 2, 'the first core did not step over the call'
     print(f'PASS: two cores made {count} exclusive updates of one word without losing any, '

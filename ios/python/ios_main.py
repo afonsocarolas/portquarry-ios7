@@ -62,6 +62,25 @@ if os.environ.get('PQ_CAPTURE'):
         _show(pixels, width, height, stride)
 
 
+if os.environ.get('PQ_PROFILE'):
+    # Time spent handing frames to the host app counts as 'deliver' in the guest's profile.
+    import guest_profile
+
+    _frame_now, _frame_gl_now = _FRAME, _FRAME_GL
+
+    def _FRAME(*args):  # noqa: N802 - replaces the callback of the same name
+        with guest_profile.section('deliver'):
+            _frame_now(*args)
+        if guest_profile.current() is not None:
+            guest_profile.current().frame_shown()
+
+    def _FRAME_GL(*args):  # noqa: N802 - replaces the callback of the same name
+        with guest_profile.section('deliver'):
+            _frame_gl_now(*args)
+        if guest_profile.current() is not None:
+            guest_profile.current().frame_shown()
+
+
 def deliver_gl(pixels, width, height, red_first):
     """Show an OpenGL readback: rows bottom to top, RGBA or BGRA."""
     _FRAME_GL(ctypes.addressof(pixels), width, height, width * 4, 2 | bool(red_first))
