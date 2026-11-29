@@ -132,12 +132,11 @@ def install_uikit_window_capture(runtime, executable):
         return
     if springboard and runtime.workspace_frame_directory is not None:
         install_settings_snapshot(runtime, runtime.workspace_frame_directory)
-    # Settings and apps without a profile of their own are drawn by the original window server
-    # whenever that shows all of them: the compositor repaints only what changed, where a
-    # capture rasterizes whole windows. It shows the application's main window and the status
-    # bar; an alert or the keyboard lives in a window of its own, and while one is up the
-    # capture takes over.
-    composited = ((label == 'Settings' or generic) and not runtime.stop_on_frame and runtime.display is not None
+    # Every app is drawn by the original window server: its compositor repaints only what
+    # changed and plays the animations, where a capture rasterizes whole windows of the model
+    # layer tree. The capture below remains for single-frame checks and as a fallback that
+    # PQ_NO_WINDOW_SERVER_FRAMES selects.
+    composited = (not runtime.stop_on_frame and runtime.display is not None
                   and not os.environ.get('PQ_NO_WINDOW_SERVER_FRAMES'))
     # SpringBoard first presents the original boot logo through its display IOSurface.
     runtime.uikit_window_presents_frames = not springboard and not composited
@@ -145,7 +144,7 @@ def install_uikit_window_capture(runtime, executable):
     stub = runtime.map_anonymous(PAGE, UC_PROT_READ | UC_PROT_WRITE)
     callback = stub + OBSERVER_ENTRY
     # Every visible window is captured, back to front, where a keyboard or an alert may be among them.
-    visible_windows = label == 'Photos' or composited
+    visible_windows = label == 'Photos' or (composited and not springboard)
     cpu.mem_write(stub, thumb_stub(callback | 1, visible_windows=visible_windows))
     cpu.mem_protect(stub, PAGE, UC_PROT_READ | UC_PROT_EXEC)
     started = False
@@ -182,59 +181,16 @@ def install_uikit_window_capture(runtime, executable):
     calls = GuestCalls(runtime) if composited else None
     if composited and runtime.process_path == CAMERA_PROCESS:
         GuestCamera(runtime)
-    names = {}
-    deciding, decided = set(), set()
-    server_frames = composited
+    deciding = set()
 
-    def count_windows(scratch):
-        send = functions['send']
-        if not names:
-            for name in (b'allWindowsIncludingInternalWindows:onlyVisibleWindows:', b'count', b'objectAtIndex:',
-                         b'isKindOfClass:', b'isOnScreen'):
-                cpu.mem_write(scratch, name + b'\0')
-                names[name] = yield (functions['sel'], scratch)
-            for name in (b'UIWindow', b'UITextEffectsWindow', b'UIKeyboard'):
-                cpu.mem_write(scratch, name + b'\0')
-                names[name] = yield (functions['class'], scratch)
-        windows = yield (send, names[b'UIWindow'], names[b'allWindowsIncludingInternalWindows:onlyVisibleWindows:'], 1, 1)
-        count = (yield (send, windows, names[b'count'])) if windows else 0
-        # The keyboard's window stays visible after the keyboard has gone; it only counts while that is up.
-        keyboard = (yield (send, names[b'UIKeyboard'], names[b'isOnScreen'])) & 0xff if names[b'UIKeyboard'] else 0
-        others = 0
-        for index in range(min(count, 8)):
-            window = yield (send, windows, names[b'objectAtIndex:'], index)
-            others += not (yield (send, window, names[b'isKindOfClass:'], names[b'UITextEffectsWindow'])) & 0xff
-        visible[0] = others + 2 * bool(keyboard) if count <= 8 else count
-        if runtime.idle_sequence is not None:
-            # Work that another part of the host wants done on the app's main thread.
-            yield from runtime.idle_sequence(cpu, scratch, functions)
-        if [count, others, keyboard] != visible[1:]:
-            visible[1:] = count, others, keyboard
-            runtime.log(f'{label} has {count} visible windows, {others} besides the keyboard\'s; keyboard up: {bool(keyboard)}')
+    def idle_work(scratch):
+        # Work that another part of the host wants done on the app's main thread.
+        yield from runtime.idle_sequence(cpu, scratch, functions)
 
-    def choose_source(cpu):
-        nonlocal server_frames
-        thread = runtime.thread.tid
-        deciding.discard(thread)
-        use_server = 1 <= visible[0] <= 2
-        if use_server != server_frames:
-            server_frames = use_server
-            runtime.uikit_window_presents_frames = not use_server
-            # Rare and worth seeing in a session log without tracing.
-            print(f'[display] {label} is shown by {"the window server" if use_server else "window capture"}', flush=True)
-            if use_server:
-                runtime.show_display_surface()
-            else:
-                runtime.uikit_frame_pending = True
-        if use_server:
-            cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
-        else:
-            # What changes in a window the server does not show never reaches the display,
-            # so nothing announces it: capture whenever the run loop has run.
-            runtime.uikit_frame_pending = True
-            decided.add(thread)
+    def idle_done(cpu):
+        deciding.discard(runtime.thread.tid)
+        cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
 
-    visible = [0, None, None, None]
     functions = {}
     if composited:
         symbols = CacheSymbols(runtime.guest_path(CACHE_PATH))
@@ -249,13 +205,14 @@ def install_uikit_window_capture(runtime, executable):
     def throttle(cpu, address, size, data):
         nonlocal last_frame
         if composited:
+            # The window server presents the frames; this callback only lends the main thread.
             thread = runtime.thread.tid
-            if thread in decided:
-                decided.discard(thread)
-            elif thread not in deciding:
+            if runtime.idle_sequence is not None and thread not in deciding:
                 deciding.add(thread)
-                calls.start(count_windows, choose_source)
-                return
+                calls.start(idle_work, idle_done)
+            else:
+                cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+            return
         now = time.monotonic()
         if visible_windows and photos_application:
             try:

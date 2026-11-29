@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 from check_settings_frame import ROW_SIZE, read_retina_frame
+from check_springboard_home import shows_lock
 
 
 def light_pixels(pixels, x0, y0, x1, y1):
@@ -16,6 +17,10 @@ def light_pixels(pixels, x0, y0, x1, y1):
 
 def check(path):
     pixels = read_retina_frame(path)
+    # Since whole-bitmap layer commits reach the render server, the lock screen's window is
+    # complete by the time SpringBoard first presents the display.
+    if shows_lock(pixels):
+        return 'lock screen'
     for x, y in ((80, 250), (600, 640), (320, 800)):
         start = y * ROW_SIZE + 1 + x * 3
         if any(pixels[start:start + 3]):

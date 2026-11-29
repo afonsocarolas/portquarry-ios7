@@ -190,6 +190,10 @@ SEMAPHORE_CREATE = 3418
 SEMAPHORE_DESTROY = 3419
 MEMORY_SIZE = 512 * 1024 * 1024
 MAX_IO = 1024 * 1024
+# One message may carry whole bitmaps: a layer tree commit sends a full-screen backing store
+# (640 × 960 × 4 bytes) as out-of-line data, and a window whose first commit is refused never
+# reaches the render server at all.
+MAX_OUT_OF_LINE = 64 * 1024 * 1024
 UNMASKABLE_SIGNALS = (1 << (9 - 1)) | (1 << (17 - 1))
 DARWIN_SIG_IGN = 1
 PRIO_DARWIN_THREAD = 3
@@ -3853,7 +3857,15 @@ class Emulator:
                     *(entry.ranges for entry in self.memory_entries.values()),
                     *(backing.mappings for backing in self.remap_backings))
         if any(low < end and source < high for ranges in external for low, high in ranges):
-            return 4, 0, 0, 0
+            # The pages belong to a file or a shared object and cannot be given a second owner.
+            # The caller gets a copy as it is now. That is what the render server needs when a
+            # layer's image is a mapped cache file, the keyboard's for one: it only reads it.
+            for view in self.file_views:
+                if view.read_descriptor is not None:
+                    for low, high in view.ranges:
+                        if low < end and source < high:
+                            view.refresh(max(low, source), min(high, end))
+            return self.remap_guest_vm(source, address, length, mask, flags, 1)
         if rounded > MEMORY_SIZE - self.memory_entry_bytes:
             return 3, 0, 0, 0
         try:
@@ -4544,7 +4556,7 @@ class Emulator:
             if kind not in (1, 3) or deallocate not in (0, 1) or copy not in (0, 1):
                 return None, MACH_SEND_INVALID_DATA
             total += size
-            if total > MAX_IO:
+            if total > MAX_OUT_OF_LINE:
                 return None, MACH_SEND_INVALID_MEMORY
             try:
                 data = bytes(self.cpu.mem_read(pointer, size)) if size else b''
