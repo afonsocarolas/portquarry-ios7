@@ -84,6 +84,7 @@ fn out64(value: f64, mode: Mode) -> u64 {
     }
 }
 
+#[inline(always)]
 fn op32(a: u32, b: u32, mode: Mode, f: impl Fn(f32, f32) -> f32) -> u32 {
     out32(f(in32(a, mode), in32(b, mode)), mode)
 }
@@ -643,6 +644,12 @@ fn float_max(a: f32, b: f32, minimum: bool) -> f32 {
     } else {
         b
     }
+}
+
+/// A two-lane single-precision operation on D registers, as Advanced SIMD computes it.
+#[inline(always)]
+pub(crate) fn float_pair(a: u64, b: u64, f: impl Fn(f32, f32) -> f32) -> u64 {
+    op32(a as u32, b as u32, NEON_MODE, &f) as u64 | (op32((a >> 32) as u32, (b >> 32) as u32, NEON_MODE, &f) as u64) << 32
 }
 
 fn float_lanes(a: u128, b: u128, count: u32, f: impl Fn(f32, f32) -> f32) -> u128 {

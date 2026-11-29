@@ -481,11 +481,15 @@ impl Cpu {
                     if self.mark_bits[slot - 1][bit >> 6] >> (bit & 63) & 1 != 0 {
                         if self.st.thumb && self.st.it == 0 {
                             if let Some(&id) = self.natives.get(&pc) {
-                                if crate::native::call(self, id) {
-                                    // Return as the routine's own `pop {..., pc}` would.
-                                    let link = self.st.r[14];
-                                    self.bx_write(link);
-                                    self.st.r[15] = self.npc;
+                                if let Some(next) = crate::native::call(self, id) {
+                                    match next {
+                                        crate::native::Next::Return => {
+                                            let link = self.st.r[14];
+                                            self.bx_write(link);
+                                            self.st.r[15] = self.npc;
+                                        }
+                                        crate::native::Next::Continue(address) => self.st.r[15] = address,
+                                    }
                                     self.skip_break = false;
                                     left -= 1;
                                     if self.stop_requested {

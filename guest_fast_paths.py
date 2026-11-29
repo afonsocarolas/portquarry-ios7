@@ -13,14 +13,25 @@ SPAN_BILINEAR_OPAQUE = 2
 SPAN_SOURCE_OVER = 3
 SPAN_NEAREST_OPAQUE = 4
 SPAN_BILINEAR = 5
+EDGE_SETUP = 6
+EDGE_STEP = 7
+SPAN_OFFSET = 8
 
-# Thumb entry points in QuartzCore of the iPhone3,1 10A403 cache, at its preferred address.
+# Thumb entry points in QuartzCore of the iPhone3,1 10A403 cache, at its preferred address. The
+# first five are whole functions; the others are loops inside the polygon rasterizer, given as
+# the address of the loop and of the instruction after it.
 QUARTZCORE_ROUTINES = (
     (0x314b972c, SPAN_NEAREST),
     (0x314ba13c, SPAN_BILINEAR_OPAQUE),
     (0x314bdddc, SPAN_SOURCE_OVER),
     (0x314b9f9c, SPAN_NEAREST_OPAQUE),
     (0x314b98c4, SPAN_BILINEAR),
+)
+QUARTZCORE_LOOPS = (
+    (0x314b7762, 0x314b77ae, EDGE_SETUP),
+    (0x314b781c, 0x314b7884, EDGE_STEP),
+    (0x314b6cee, 0x314b6d1e, SPAN_OFFSET),
+    (0x314b6d30, 0x314b6d60, SPAN_OFFSET),
 )
 
 
@@ -31,5 +42,8 @@ def install_fast_paths(runtime):
         return 0
     for address, routine in QUARTZCORE_ROUTINES:
         register(address, routine)
-    runtime.log(f'{len(QUARTZCORE_ROUTINES)} compositor routines run natively')
-    return len(QUARTZCORE_ROUTINES)
+    for address, _, routine in QUARTZCORE_LOOPS:
+        register(address, routine)
+    count = len(QUARTZCORE_ROUTINES) + len(QUARTZCORE_LOOPS)
+    runtime.log(f'{count} compositor routines run natively')
+    return count
