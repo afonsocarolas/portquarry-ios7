@@ -16,7 +16,7 @@
 ![实体 iPhone 上的原版设置「通用」页](ios-device-settings.png)
 ![实体 iPhone 上的 Flappy Bird Game Over](ios-device-flappy.png)
 
-面向使用者的安装步骤见 [在 iPhone 上安装](ios-sideload.md)。
+面向使用者的安装步骤见 [在 iPhone 上安装](ios-sideload.md)，哪些应用和功能可用见 [兼容性清单](compatibility.md)。
 
 ## 构建
 
@@ -78,6 +78,14 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
   IOS_ENVIRONMENT='PQ_FIRMWARE_ROOT=/path/to/10A403/mount PQ_APP=/path/to/FlappyBird.ipa PQ_AUTORUN=app'
 ```
 
+## 一条命令的真机检查
+
+```sh
+make ios-device-check IOS_DEVICE=<设备 UDID>
+```
+
+应用和固件已经装在设备上时，这条命令依次运行七个脚本场景并逐项报告 PASS 或 FAIL：设置首帧、设置滚动的帧数、键盘出现后切到窗口截取、照片、Safari、主屏（解锁并从图标打开设置）和游戏帧率。诊断文件保存在 `build/ios-device-check/`。
+
 ## 无人值守检查
 
 真机上没有截图和点按工具，应用提供几个环境变量供自动化使用：
@@ -137,6 +145,14 @@ Mac 上的窗口为每个来宾启动一个进程；iOS 只允许一个进程，
 | 停止 | `Close` 在 Python 线程里触发 `KeyboardInterrupt`，会话收尾后回到列表，可以接着启动别的来宾 |
 | 图形 | 导入的应用通过 `host_gl.py` 的 EAGL 后端使用宿主 OpenGL ES；每个来宾上下文对应一个同版本的宿主上下文 |
 | 数据 | 来宾设置和应用存档保存在 Application Support 的设备目录 |
+
+## 键盘和提示框
+
+原版窗口服务器的输出里只有应用的主窗口和状态栏。键盘和提示框各自是一个窗口，它们出现时的动画在窗口服务器里不会开始，所以一直看不见。0.5 起，每个 UIKit 应用平时显示窗口服务器的输出；每次运行循环空闲时，会话让来宾数一遍可见的窗口，发现键盘在屏幕上或者多出别的窗口，就改为把所有可见窗口从后到前画进一张位图（`renderInContext:`），键盘收起、窗口消失后再切回去。日志里的 `[display] … is shown by …` 记录每次切换。
+
+键盘在屏幕上时每一帧都要重画全部窗口，真机上约每秒一帧，输入能用但不快。原版键盘会忽略在同一次运行循环里开始又结束的触摸，而画面慢的时候一次快速点按的两个事件正好挤在一起；现在按下事件被来宾取走之后，抬起事件才会送达。
+
+2026-11-28 在 iPhone 14 上验证：设置 → 通用 → 关于本机 → 名称，键盘出现，依次点 H、I、R，文本框显示「Hir」。
 
 ## 画面为什么变快了
 

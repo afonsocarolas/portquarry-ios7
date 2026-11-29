@@ -185,6 +185,26 @@ def report_sound():
     guest_openal.GuestOpenAL.play = play
     guest_openal.GuestOpenAL.reports_sound = True
 
+    import guest_audio_queue
+
+    start, enqueue = guest_audio_queue.GuestAudioQueue.start, guest_audio_queue.GuestAudioQueue.enqueue
+    buffers = [0]
+
+    def started(self, token, timestamp):
+        status = start(self, token, timestamp)
+        print(f'music: the audio queue started on the host with status {status}')
+        return status
+
+    def enqueued(self, token, address, count, descriptions):
+        status = enqueue(self, token, address, count, descriptions)
+        buffers[0] += not status
+        if buffers[0] in (1, 2, 3, 5, 10, 50) and not status:
+            print(f'music: {buffers[0]} buffers handed to the host audio queue')
+        return status
+
+    guest_audio_queue.GuestAudioQueue.start = started
+    guest_audio_queue.GuestAudioQueue.enqueue = enqueued
+
 
 def drain(descriptor):
     """Drop input that was queued for an earlier guest."""
@@ -229,6 +249,7 @@ def run_guest(command, input_fd):
             return run_app(root, frame, bundle=bundle, system_app=command.get('system_app'), input_fd=input_fd,
                            timeout=FOREVER, network=bool(command.get('network')),
                            host_gles1=bool(app), host_openal=bool(app) and bool(command.get('sound')),
+                           host_audioqueue=bool(app) and bool(command.get('sound')),
                            open_url=command.get('url'), data_dir=Path(data_dir) if data_dir else None)
 
 

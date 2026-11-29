@@ -25,7 +25,7 @@ SpringBoard、launchd 和各应用分别运行在独立的来宾进程环境里�
 
 ## macOS 本地测试包
 
-在 Apple Silicon Mac 上运行 `make macos-package`，构建可拖入「应用程序」的 DMG。包内带有运行所需的 Python 和 ARM 模拟引擎。使用时自行提供原版固件。构建方式、启动入口和验证步骤见 [macOS 安装包说明](docs/macos-install.md)。
+在 Apple Silicon Mac 上运行 `make macos-package`，构建可拖入「应用程序」的 DMG。包内带有运行所需的 Python 和项目自己的 ARMv7 解释器。使用时自行提供原版固件。构建方式、启动入口和验证步骤见 [macOS 安装包说明](docs/macos-install.md)。
 
 ## iOS 应用与解释器
 

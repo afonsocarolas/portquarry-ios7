@@ -237,7 +237,8 @@ class HomeSession:
                     self.root, self.scratch / f'{entry.key}.png', bundle=bundle, system_app=system_app,
                     capabilities=capabilities, pid=entry.pid, input_fd=entry.read, timeout=self.timeout, trace=self.trace,
                     network=self.network, host_gles1=bundle is not None, gate=entry.gate,
-                    host_openal=bundle is not None and self.sound, battery=self.battery, data_dir=self.data_dir)
+                    host_openal=bundle is not None and self.sound, host_audioqueue=bundle is not None and self.sound,
+                    battery=self.battery, data_dir=self.data_dir)
         except KeyboardInterrupt:
             entry.code = -TERMINATED
         except BaseException:  # noqa: BLE001 - a failing app must not take SpringBoard down

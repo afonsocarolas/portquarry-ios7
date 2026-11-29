@@ -214,7 +214,8 @@ def install_uikit_window_capture(runtime, executable):
         if use_server != server_frames:
             server_frames = use_server
             runtime.uikit_window_presents_frames = not use_server
-            runtime.log(f'{label} is shown by {"the window server" if use_server else "window capture"}')
+            # Rare and worth seeing in a session log without tracing.
+            print(f'[display] {label} is shown by {"the window server" if use_server else "window capture"}', flush=True)
             if use_server:
                 runtime.show_display_surface()
             else:

@@ -10,7 +10,7 @@ SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
-PACKAGE_VERSION ?= 0.4.0
+PACKAGE_VERSION ?= 0.5.0
 MACOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64.dmg
 SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
@@ -24,7 +24,7 @@ INTERPRETER_PATH = $(CURDIR)/cpu/python$(if $(PYTHONPATH),:$(PYTHONPATH))
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 
-.PHONY: cpu cpu-test test-interpreter ios-python ios-simulator ios-ipa release
+.PHONY: cpu cpu-test test-interpreter ios-python ios-simulator ios-ipa ios-device-check release
 cpu:
 	cd cpu && cargo build --release
 
@@ -40,6 +40,11 @@ ios-python:
 # IOS_ENVIRONMENT passes PQ_NAME=value pairs to the app, e.g. PQ_FIRMWARE_ROOT and PQ_AUTORUN.
 ios-simulator: ios-python
 	ios/scripts/run-simulator.sh "$(IOS_SIMULATOR)" $(IOS_ENVIRONMENT)
+
+# Scripted scenarios on a connected device that has the app and a firmware installed.
+ios-device-check:
+	@test -n "$(IOS_DEVICE)" || { echo "Set IOS_DEVICE to the device UDID" >&2; exit 2; }
+	ios/scripts/device-check.sh "$(IOS_DEVICE)" build/ios-device-check
 
 ios-ipa: ios-python
 	ios/scripts/build-ipa.sh "$(IOS_PACKAGE)"

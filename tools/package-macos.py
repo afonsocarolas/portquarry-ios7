@@ -1,10 +1,11 @@
 # /// script
 # requires-python = "==3.14.7"
-# dependencies = ["pyinstaller==6.22.3", "unicorn==2.1.4", "pycryptodome==3.23.0"]
+# dependencies = ["pyinstaller==6.22.3", "pycryptodome==3.23.0"]
 # ///
 """Build an Apple Silicon disk image with the standalone PortQuarry app."""
 import argparse
 import hashlib
+import os
 import platform
 import plistlib
 import re
@@ -19,15 +20,6 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 THIRD_PARTY = {
-    'Unicorn-COPYING.txt': (
-        'https://raw.githubusercontent.com/unicorn-engine/unicorn/2.1.4/COPYING',
-        '6f04ae8364d0079a192b14635f4b1da294ce18724c034c39a6a41d1b09df6100',
-    ),
-    'unicorn-2.1.4.tar.gz': (
-        'https://files.pythonhosted.org/packages/b2/1b/'
-        'b4248aa8422e86de690cf8e85cf8feae4c33405a097d1ebe71570bdaa6f5/unicorn-2.1.4.tar.gz',
-        '00567a70e323f749b419cd86bee4f9115beab7ebba32194581c090cbb7c59cff',
-    ),
     'Tcl-license.terms': (
         'https://raw.githubusercontent.com/tcltk/tcl/core-9-0-4/license.terms',
         'c0a69a2bfd757361ec7e6143973b103c90409316b49e9c88db26ad6388e79f16',
@@ -85,9 +77,8 @@ def sign_application(app, workspace, identity):
             if source.read(4) not in MACHO_MAGIC:
                 continue
         run(*signing, item)
-    entitlements = workspace / 'emulator-entitlements.plist'
-    entitlements.write_bytes(plistlib.dumps({'com.apple.security.cs.allow-jit': True}))
-    run(*signing, '--options', 'runtime', '--entitlements', entitlements, emulator)
+    # The interpreter generates no code, so the hardened runtime needs no exception.
+    run(*signing, '--options', 'runtime', emulator)
     run(*signing, '--options', 'runtime', app)
 
 
@@ -95,10 +86,14 @@ def build(workspace, version, identity, *, notices_dir=None, ios6_root_image=Non
     notices = workspace / 'Third-Party Notices'
     include_notices(notices, notices_dir)
     dist = workspace / 'dist'
+    # The CPU is the project's own interpreter behind a front end that is imported as `unicorn`.
+    engine = workspace / 'cpu'
+    subprocess.run(['cargo', 'build', '--release', '--target-dir', engine], cwd=ROOT / 'cpu', check=True,
+                   env={**os.environ, 'MACOSX_DEPLOYMENT_TARGET': '13.0'})
     run(sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
         '--name', 'PortQuarry', '--osx-bundle-identifier', 'org.portquarry.PortQuarry',
-        '--target-architecture', 'arm64', '--collect-binaries', 'unicorn',
-        '--hidden-import', 'unicorn.unicorn_py3.arch.arm', '--distpath', dist,
+        '--target-architecture', 'arm64', '--paths', ROOT / 'cpu' / 'python',
+        '--add-binary', f'{engine / "release" / "libpqcpu.dylib"}:unicorn', '--distpath', dist,
         '--workpath', workspace / 'work', '--specpath', workspace, ROOT / 'portquarry.py')
     staging = workspace / 'image'
     staging.mkdir()

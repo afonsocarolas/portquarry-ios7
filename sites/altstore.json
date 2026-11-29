@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.5.0",
+          "date": "2026-11-28",
+          "size": 11630378,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.0/PortQuarry-0.5.0-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "The original keyboard and alerts appear in every UIKit app, and a second game is verified."
+        },
+        {
           "version": "0.4.0",
           "date": "2026-11-28",
           "size": 11629173,
@@ -46,11 +54,11 @@
           "localizedDescription": "The app now downloads and unpacks the iOS 6 firmware itself."
         }
       ],
-      "version": "0.4.0",
+      "version": "0.5.0",
       "versionDate": "2026-11-28",
-      "versionDescription": "Faster: Settings opens in under half the time and scrolls at several frames a second.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.4.0/PortQuarry-0.4.0-iOS-arm64-unsigned.ipa",
-      "size": 11629173
+      "versionDescription": "The original keyboard and alerts appear in every UIKit app, and a second game is verified.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.5.0/PortQuarry-0.5.0-iOS-arm64-unsigned.ipa",
+      "size": 11630378
     }
   ],
   "news": []

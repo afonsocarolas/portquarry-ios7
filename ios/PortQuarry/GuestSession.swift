@@ -193,7 +193,10 @@ final class GuestSession: ObservableObject {
 
     var applications: [URL] {
         var found: [URL] = []
-        if let path = ProcessInfo.processInfo.environment["PQ_APP"] { found.append(URL(fileURLWithPath: path)) }
+        // For automated checks: an absolute path, or one relative to Documents, goes first.
+        if let path = ProcessInfo.processInfo.environment["PQ_APP"] {
+            found.append(path.hasPrefix("/") ? URL(fileURLWithPath: path) : documents.appendingPathComponent(path))
+        }
         for directory in [documents, documents.appendingPathComponent("Apps")] {
             let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
             found += items.filter { ["ipa", "app"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
