@@ -8,8 +8,9 @@ from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R5, UC_ARM_REG_R7
 
 from guest_calls import GuestCalls
+from guest_camera import GuestCamera
 from guest_input import SYSTEM_APP_EVENT_SERVICE
-from guest_photo_privacy import PHOTOS_EXECUTABLES, PHOTOS_PROCESS
+from guest_photo_privacy import CAMERA_PROCESS, PHOTOS_EXECUTABLES, PHOTOS_PROCESS
 from guest_settings_snapshot import install_settings_snapshot
 from guest_symbols import CacheSymbols
 from macho import PAGE
@@ -179,6 +180,8 @@ def install_uikit_window_capture(runtime, executable):
         cpu.emu_stop()
 
     calls = GuestCalls(runtime) if composited else None
+    if composited and runtime.process_path == CAMERA_PROCESS:
+        GuestCamera(runtime)
     names = {}
     deciding, decided = set(), set()
     server_frames = composited
@@ -202,6 +205,9 @@ def install_uikit_window_capture(runtime, executable):
             window = yield (send, windows, names[b'objectAtIndex:'], index)
             others += not (yield (send, window, names[b'isKindOfClass:'], names[b'UITextEffectsWindow'])) & 0xff
         visible[0] = others + 2 * bool(keyboard) if count <= 8 else count
+        if runtime.idle_sequence is not None:
+            # Work that another part of the host wants done on the app's main thread.
+            yield from runtime.idle_sequence(cpu, scratch, functions)
         if [count, others, keyboard] != visible[1:]:
             visible[1:] = count, others, keyboard
             runtime.log(f'{label} has {count} visible windows, {others} besides the keyboard\'s; keyboard up: {bool(keyboard)}')

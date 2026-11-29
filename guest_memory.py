@@ -30,7 +30,8 @@ class FileView:
             raise OSError(errno.ENODEV, 'shared mapping requires a regular file')
         self.identity = info.st_dev, info.st_ino
         self.offset = offset
-        if offset + size > info.st_size:
+        # A mapping may run to the end of the page that holds the end of the file.
+        if offset + size > (info.st_size + 4095) & -4096:
             raise OSError(errno.EINVAL, 'shared mapping extends past the guest file')
         self.read_descriptor = os.dup(file.fileno()) if readonly else None
         try:
@@ -43,7 +44,9 @@ class FileView:
             self.pointer = ctypes.addressof(ctypes.c_char.from_buffer(self.buffer))
         else:
             host_offset = offset // mmap.ALLOCATIONGRANULARITY * mmap.ALLOCATIONGRANULARITY
-            self.buffer = mmap.mmap(file.fileno(), offset + size - host_offset,
+            # Python refuses a length beyond the file; the host maps whole pages regardless, and
+            # its pages are at least as large as the guest's, so the tail of the last page is there.
+            self.buffer = mmap.mmap(file.fileno(), min(offset + size, info.st_size) - host_offset,
                                     access=mmap.ACCESS_WRITE, offset=host_offset)
             self.pointer = ctypes.addressof(ctypes.c_char.from_buffer(self.buffer, offset - host_offset))
         self.cpu = None

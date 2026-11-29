@@ -31,6 +31,7 @@ _SEND_TIMED_OUT = 0x10000004
 _INVALID_REPLY = 0x10000009
 _SEND_ONCE_DIED = 71
 _MAX_INLINE = 16 * 1024
+_MAX_OUT_OF_LINE = 32 * 1024 * 1024
 _MAX_CHANNELS = 16
 _MAX_IN_FLIGHT = 64
 
@@ -58,6 +59,12 @@ class _Request:
     channel: _Channel
     body: bytes
     reply: _Port | None
+    # True when the client sent the dictionary out of line, as libxpc does for a large one
+    # (a photograph being saved); it then reaches assetsd out of line as well.
+    out_of_line: bool = False
+    # Memory entries that travel with the message: libxpc sends large data, such as the file
+    # of a photograph, as a right to a memory entry beside the dictionary.
+    entries: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -139,7 +146,16 @@ class GuestPhotosBridge:
             return self._connect(runtime, body)
         if channel.closed or not channel.outgoing.live(runtime) or not channel.incoming.live(runtime):
             return _INVALID_DEST
-        if bits not in (0x13, 0x1513) or message != XPC_MESSAGE or not _inline_dictionary(body):
+        out_of_line, entries = False, ()
+        if bits & 0x80000000:
+            bits &= 0x7fffffff
+            if len(body) == 16 and body[15] == 1:
+                out_of_line, body = True, self._out_of_line_dictionary(runtime, body)
+            else:
+                body, entries = self._with_memory_entries(runtime, body)
+            if body is None:
+                return _INVALID_DATA
+        if bits not in (0x13, 0x1513) or message != XPC_MESSAGE or not (out_of_line or _inline_dictionary(body)):
             return _INVALID_DATA
         reply = None
         if bits == 0x1513:
@@ -148,8 +164,49 @@ class GuestPhotosBridge:
             reply = _Port(local, runtime.receive_rights[local])
         elif local:
             return _INVALID_REPLY
-        self._outgoing.append(_Request(channel, body, reply))
+        for name in entries:  # the rights move with the message
+            runtime.send_rights[name] -= 1
+            if not runtime.send_rights[name]:
+                runtime.memory_entry_bytes -= runtime.memory_entries.pop(name).length
+        self._outgoing.append(_Request(channel, body, reply, out_of_line, tuple(entry for entry in entries.values())
+                                       if entries else ()))
         return 0
+
+    @staticmethod
+    def _with_memory_entries(runtime, body):
+        """Split a message into its dictionary and the memory entries whose send rights it moves."""
+        if len(body) < 4:
+            return None, ()
+        count, = struct.unpack_from('<I', body)
+        if not 1 <= count <= 8 or len(body) < 4 + 12 * count:
+            return None, ()
+        entries = {}
+        for index in range(count):
+            name, _, _, disposition, kind = struct.unpack_from('<IIHBB', body, 4 + 12 * index)
+            entry = runtime.memory_entries.get(name)
+            if kind or disposition != 17 or entry is None or name in entries or runtime.send_rights[name] < 1:
+                return None, ()
+            entries[name] = entry
+        dictionary = body[4 + 12 * count:]
+        return (dictionary, entries) if _inline_dictionary(dictionary) else (None, ())
+
+    @staticmethod
+    def _out_of_line_dictionary(runtime, body):
+        """The dictionary of a message whose only descriptor is one region of out-of-line memory."""
+        if len(body) != 16:
+            return None
+        count, address, size, deallocate, _copy, _pad, kind = struct.unpack('<3I4B', body)
+        if count != 1 or kind != 1 or not XPC_OBJECT_HEADER.size <= size <= _MAX_OUT_OF_LINE or size % 4:
+            return None
+        try:
+            data = bytes(runtime.cpu.mem_read(address, size))
+        except Exception:  # noqa: BLE001 - an unmapped region is the guest's mistake
+            return None
+        magic, version, kind, length, _ = XPC_OBJECT_HEADER.unpack_from(data)
+        # The region is whole pages; the dictionary says how much of it is used.
+        if (magic, version, kind) != (XPC_MAGIC, XPC_VERSION, XPC_DICTIONARY) or not 4 <= length <= size - 16:
+            return None
+        return data
 
     def _connect(self, runtime, data):
         if len(data) != _CONNECT.size:
@@ -233,8 +290,24 @@ class GuestPhotosBridge:
             self._cancel(item.reply)
             return
         reply = self._new_native_port(runtime) if item.reply is not None else None
-        status = self._send_native(runtime, receiver, reply.name if reply else 0, 0x1513 if reply else 0x13,
-                                   XPC_MESSAGE, item.body)
+        bits, body = 0x1513 if reply else 0x13, item.body
+        if item.out_of_line:
+            # The receiver owns the region and releases it, as with any out-of-line memory.
+            address = runtime.map_anonymous(len(body), 3)
+            runtime.cpu.mem_write(address, body)
+            bits |= 0x80000000
+            body = struct.pack('<3I4B', 1, address, len(body), 1, 1, 0, 1)
+        if item.entries:
+            descriptors = b''
+            for entry in item.entries:
+                port = runtime.allocate_port()
+                runtime.send_rights[port] = 1
+                runtime.memory_entries[port] = entry
+                runtime.memory_entry_bytes += entry.length
+                descriptors += struct.pack('<IIHBB', port, 0, 0, 17, 0)
+            bits |= 0x80000000
+            body = struct.pack('<I', len(item.entries)) + descriptors + body
+        status = self._send_native(runtime, receiver, reply.name if reply else 0, bits, XPC_MESSAGE, body)
         if reply is not None:
             if status:
                 self._retired.append(reply)

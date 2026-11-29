@@ -460,6 +460,7 @@ class Emulator:
         self.uikit_window_presents_frames = False
         self.displayed_surface = None
         self.bundle_identifier = None
+        self.idle_sequence = None
         self.touch_down_queued = False
         self.touch_down_taken = None
         self.uikit_frame_pending = False
@@ -1237,8 +1238,9 @@ class Emulator:
                 name = self.cstring(path)
                 self.log(f'BSD open({name!r}, 0x{flags:x})')
                 directory = bool(flags & 0x00100000)  # O_DIRECTORY
-                # O_{CLOEXEC,DIRECTORY,EXCL,TRUNC,CREAT,NOFOLLOW,APPEND,NONBLOCK,ACCMODE}
-                supported = 0x01100000 | 0x0f0f
+                # O_{CLOEXEC,DIRECTORY,EXCL,TRUNC,CREAT,NOFOLLOW,SYNC,EXLOCK,SHLOCK,APPEND,NONBLOCK,ACCMODE}
+                # The photo library marks an image being written with a file it holds locked.
+                supported = 0x01300000 | 0x0fbf  # and O_SYMLINK, which only matters for a link
                 if flags & ~supported or flags & 3 == 3:
                     return errno.ENOTSUP, True
                 if flags & 0x100 and self.guest_path(name, follow_final=False).is_symlink():
@@ -1558,6 +1560,11 @@ class Emulator:
                 os.fchmod(file.fileno(), mode & 0o777)
                 self.log(f'BSD fchmod(fd={fd}, mode=0o{mode & 0o777:o})')
                 return 0, False
+            case 9:  # link
+                source, target = (self.cstring(arg) for arg in args[:2])
+                self.log(f'BSD link({source!r}, {target!r})')
+                self.filesystem.link(source, target)
+                return 0, False
             case 128:  # rename
                 source, target = (self.cstring(arg) for arg in args[:2])
                 self.log(f'BSD rename({source!r}, {target!r})')
@@ -1647,8 +1654,7 @@ class Emulator:
                         return errno.EINVAL, True
                     if self.vm_regions(start, end - start) is None:
                         return errno.ENOMEM, True
-                elif start:
-                    return errno.EINVAL, True
+                # Without MAP_FIXED the address is only a wish; the mapping goes wherever there is room.
                 if not anonymous:
                     if len(args) != 7:
                         return errno.EINVAL, True
@@ -1663,6 +1669,8 @@ class Emulator:
                         return self.map_shared_memory(file, flags, offset, size, protection)
                     if isinstance(file, (ConsoleDevice, EventQueue, GuestDirectory, LocalSocket, RandomDevice)):
                         return errno.ENODEV, True
+                    self.log(f'BSD mmap(fd={handle}, flags=0x{flags:x}, protection={protection}, hint=0x{start:x}, '
+                             f'size=0x{size:x}, file={type(file).__name__}, status={self.file_status.get(handle)})')
                     if flags == 1 and protection & UC_PROT_WRITE:
                         if self.file_status[handle] & 3 != 2:
                             return errno.EACCES, True
@@ -1732,16 +1740,8 @@ class Emulator:
                 return 0, False
             case 220:  # getattrlist
                 return self.file_attributes(*args[:5])
-            case 237:  # fsetxattr
-                fd, name = args[:2]
-                if fd not in self.files:
-                    return errno.EBADF, True
-                self.log(f'BSD fsetxattr(fd={fd}, name={self.cstring(name)!r}) -> ENOTSUP')
-                return errno.ENOTSUP, True  # The copy-on-write data volume has no extended attributes.
-            case 240:  # listxattr
-                path, _, _, options = args[:4]
-                self.guest_path(self.cstring(path), follow_final=not options & 1).lstat()
-                return 0, False  # The virtual volume has no extended attributes.
+            case 234 | 235 | 236 | 237 | 238 | 239 | 240 | 241:  # extended attributes, by path or descriptor
+                return self.extended_attribute(syscall, args)
             case 242:  # fsctl
                 path, command, _, options = args[:4]
                 name = self.cstring(path)
@@ -2972,6 +2972,29 @@ class Emulator:
     def make_memory_entry(self, size, offset, permission, parent):
         named_create, purgeable = 0x20000, 0x40000
         protection = permission & UC_PROT_ALL
+        if not parent and not permission & named_create and size and protection:
+            # An entry for memory the task already has. libxpc makes one to hand a large piece of
+            # data to another process; the entry gets a copy, which is all a reader can tell.
+            first = offset & -PAGE
+            rounded = ((offset + size + PAGE - 1) & -PAGE) - first
+            if offset >= 2**32 or rounded > MEMORY_SIZE - self.memory_entry_bytes:
+                return 3, 0, 0
+            try:
+                contents = bytes(self.cpu.mem_read(first, rounded))
+            except UcError:
+                return 1, 0, 0  # KERN_INVALID_ADDRESS
+            try:
+                # The receiver maps its copy with whatever maximum protection it likes.
+                entry = MachMemoryEntry(rounded, UC_PROT_READ | UC_PROT_WRITE, False)
+            except OSError:
+                return 3, 0, 0
+            entry.buffer[:rounded] = contents
+            port = self.allocate_port()
+            self.send_rights[port] = 1
+            self.memory_entries[port] = entry
+            self.memory_entry_bytes += rounded
+            self.log(f'Mach mach_make_memory_entry_64(address=0x{offset:x}, size=0x{rounded:x}) -> 0x{port:x}')
+            return 0, port, rounded
         if (parent or offset or not permission & named_create
                 or permission & ~(named_create | purgeable | UC_PROT_ALL)
                 or (permission & purgeable and not protection & UC_PROT_WRITE)):
@@ -2997,8 +3020,14 @@ class Emulator:
         rounded = (size + PAGE - 1) & -PAGE
         if (entry is None or not self.send_rights[port] or not rounded
                 or offset % PAGE or offset + rounded > entry.length):
+            self.log(f'Mach vm_map of entry 0x{port:x} refused: offset=0x{offset:x}, size=0x{size:x}, '
+                     f'entry={"none" if entry is None else hex(entry.length)}, rights={self.send_rights[port]}')
             return 4, 0
+        if protection & 0x40:  # VM_PROT_IS_MASK: as much of this as the entry allows
+            protection &= entry.protection
+            maximum &= entry.protection
         if (protection | maximum) & ~entry.protection:
+            self.log(f'Mach vm_map of entry 0x{port:x} refused: protection 0x{protection:x}/0x{maximum:x}')
             return 2, 0  # KERN_PROTECTION_FAILURE
         pointer = None if copy else entry.pointer(offset)
         status, address = self.map_guest_vm(address, size, mask, flags, protection, maximum,
@@ -3374,6 +3403,55 @@ class Emulator:
             self.default_surface = self.surfaces.create(width, height, width * 4, 4, BGRA)
             self.log(f'IOSurface default framebuffer backing -> 0x{self.default_surface.address:x}')
         return self.default_surface.identifier
+
+    def extended_attribute(self, syscall, args):
+        """getxattr, setxattr, removexattr, listxattr and their descriptor forms.
+
+        The attributes are kept with the data volume for as long as the session lasts, by the
+        identity of the host file; the photo library tags a picture this way while importing it.
+        """
+        by_descriptor = syscall in (235, 237, 239, 241)
+        listing = syscall in (240, 241)
+        try:
+            if by_descriptor:
+                file = self.files.get(args[0])
+                if file is None:
+                    return errno.EBADF, True
+                info = os.fstat(file.fileno())
+            else:
+                options = args[3] if listing else args[2] if syscall == 238 else args[5]
+                info = self.guest_path(self.cstring(args[0]), follow_final=not options & 1).stat()
+        except (OSError, AttributeError, ValueError):
+            return errno.ENOENT if not by_descriptor else errno.ENOTSUP, True
+        store = self.filesystem.data_volume.attributes.setdefault((info.st_dev, info.st_ino), {})
+        if listing:
+            names = b''.join(name + b'\0' for name in store)
+            buffer, size = args[1:3]
+            if buffer and size:
+                if size < len(names):
+                    return errno.ERANGE, True
+                self.cpu.mem_write(buffer, names)
+            return len(names), False
+        name = self.cstring(args[1]).encode()
+        if syscall in (238, 239):
+            if store.pop(name, None) is None:
+                return 93, True  # ENOATTR
+            return 0, False
+        value, size = args[2:4]
+        if syscall in (236, 237):
+            if size > 1024 * 1024:
+                return errno.E2BIG, True
+            store[name] = bytes(self.cpu.mem_read(value, size)) if size else b''
+            self.log(f'BSD setxattr({name!r}, {size} bytes)')
+            return 0, False
+        data = store.get(name)
+        if data is None:
+            return 93, True
+        if value and size:
+            if size < len(data):
+                return errno.ERANGE, True
+            self.cpu.mem_write(value, data)
+        return len(data), False
 
     def owns_service(self, name):
         """True for a service that an app may check in by itself: one named after its own bundle."""

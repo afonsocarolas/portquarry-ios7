@@ -95,6 +95,7 @@ class GuestDataVolume:
         self.persistent_directory = None
         self.lock = None
         self.owners = {}
+        self.attributes = {}  # extended attributes by host file identity, for this session
         self.removed = set()
         self.app_bundles = set()
         self.wifi_powered = True
@@ -386,6 +387,23 @@ class GuestFiles:
         os.replace(old_change, new_change)
         if old_base.exists():
             self.data_volume.removed.add(old_base.relative_to(self.root))
+        self.data_volume.removed.discard(new_base.relative_to(self.root))
+
+    def link(self, old_name, new_name):
+        """A second name for a file; both names live in the data volume afterwards."""
+        source = self.path(old_name)
+        info = source.stat()
+        if stat.S_ISDIR(info.st_mode):
+            raise OSError(errno.EPERM, 'a guest directory cannot be linked')
+        if os.path.lexists(self.path(new_name, follow_final=False)):
+            raise OSError(errno.EEXIST, 'guest file already exists')
+        old_base, old_change = self.writable_path(old_name)
+        new_base, new_change = self.writable_path(new_name, follow_final=False)
+        if not old_change.exists():
+            shutil.copyfile(source, old_change)
+            created = old_change.stat()
+            self.data_volume.owners[created.st_dev, created.st_ino] = self.owner(info)
+        os.link(old_change, new_change)
         self.data_volume.removed.discard(new_base.relative_to(self.root))
 
     def owner(self, info):
