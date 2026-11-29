@@ -49,7 +49,11 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             state = ready ? .running : .unavailable
             lock.unlock()
         }
-        guard granted, let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+        // For unattended checks: PQ_CAMERA=front picks the camera facing the user and PQ_CAMERA=torch
+        // lights the scene, since a device lying on a desk sees nothing through its back camera.
+        let choice = ProcessInfo.processInfo.environment["PQ_CAMERA"]
+        let position: AVCaptureDevice.Position = choice == "front" ? .front : .back
+        guard granted, let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
               let input = try? AVCaptureDeviceInput(device: device) else { return }
         if session.inputs.isEmpty {
             session.beginConfiguration()
@@ -71,6 +75,10 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             session.commitConfiguration()
         }
         session.startRunning()
+        if choice == "torch", device.hasTorch, (try? device.lockForConfiguration()) != nil {
+            device.torchMode = .on
+            device.unlockForConfiguration()
+        }
         ready = session.isRunning
     }
 

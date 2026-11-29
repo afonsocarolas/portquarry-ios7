@@ -14,8 +14,15 @@ check() {
     shift 3
     "$HERE/device-run.sh" "$DEVICE" "$seconds" "$OUTPUT/$name" "$@" >/dev/null 2>&1
     if python3 - "$OUTPUT/$name" "$expectation" <<'PY'
-import json, sys
+import json, re, sys
 from pathlib import Path
+
+
+def camera_range(log):
+    """The brightest sample the device camera delivered, or 0 without a frame."""
+    return max([int(value) for value in re.findall(r'device frame \d+: mean green \d+, range \d+-(\d+)', log)] or [0])
+
+
 folder = Path(sys.argv[1])
 try:
     s = json.loads((folder / 'status.json').read_text())
@@ -49,8 +56,10 @@ check contacts 22 "s['phase'].startswith('running') and 'first frame' in log" \
     PQ_AUTORUN=system:com.apple.MobileAddressBook "PQ_SCRIPT=wait:8;tap:300,41"
 check mail 26 "s['phase'].startswith('running') and 'first frame' in log" \
     PQ_AUTORUN=system:com.apple.mobilemail "PQ_SCRIPT=wait:16;tap:160,380"
-check camera 24 "s['phase'].startswith('running') and 'viewfinder layer installed' in log" \
-    PQ_AUTORUN=system:com.apple.camera
+# The torch is on because a phone lying on a desk sees only black through its back camera; the
+# first run on a device waits for someone to allow the camera.
+check camera 50 "s['phase'].startswith('running') and 'viewfinder layer installed' in log and camera_range(log) > 32 and 'handed to the photo library' in log" \
+    PQ_AUTORUN=system:com.apple.camera PQ_CAMERA=torch "PQ_SCRIPT=wait:22;tap:160,455;wait:20"
 check photos 20 "s['phase'] == 'running Photos' and s['frames'] >= 1" PQ_AUTORUN=photos
 check safari 22 "s['phase'] == 'running Safari' and s['frames'] >= 1" PQ_AUTORUN=safari
 check home 70 "'SpringBoard drew its first frame' in log and 'Preferences[backboard] as guest' in log and 'is on screen' in log and s['phase'] == 'running iOS 6'" \

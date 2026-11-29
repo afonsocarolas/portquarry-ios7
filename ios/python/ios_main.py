@@ -32,12 +32,19 @@ _CAMERA = None
 if os.environ.get('PQ_CAMERA_CALLBACK'):
     _CAMERA = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_int)(int(os.environ['PQ_CAMERA_CALLBACK']))
     _camera_frame = ctypes.create_string_buffer(480 * 640 * 4)
+_camera_count = [0]
 
 
 def camera_source():
     """The device camera's newest frame for the guest's Camera app, or None."""
     if _CAMERA is not None and _CAMERA(ctypes.addressof(_camera_frame), len(_camera_frame)):
-        return _camera_frame.raw
+        frame = _camera_frame.raw
+        _camera_count[0] += 1
+        if _camera_count[0] in (1, 10, 100):
+            sample = frame[1::4 * 251]  # the green of scattered pixels
+            print(f'[camera] device frame {_camera_count[0]}: mean green {sum(sample) // len(sample)}, '
+                  f'range {min(sample)}-{max(sample)}', flush=True)
+        return frame
     return None
 
 
