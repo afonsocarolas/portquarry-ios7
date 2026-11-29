@@ -65,8 +65,9 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 1. 打开应用，点 `Download iOS 6.0 from Apple`。下载 930 MB，建议连 Wi-Fi；可以点 `Pause` 暂停，下次从断点继续。
 2. 下载完成后应用会校验文件、解密系统镜像并解包，iPhone 14 上实测不到一分钟。完成后安装包自动删除，系统占用约 1 GB。整个过程中需要约 3.2 GB 可用空间。
-3. 点 `Home Screen` 进入原版锁屏，滑动解锁后就是 iOS 6 的主屏；按屏幕下方的圆形按钮相当于 Home 键。也可以在 `Open one app directly` 里单独打开「设置」、Safari 或「照片」。
-4. **添加游戏**：点 `Add App…`，选择一个未加密、面向 iOS 6 或更早系统的 `.ipa`。它会出现在列表里，也会出现在主屏第二页。在列表里向左滑可以移除。
+3. 解包完成后应用直接进入原版锁屏，滑动解锁后就是 iOS 6 的主屏；按屏幕下方的圆形按钮相当于 Home 键。以后每次打开应用也是直接到这里。
+4. **添加游戏**：点右上角的齿轮打开设置页，在 `Your apps` 里点 `Add App…`，选择一个未加密、面向 iOS 6 或更早系统的 `.ipa`。在这个列表里点它可以单独启动，向左滑可以移除；下次进入主屏时它也会出现在主屏第二页。
+5. 设置页的 `Open one app by itself` 可以不经过主屏，单独打开「设置」、Safari 或「照片」，启动更快；`Home Screen` 回到锁屏重新开始。
 
 解密需要这份固件的根文件系统密钥。应用会向公开的密钥索引 `api.ipsw.me` 查询；查不到时会显示输入框，可以手动粘贴 iPhone3,1 10A403 的 RootFileSystem 密钥（72 个十六进制字符）。
 
@@ -74,17 +75,27 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 ## 设置和问题反馈
 
-首页右上角的齿轮打开设置页：
+应用打开后直接是 iOS 6 的画面，其余的东西都在右上角的齿轮里：
 
 | 项目 | 说明 |
 | --- | --- |
+| iOS 6 | `Home Screen`：从锁屏重新开始 |
+| Open one app by itself | 不经过主屏，单独打开「设置」、Safari 或「照片」 |
+| Your apps | 添加、启动、移除自己的 `.ipa` |
 | Options | Safari 的起始地址、来宾联网、游戏声音 |
+| Firmware | 固件状态；更换固件 |
 | Report a Problem… | 在浏览器里打开一个新的 GitHub issue，正文里已经填好应用版本、系统版本、设备型号、内存、温度状态和固件是否装好；上一次运行失败时还带上失败信息。提交之前什么都不会发出，需要 GitHub 账号 |
 | Discord、Telegram | 提问、随手反馈、看新版本消息 |
 
 - GitHub issues : https://github.com/atomsprout/portquarry/issues
 - Discord : https://discord.gg/eGzEaP6TzR
 - Telegram : https://t.me/atomsprout
+
+## 更新提示
+
+应用打开时会读取项目网站上的安装源文件 `https://atomsprout.com/portquarry/altstore.json`，其中的版本比本机新时，设置页最下面的 About 里多出一行 `Version x.y.z is out`，点它打开最新的发布页。它不弹窗，也不出现在别处。这个请求只是下载一个公开文件，不带任何设备信息；没有网络时不提示，也不影响使用。
+
+更新的装法和第一次一样：下载新的 IPA，再签名安装。只要 Bundle Identifier 不变，固件和已添加的应用都会保留。用 AltStore 或 SideStore 的安装源装的，在它们里面直接更新。
 
 ## 常见问题
 
@@ -98,4 +109,4 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 | 提示固件与校验值不符 | 下载的文件已损坏，应用会删除它，再点一次下载 |
 | Safari 显示未连接互联网 | 检查手机是否联网，以及是否允许 PortQuarry 使用无线数据 |
 
-我们只在一台 iPhone 14（iOS 17.3.1）上用 Xcode 的开发描述文件验证过安装；Sideloadly、AltStore、SideStore 和 TrollStore 的步骤来自各工具的公开说明，没有逐一实测。应用内下载的完整流程在模拟器和这台 iPhone 上都验证过：一份全新安装的应用在允许使用无线数据之后，自己从苹果下载固件、查到密钥、解包并打开「设置」，前后约一分钟（无线局域网）。第一次启动时系统会询问是否允许使用无线数据，在回答之前下载会报「未联网」，允许后再点一次下载即可。「把 IPSW 放进应用文件夹再安装」和断网时的提示也验证过。
+我们在一台 iPhone 14（iOS 17.3.1）和一台 iPhone 17 Pro（iOS 27.0.1）上用 Xcode 的开发描述文件验证过安装；Sideloadly、AltStore、SideStore 和 TrollStore 的步骤来自各工具的公开说明，没有逐一实测。应用内下载的完整流程在模拟器和这台 iPhone 上都验证过：一份全新安装的应用在允许使用无线数据之后，自己从苹果下载固件、查到密钥、解包并打开「设置」，前后约一分钟（无线局域网）。第一次启动时系统会询问是否允许使用无线数据，在回答之前下载会报「未联网」，允许后再点一次下载即可。「把 IPSW 放进应用文件夹再安装」和断网时的提示也验证过。

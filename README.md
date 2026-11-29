@@ -64,10 +64,12 @@ SpringBoard、launchd 和各应用分别运行在独立的来宾进程环境里�
 
 ## 反馈
 
-iOS 应用首页右上角的齿轮里有 `Report a Problem…`：它在浏览器里打开一个新的 issue，并填好应用版本、系统版本、设备型号和固件状态。也可以直接到下面这些地方：
+iOS 应用右上角的齿轮（设置页）里有 `Report a Problem…`：它在浏览器里打开一个新的 issue，并填好应用版本、系统版本、设备型号和固件状态。也可以直接到下面这些地方：
 
 - [GitHub issues](https://github.com/atomsprout/portquarry/issues)：不能用、崩溃、卡住这类问题
 - [Discord](https://discord.gg/eGzEaP6TzR) 和 [Telegram](https://t.me/atomsprout)：提问、随手反馈、新版本消息
+
+有新版本时，设置页的 About 里会多出一行提示，点它打开发布页。详见 [侧载说明](docs/ios-sideload.md#更新提示)。
 
 ## macOS 本地测试包
 

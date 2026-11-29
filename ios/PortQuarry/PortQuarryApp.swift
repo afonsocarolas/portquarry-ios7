@@ -14,195 +14,214 @@ struct PortQuarryApp: App {
     }
 }
 
+/// The app opens on the guest's Home screen. Everything else is behind the gear button: other
+/// ways to start, imported apps, options, the firmware, and where to send feedback.
 struct ContentView: View {
-    @EnvironmentObject private var session: GuestSession
-
-    var body: some View {
-        switch session.phase {
-        case .running(let title):
-            ScreenView(title: title)
-        default:
-            LauncherView()
-        }
-    }
-}
-
-struct LauncherView: View {
     @EnvironmentObject private var session: GuestSession
     @ObservedObject private var installer = FirmwareInstaller.shared
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
-    @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
     @State private var autorunDone = false
-    @State private var picking: Picking?
-    @State private var showsPicker = false
-    @State private var pickerError: String?
+    @State private var homeStarted = false
+    @State private var showsSettings = false
 
-    private enum Picking { case firmware, application }
+    var body: some View {
+        Group {
+            switch session.phase {
+            case .running(let title):
+                ScreenView(title: title, showsSettings: $showsSettings)
+            default:
+                if session.firmware == nil {
+                    SetupView(showsSettings: $showsSettings)
+                } else {
+                    StartView(showsSettings: $showsSettings)
+                }
+            }
+        }
+        .sheet(isPresented: $showsSettings) {
+            NavigationStack {
+                SettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } }
+                    }
+            }
+            .environmentObject(session)
+        }
+        .onAppear { UpdateChecker.shared.check() }
+        .onChange(of: session.phase) { phase in
+            guard phase == .idle else { return }
+            let environment = ProcessInfo.processInfo.environment
+            if !autorunDone {
+                // Lets automated runs open a guest without touching the screen.
+                if session.firmware == nil {
+                    // A bundled firmware unpacks itself; anything else waits for a button unless automation asks.
+                    let automatic = environment["PQ_AUTOIMPORT"] != nil ? session.firmwareArchives.first : nil
+                    if let archive = session.bundledFirmware ?? automatic {
+                        session.importFirmware(archive)
+                        return
+                    }
+                    if environment["PQ_AUTOINSTALL"] != nil, !installer.isWorking {
+                        if let package = session.firmwarePackages.first {
+                            installer.install(package: package, removeWhenDone: false)
+                        } else {
+                            installer.download()
+                        }
+                        return
+                    }
+                }
+                autorunDone = true
+                if let script = environment["PQ_SCRIPT"] { session.runScript(script) }
+                switch environment["PQ_AUTORUN"] {
+                case "home": session.runHome(network: network, sound: sound)
+                case "settings": session.runSettings(network: network)
+                case "safari": session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true, url: environment["PQ_URL"])
+                case "photos": session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network)
+                case "app": if let application = session.applications.first { session.runApplication(application, network: network, sound: sound) }
+                case let other?:
+                    // system:<bundle identifier> opens any app of the firmware, for automated checks.
+                    if other.hasPrefix("system:") {
+                        let identifier = String(other.dropFirst("system:".count))
+                        session.runSystemApp(identifier, title: identifier, network: network)
+                    }
+                default: break
+                }
+            }
+            // Once per launch, and again right after the firmware has been installed: straight to the
+            // Home screen. A guest that stops later leaves the start page, so it cannot loop.
+            let automated = environment["PQ_AUTORUN"] != nil || environment["PQ_SCRIPT"] != nil
+            if !homeStarted, !automated, session.firmware != nil, !session.hasPendingStart {
+                homeStarted = true
+                session.runHome(network: network, sound: sound)
+            }
+        }
+    }
+}
+
+/// The gear in the top right corner of every page.
+struct SettingsButton: View {
+    @Binding var showsSettings: Bool
+
+    var body: some View {
+        Button {
+            showsSettings = true
+        } label: {
+            Image(systemName: "gearshape").font(.title3).frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Settings")
+    }
+}
+
+/// First launch: there is no iOS 6 yet.
+struct SetupView: View {
+    @EnvironmentObject private var session: GuestSession
+    @Binding var showsSettings: Bool
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Firmware") {
-                    if let firmware = session.firmware {
-                        Label("iOS 6.0 (10A403)", systemImage: "checkmark.circle.fill")
-                        Text(firmware.path.hasPrefix(session.support.path) ? "Installed in this app" : firmware.lastPathComponent)
-                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                    } else {
-                        if session.bundledFirmware != nil {
-                            Label("Preparing iOS 6.0", systemImage: "shippingbox")
-                            Text("The bundled system is unpacked once, on first launch.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        } else {
-                            Label("iOS 6 is not installed yet", systemImage: "arrow.down.circle")
-                            Text("PortQuarry downloads the iPhone 4 firmware from Apple (930 MB) and unpacks it on this device. About 1 GB stays installed.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    if session.bundledFirmware == nil {
-                        firmwareControls
-                    }
-                    ForEach(session.firmwareArchives, id: \.self) { archive in
-                        Button("Import \(archive.lastPathComponent)") { session.importFirmware(archive) }
-                            .disabled(busy)
-                    }
-                    if case .importing(let progress) = session.phase {
-                        ProgressView(value: progress) { Text("Importing firmware") }
-                    }
-                    if case .installing(let label, let progress) = session.phase {
-                        ProgressView(value: progress) { Text(label) }
-                    }
-                }
                 Section {
-                    Button {
-                        session.runHome(network: network, sound: sound)
-                    } label: {
-                        Label("Home Screen", systemImage: "square.grid.3x3.fill").font(.headline)
+                    if session.bundledFirmware != nil {
+                        Label("Preparing iOS 6.0", systemImage: "shippingbox")
+                        Text("The bundled system is unpacked once, on first launch.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Label("iOS 6 is not installed yet", systemImage: "arrow.down.circle")
+                        Text("PortQuarry downloads the iPhone 4 firmware from Apple (930 MB) and unpacks it on this device. About 1 GB stays installed. The Home screen opens when it is done.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
-                    .disabled(session.firmware == nil || busy)
-                } footer: {
-                    Text("Starts the original lock screen. Slide to unlock, open apps from their icons, and press the Home button below the screen to go back.")
-                }
-                Section("Open one app directly") {
-                    Button("Settings") { session.runSettings(network: network) }
-                    Button("Safari") {
-                        let address = safariAddress.trimmingCharacters(in: .whitespaces)
-                        session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true,
-                                             url: address.isEmpty ? nil : address)
-                    }
-                    Button("Photos") { session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network) }
-                }
-                .disabled(session.firmware == nil || busy)
-                Section("Imported apps") {
-                    let applications = session.applications
-                    if applications.isEmpty {
-                        Text("Add a decrypted .ipa built for iOS 6 or earlier.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    ForEach(applications, id: \.self) { application in
-                        Button(application.deletingPathExtension().lastPathComponent) {
-                            session.runApplication(application, network: network, sound: sound)
-                        }
-                        .disabled(session.firmware == nil || busy)
-                        .swipeActions {
-                            Button("Remove", role: .destructive) { session.removeApplication(application) }
-                        }
-                    }
-                    Button("Add App…") {
-                        picking = .application
-                        showsPicker = true
-                    }
-                    .disabled(busy)
-                    if let pickerError {
-                        Text(pickerError).font(.footnote).foregroundStyle(.red)
-                    }
-                }
-                if case .failed(let message) = session.phase {
-                    Section("Last session") { Text(message).font(.footnote).foregroundStyle(.red) }
-                }
-                if case .starting = session.phase {
-                    Section { ProgressView("Starting the runtime") }
+                    FirmwareControls()
                 }
             }
             .navigationTitle("PortQuarry")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    NavigationLink {
-                        SettingsView()
-                    } label: {
-                        Label("Settings", systemImage: "gearshape")
-                    }
-                }
-            }
-            // Archives and .ipa files have no reliable uniform types, so any file can be picked.
-            .fileImporter(isPresented: $showsPicker, allowedContentTypes: [.item]) { result in
-                pickerError = nil
-                guard case .success(let url) = result else { return }
-                switch picking {
-                case .firmware:
-                    if url.pathExtension.lowercased() == "ipsw" {
-                        installer.install(package: url, removeWhenDone: false)
-                    } else {
-                        session.importPickedFirmware(url)
-                    }
-                case .application:
-                    guard ["ipa", "app"].contains(url.pathExtension.lowercased()) else {
-                        pickerError = "\(url.lastPathComponent) is not an .ipa file."
-                        return
-                    }
-                    do { try session.addApplication(url) } catch { pickerError = error.localizedDescription }
-                case nil:
-                    break
-                }
-            }
-        }
-        .onChange(of: session.phase) { phase in
-            // Lets automated runs open a guest without touching the launcher.
-            guard phase == .idle, !autorunDone else { return }
-            let environment = ProcessInfo.processInfo.environment
-            if session.firmware == nil {
-                // A bundled firmware unpacks itself; anything else waits for a button unless automation asks.
-                let automatic = environment["PQ_AUTOIMPORT"] != nil ? session.firmwareArchives.first : nil
-                if let archive = session.bundledFirmware ?? automatic {
-                    session.importFirmware(archive)
-                    return
-                }
-                if environment["PQ_AUTOINSTALL"] != nil, !installer.isWorking {
-                    if let package = session.firmwarePackages.first {
-                        installer.install(package: package, removeWhenDone: false)
-                    } else {
-                        installer.download()
-                    }
-                    return
-                }
-            }
-            autorunDone = true
-            if let script = environment["PQ_SCRIPT"] { session.runScript(script) }
-            switch environment["PQ_AUTORUN"] {
-            case "home": session.runHome(network: network, sound: sound)
-            case "settings": session.runSettings(network: network)
-            case "safari": session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true, url: environment["PQ_URL"])
-            case "photos": session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network)
-            case "app": if let application = session.applications.first { session.runApplication(application, network: network, sound: sound) }
-            case let other?:
-                // system:<bundle identifier> opens any app of the firmware, for automated checks.
-                if other.hasPrefix("system:") {
-                    let identifier = String(other.dropFirst("system:".count))
-                    session.runSystemApp(identifier, title: identifier, network: network)
-                }
-            default: break
-            }
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton(showsSettings: $showsSettings) } }
         }
     }
+}
+
+/// Shown while the runtime starts and after a guest has stopped.
+struct StartView: View {
+    @EnvironmentObject private var session: GuestSession
+    @Binding var showsSettings: Bool
+    @AppStorage("guestNetwork") private var network = false
+    @AppStorage("sound") private var sound = true
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 20) {
+                Spacer()
+                switch session.phase {
+                case .starting:
+                    ProgressView("Starting")
+                case .importing(let progress):
+                    ProgressView(value: progress) { Text("Importing firmware") }.padding(.horizontal, 40)
+                case .installing(let label, let progress):
+                    ProgressView(value: progress) { Text(label) }.padding(.horizontal, 40)
+                default:
+                    Button {
+                        session.runHome(network: network, sound: sound)
+                    } label: {
+                        Label("Home Screen", systemImage: "square.grid.3x3.fill").font(.headline).padding(.horizontal, 12)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    Text("Starts the original lock screen. Slide to unlock, open apps from their icons, and press the Home button below the screen to go back.")
+                        .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
+                    if case .failed(let message) = session.phase {
+                        Text(message).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center).padding(.horizontal, 32)
+                    }
+                }
+                Spacer()
+                Spacer()
+            }
+            .navigationTitle("PortQuarry")
+            .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton(showsSettings: $showsSettings) } }
+        }
+    }
+}
+
+/// Download, key entry, progress and file choice for the firmware; used on first launch and in Settings.
+struct FirmwareControls: View {
+    @EnvironmentObject private var session: GuestSession
+    @ObservedObject private var installer = FirmwareInstaller.shared
+    @State private var showsPicker = false
 
     private var busy: Bool {
         if installer.isWorking { return true }
         switch session.phase {
-        case .idle, .failed: return false
+        case .idle, .failed, .running: return false
         default: return true
         }
     }
 
-    @ViewBuilder private var firmwareControls: some View {
+    var body: some View {
+        Group {
+            if session.bundledFirmware == nil {
+                controls
+            }
+            ForEach(session.firmwareArchives, id: \.self) { archive in
+                Button("Import \(archive.lastPathComponent)") { session.switchTo { session.importFirmware(archive) } }
+                    .disabled(busy)
+            }
+            if case .importing(let progress) = session.phase {
+                ProgressView(value: progress) { Text("Importing firmware") }
+            }
+            if case .installing(let label, let progress) = session.phase {
+                ProgressView(value: progress) { Text(label) }
+            }
+        }
+        // Archives have no reliable uniform type, so any file can be picked.
+        .fileImporter(isPresented: $showsPicker, allowedContentTypes: [.item]) { result in
+            guard case .success(let url) = result else { return }
+            session.switchTo {
+                if url.pathExtension.lowercased() == "ipsw" {
+                    installer.install(package: url, removeWhenDone: false)
+                } else {
+                    session.importPickedFirmware(url)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
         switch installer.stage {
         case .downloading(let progress):
             ProgressView(value: progress) {
@@ -228,11 +247,8 @@ struct LauncherView: View {
                         .disabled(busy)
                 }
             }
-            Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware…") {
-                picking = .firmware
-                showsPicker = true
-            }
-            .disabled(busy)
+            Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware…") { showsPicker = true }
+                .disabled(busy)
         }
     }
 }
@@ -240,18 +256,18 @@ struct LauncherView: View {
 struct ScreenView: View {
     @EnvironmentObject private var session: GuestSession
     let title: String
+    @Binding var showsSettings: Bool
     private let guestSize = CGSize(width: 320, height: 480)
 
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Button("Close") { session.stop() }
-                Spacer()
                 Text(title).font(.headline)
-                Spacer()
                 Text("\(session.framesPerSecond) fps").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                SettingsButton(showsSettings: $showsSettings)
             }
-            .padding(.horizontal)
+            .padding(.leading).padding(.trailing, 6)
             GeometryReader { geometry in
                 let scale = min(geometry.size.width / guestSize.width, geometry.size.height / guestSize.height)
                 let size = CGSize(width: guestSize.width * scale, height: guestSize.height * scale)

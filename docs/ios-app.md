@@ -7,6 +7,7 @@
 | 环境 | 结果 |
 | --- | --- |
 | 实体 iPhone 14（iOS 17.3.1） | 原版主屏：解锁、从图标打开「设置」和 Flappy Bird、Home 键返回并再次打开。原版「照片」显示空相簿页，Safari 启动并显示界面。应用内导入 1.57 GB 固件归档约 40 秒。原版「设置」在启动后 6–12 秒内显示首页，脚本触摸进入「通用」。Flappy Bird 1.2 显示标题画面，脚本点击开始并起飞，撞水管后进入 Game Over；标题与游戏中应用统计为 60 帧／秒 |
+| 实体 iPhone 17 Pro（iOS 27.0.1） | 2026-11-29：全新安装后应用自己下载并解包固件，不到 40 秒进入「设置」；十二个场景的真机检查通过 11 个。「设置」首帧 2.9 秒，主屏 15.3 秒画出第一帧，Flappy Bird 60 帧／秒。相机一项没有通过：这台手机上相机权限的提示没有人点，取景器是黑的，应用本身能打开并保存照片 |
 | iOS 27.2 模拟器（iPhone 18 Pro Max） | 同样的流程通过，另外验证了关闭「设置」后接着启动 Flappy Bird |
 
 真机上的画面由应用存到「文稿／Diagnostics」后取回，下面后两张是实体 iPhone 上的来宾帧。
@@ -61,7 +62,7 @@ make ios-ipa-with-ios6
 1. 点 `Download iOS 6.0 from Apple`。应用下载 `iPhone3,1_6.0_10A403_Restore.ipsw`（930 MB，支持断点续传），核对大小和 SHA-1，向 `api.ipsw.me` 查询根文件系统密钥，然后在本机解密并解包。查不到密钥时可以手动输入。
 2. 解密和解包由 `firmware_image.py` 与 `firmware_setup.py` 完成，不依赖 macOS 的磁盘工具：解开 FileVault 式的加密层、UDIF 压缩块和 HFSX 卷，保留修改时间。语音、手写、非英文输入法等来宾用不到的数据不解出，装好后约 1.0 GB、46,015 项。iPhone 14 上从已有的 IPSW 安装实测约 30 秒。
 3. 已经有这份 IPSW 时，把它放进应用在「文件」App 或 Finder 文件共享里的文件夹，点 `Install from …`；或者点 `Choose a Firmware File…` 选择它。旧版用 `tools/pack-ios-firmware.py` 打的 `.tar` 归档仍然可以导入。
-4. 点 `Add App…` 选择未加密的 `.ipa`，或者把它放进应用文件夹里的 `Apps`，会出现在 `Imported apps` 列表。
+4. 在设置页（右上角的齿轮）的 `Your apps` 里点 `Add App…` 选择未加密的 `.ipa`，或者把它放进应用文件夹里的 `Apps`，它会出现在这个列表里。
 
 在 Mac 上可以用同一套代码把 IPSW 解成目录：
 
@@ -106,7 +107,7 @@ ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings 'P
 
 ## 主屏
 
-点 `Home Screen` 启动原版 SpringBoard：先是锁屏，滑动解锁后进入主屏，点图标打开应用，按屏幕下方的 Home 键返回。导入的 `.ipa` 出现在主屏第二页。
+应用打开后直接启动原版 SpringBoard（设置页的 `Home Screen` 可以重新开始）：先是锁屏，滑动解锁后进入主屏，点图标打开应用，按屏幕下方的 Home 键返回。导入的 `.ipa` 出现在主屏第二页。
 
 Mac 上的窗口为每个来宾启动一个进程；iOS 只允许一个进程，所以 `home_session.py` 把每个来宾放在一条线程里，各自带一个解释器实例：
 
@@ -141,7 +142,7 @@ Mac 上的窗口为每个来宾启动一个进程；iOS 只允许一个进程，
 | --- | --- |
 | 画面 | Python 把来宾提交的 BGRA 帧交给 Swift 的回调，界面直接显示，不再编码 PNG |
 | 输入 | 触摸和 Home 键以 `window.py` 相同的文本行写入管道 |
-| 停止 | `Close` 在 Python 线程里触发 `KeyboardInterrupt`，会话收尾后回到列表，可以接着启动别的来宾 |
+| 切换 | 在设置页里选另一种启动方式时，先在 Python 线程里触发 `KeyboardInterrupt` 停下当前来宾，会话收尾后再启动新的；来宾自己停止时回到一个只有 `Home Screen` 按钮的起始页 |
 | 图形 | 导入的应用通过 `host_gl.py` 的 EAGL 后端使用宿主 OpenGL ES；每个来宾上下文对应一个同版本的宿主上下文 |
 | 数据 | 来宾设置和应用存档保存在 Application Support 的设备目录 |
 
@@ -205,7 +206,7 @@ iPhone 14 上应用自己报告的占用（`phys_footprint`）：单独运行「
 
 | 项目 | 现状 |
 | --- | --- |
-| 真机 | 只在一台 iPhone 14（iOS 17.3.1）上验收过，触摸由脚本注入，没有人工长时间游玩。其他机型、系统版本和内存占用未测 |
+| 真机 | 在一台 iPhone 14（iOS 17.3.1）和一台 iPhone 17 Pro（iOS 27.0.1）上验收过，触摸由脚本注入，没有人工长时间游玩。其他机型、系统版本和内存占用未测 |
 | 来宾联网 | 设置页里的开关默认关闭，Safari 始终联网。此前联网的来宾会在 URL 加载器启动时因 `malloc` 报错中止，原因是内核层没有应答 `getifaddrs()` 用的接口列表查询，原版代码随后释放了未初始化的链表；补上 `lo0` 和 `en0` 后，Mac 上联网的 Flappy Bird 运行 40 秒无报错，Safari 取到 `example.com` 的标题。真机上 Safari 能启动，但测试用的 iPhone 对本应用没有可用网络（应用自身直连 IP 也报 `No route to host`），公网页面在真机上未验收 |
 | 游戏声音 | 真机上 Flappy Bird 启动的 7 个 OpenAL 声音源全部在宿主进入播放状态，没有人在场确认听感。来宾日志有 `OALAudioSession` 设置类别失败的提示 |
 | 主屏 | 后台应用只是静止，收不到进入后台的通知；同一时间只保留一个应用，打开另一个应用会结束前一个。没有多任务栏。「信息」等应用的后台守护进程不存在，功能只到界面为止 |

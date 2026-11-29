@@ -1,25 +1,106 @@
 import SwiftUI
 import UIKit
 
-/// Options, where to report a problem, and where to talk to other people who run PortQuarry.
+/// Everything that is not the guest's own screen: other ways to start, imported apps, options,
+/// the firmware, where to report a problem, and whether a newer version exists.
 struct SettingsView: View {
     @EnvironmentObject private var session: GuestSession
     @Environment(\.openURL) private var openURL
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var updates = UpdateChecker.shared
+    @ObservedObject private var installer = FirmwareInstaller.shared
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
     @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
+    @State private var showsAppPicker = false
+    @State private var pickerError: String?
 
     static let discord = URL(string: "https://discord.gg/eGzEaP6TzR")!
     static let telegram = URL(string: "https://t.me/atomsprout")!
     static let project = URL(string: "https://github.com/atomsprout/portquarry")!
 
+    /// Nothing can be started while there is no firmware or one is being installed.
+    private var unavailable: Bool {
+        if session.firmware == nil || installer.isWorking { return true }
+        switch session.phase {
+        case .idle, .failed, .running: return false
+        default: return true
+        }
+    }
+
+    /// Closes Settings and starts a guest, stopping the one on screen first.
+    private func open(_ start: @escaping () -> Void) {
+        dismiss()
+        session.switchTo(start)
+    }
+
     var body: some View {
         List {
+            Section {
+                Button {
+                    open { session.runHome(network: network, sound: sound) }
+                } label: {
+                    Label("Home Screen", systemImage: "square.grid.3x3.fill")
+                }
+            } header: {
+                Text("iOS 6")
+            } footer: {
+                Text("Starts again from the original lock screen.")
+            }
+            .disabled(unavailable)
+            Section {
+                Button("Settings") { open { session.runSettings(network: network) } }
+                Button("Safari") {
+                    let address = safariAddress.trimmingCharacters(in: .whitespaces)
+                    open {
+                        session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true,
+                                             url: address.isEmpty ? nil : address)
+                    }
+                }
+                Button("Photos") {
+                    open { session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network) }
+                }
+            } header: {
+                Text("Open one app by itself")
+            } footer: {
+                Text("Without the Home screen; faster to start.")
+            }
+            .disabled(unavailable)
+            Section {
+                let applications = session.applications
+                ForEach(applications, id: \.self) { application in
+                    Button(application.deletingPathExtension().lastPathComponent) {
+                        open { session.runApplication(application, network: network, sound: sound) }
+                    }
+                    .disabled(unavailable)
+                    .swipeActions {
+                        Button("Remove", role: .destructive) { session.removeApplication(application) }
+                    }
+                }
+                Button("Add App…") { showsAppPicker = true }
+                if let pickerError {
+                    Text(pickerError).font(.footnote).foregroundStyle(.red)
+                }
+            } header: {
+                Text("Your apps")
+            } footer: {
+                Text("A decrypted .ipa built for iOS 6 or earlier. Added apps also appear on the second Home page the next time the Home screen starts.")
+            }
             Section("Options") {
                 TextField("Safari address", text: $safariAddress)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Toggle("Guest network access", isOn: $network)
                 Toggle("Game sound", isOn: $sound)
+            }
+            Section("Firmware") {
+                if let firmware = session.firmware {
+                    Label("iOS 6.0 (10A403)", systemImage: "checkmark.circle.fill")
+                    Text(firmware.path.hasPrefix(session.support.path) ? "Installed in this app" : firmware.lastPathComponent)
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Label("Not installed", systemImage: "arrow.down.circle")
+                }
+                FirmwareControls()
             }
             Section {
                 Button {
@@ -40,13 +121,35 @@ struct SettingsView: View {
             } footer: {
                 Text("Questions, quick feedback, and news about new versions.")
             }
-            Section("About") {
+            Section {
                 LabeledContent("Version", value: Report.version)
+                if let update = updates.update {
+                    Link(destination: UpdateChecker.releases) {
+                        LabeledContent("Version \(update.version) is out", value: "View")
+                    }
+                }
                 Link(destination: Self.project) { Label("Source Code on GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }
+            } header: {
+                Text("About")
+            } footer: {
+                if let update = updates.update {
+                    Text("\(update.notes) Whenever you like, install the new .ipa the same way as before; your firmware and apps stay.")
+                }
             }
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { updates.check() }
+        // .ipa files have no reliable uniform type, so any file can be picked.
+        .fileImporter(isPresented: $showsAppPicker, allowedContentTypes: [.item]) { result in
+            pickerError = nil
+            guard case .success(let url) = result else { return }
+            guard ["ipa", "app"].contains(url.pathExtension.lowercased()) else {
+                pickerError = "\(url.lastPathComponent) is not an .ipa file."
+                return
+            }
+            do { try session.addApplication(url) } catch { pickerError = error.localizedDescription }
+        }
     }
 }
 

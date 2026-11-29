@@ -299,6 +299,19 @@ final class GuestSession: ObservableObject {
         pq_python_interrupt()
     }
 
+    private var pendingStart: (() -> Void)?
+    var hasPendingStart: Bool { pendingStart != nil }
+
+    /// Starts something else: a running guest is stopped first, and `start` runs once it has.
+    func switchTo(_ start: @escaping () -> Void) {
+        if case .running = phase {
+            pendingStart = start
+            stop()
+        } else {
+            start()
+        }
+    }
+
     func touch(_ phase: String, x: Int, y: Int) {
         inputPipe.fileHandleForWriting.write("touch \(phase) \(x) \(y)\n".data(using: .utf8)!)
     }
@@ -359,7 +372,10 @@ final class GuestSession: ObservableObject {
         DispatchQueue.main.async {
             switch state {
             case "ready", "stopped":
+                let start = self.pendingStart
+                self.pendingStart = nil
                 self.phase = .idle
+                start?()
             case "running":
                 self.phase = .running(fields["title"] as? String ?? "Guest")
             case "importing":
@@ -375,6 +391,7 @@ final class GuestSession: ObservableObject {
                 self.phase = .idle
             case "failed":
                 self.releaseArchive()
+                self.pendingStart = nil
                 self.phase = .failed(fields["message"] as? String ?? "The guest stopped.")
             default:
                 break

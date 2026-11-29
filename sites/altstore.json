@@ -24,7 +24,7 @@
         {
           "version": "0.1.0",
           "date": "2026-11-29",
-          "size": 11665210,
+          "size": 11690762,
           "minOSVersion": "17.0",
           "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.0/PortQuarry-0.1.0-iOS-arm64-unsigned.ipa",
           "localizedDescription": "First public release: the original iOS 6 lock screen, Home screen and stock apps, Camera, Safari, and games you add yourself."
@@ -34,7 +34,7 @@
       "versionDate": "2026-11-29",
       "versionDescription": "First public release: the original iOS 6 lock screen, Home screen and stock apps, Camera, Safari, and games you add yourself.",
       "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.0/PortQuarry-0.1.0-iOS-arm64-unsigned.ipa",
-      "size": 11665210
+      "size": 11690762
     }
   ],
   "news": []
