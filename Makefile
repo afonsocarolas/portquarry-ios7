@@ -32,6 +32,7 @@ cpu-test:
 	cd cpu && cargo test --release
 
 test-interpreter: cpu
+	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_second_core.py
 	PYTHONPATH="$(INTERPRETER_PATH)" $(MAKE) test
 
 ios-python:

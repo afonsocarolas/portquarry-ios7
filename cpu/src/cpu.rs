@@ -3,6 +3,7 @@
 use crate::inst::*;
 use crate::mem::{Fault, Memory, CODE, PAGE_SHIFT};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -134,7 +135,14 @@ pub struct Cpu {
     /// One bit per two bytes of a page: the addresses that `breaks` or `natives` hold.
     mark_bits: Vec<[u64; 32]>,
     pub skip_break: bool,
-    pub stop_requested: bool,
+    pub stop_requested: std::sync::atomic::AtomicBool,
+    /// A second core on the first one's memory. It leaves the PC on a supervisor call instead
+    /// of after it, so that the first core can repeat the call and have it served.
+    pub side: bool,
+    /// On the first core: its second core, if it has one. On the second: the first.
+    pub companion: *mut Cpu,
+    /// Shared by the two cores.
+    pub link: *mut Link,
     pub last_fault: Fault,
     /// Encoding of the instruction that raised the last undefined or unimplemented trap.
     pub last_word: u32,
@@ -143,6 +151,15 @@ pub struct Cpu {
     pub cache_misses: u64,
     /// Set while native routines are being compared with the guest code they stand for.
     pub check: Option<Box<Check>>,
+}
+
+/// How the first core stops the second one while it changes the memory map.
+#[derive(Default)]
+pub struct Link {
+    /// The first core wants the second one out of its run loop.
+    pub hold: std::sync::atomic::AtomicBool,
+    /// The second core is executing guest code.
+    pub running: std::sync::atomic::AtomicBool,
 }
 
 /// Bookkeeping of the native-routine check: per routine number, how often it ran, declined
@@ -258,7 +275,10 @@ impl Cpu {
             mark_slot: vec![0; 1 << (32 - PAGE_SHIFT)],
             mark_bits: Vec::new(),
             skip_break: false,
-            stop_requested: false,
+            stop_requested: std::sync::atomic::AtomicBool::new(false),
+            side: false,
+            companion: std::ptr::null_mut(),
+            link: std::ptr::null_mut(),
             last_fault: Fault { address: 0, access: 0, size: 0, protection: false },
             last_word: 0,
             executed: 0,
@@ -462,7 +482,7 @@ impl Cpu {
             };
             if let Err(trap) = outcome {
                 match trap {
-                    Trap::Svc => self.st.r[15] = self.npc,
+                    Trap::Svc if !self.side => self.st.r[15] = self.npc,
                     _ => self.st.it = it,
                 }
                 return Err(trap);
@@ -473,7 +493,9 @@ impl Cpu {
     }
 
     pub fn run(&mut self, budget: u64, until: u32) -> Stop {
-        self.stop_requested = false;
+        if !self.side {
+            self.stop_requested.store(false, Relaxed);
+        }
         let mut left = budget;
         // The page of the instructions being run, once it is known to hold no break address.
         let mut clear_page = u32::MAX;
@@ -515,7 +537,7 @@ impl Cpu {
                                     }
                                     self.skip_break = false;
                                     left -= 1;
-                                    if self.stop_requested {
+                                    if self.stop_requested.load(Relaxed) {
                                         break Stop::Requested;
                                     }
                                     continue;
@@ -531,7 +553,7 @@ impl Cpu {
             }
             let key = pc | self.st.thumb as u32;
             let index = (pc >> 1) as usize & ((1 << CACHE_BITS) - 1);
-            let epoch = self.mem.code_epoch as u32;
+            let epoch = self.mem.code_epoch() as u32;
             let cached = unsafe { self.cache.get_unchecked(index) };
             let inst = if cached.key == key && cached.epoch == epoch {
                 cached.inst
@@ -554,7 +576,7 @@ impl Cpu {
                 break self.trap(trap);
             }
             left -= 1;
-            if self.stop_requested {
+            if self.stop_requested.load(Relaxed) {
                 break Stop::Requested;
             }
         };
@@ -1054,23 +1076,15 @@ impl Cpu {
                     };
                 }
                 if shadow || (self.st.excl_valid && self.st.excl_addr == address) {
-                    let current = match i.a {
-                        LS_BYTE => self.mem.read8(address)? as u64,
-                        LS_HALF => self.mem.read16(address)? as u64,
-                        LS_DUAL => self.mem.read64(address)?,
-                        _ => self.mem.read32(address)? as u64,
+                    let value = self.reg(i.rm) as u64;
+                    let (size, value) = match i.a {
+                        LS_BYTE => (1, value & 0xff),
+                        LS_HALF => (2, value & 0xffff),
+                        LS_DUAL => (8, (self.reg(i.rs & 15) as u64) << 32 | value),
+                        _ => (4, value),
                     };
-                    if current == self.st.excl_value {
-                        let value = self.reg(i.rm);
-                        match i.a {
-                            LS_BYTE => self.mem.write8(address, value as u8)?,
-                            LS_HALF => self.mem.write16(address, value as u16)?,
-                            LS_DUAL => {
-                                let high = self.reg(i.rs & 15);
-                                self.mem.write64(address, (high as u64) << 32 | value as u64)?
-                            }
-                            _ => self.mem.write32(address, value)?,
-                        }
+                    // The store succeeds if the memory still holds what the exclusive load read.
+                    if self.mem.compare_exchange(address, size, self.st.excl_value, value)? {
                         status = 0;
                     }
                 }

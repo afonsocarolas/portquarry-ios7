@@ -71,6 +71,7 @@ from guest_openal import GuestOpenAL
 from guest_photo_privacy import (ADDRESS_BOOK_APPLICATIONS, ADDRESS_BOOK_SERVICE, ASSETSD_PROCESS, CAMERA_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
                                  GuestPhotoPrivacy, guest_privacy_service, photos_database_write_result)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
+from guest_second_core import FIRST_CORE_QUANTUM, second_core_for
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
 from guest_uikit_window import install_uikit_window_capture
 from guest_dns import DNS_PATH, open_resolver
@@ -270,6 +271,8 @@ class GuestThread:
     switch_deadline: float | None = None
     yielded: bool = False
     name: bytes = b''
+    # Whether the thread may go to the second core at its next turn; see guest_second_core.
+    second_core_ready: bool = False
 
 
 @dataclass
@@ -383,6 +386,7 @@ class Emulator:
         self.workspace_frame_directory = workspace_frame_directory
         # A threading.Event of the host; while it is clear the guest stands still, like a suspended app.
         self.gate = gate
+        self.second_core = None
         self.io_registry = {}
         self.io_devices = {}
         self.io_services = {}
@@ -790,14 +794,49 @@ class Emulator:
                 or (self.stop_at_entry and self.reached_entry))
 
     def execute_steps(self, entry, limit, cooperative):
+        self.second_core = second_core_for(self.cpu)
+        try:
+            yield from self.schedule_threads(entry, limit, cooperative)
+        finally:
+            if self.second_core is not None:
+                self.recall_second_core()
+                self.second_core.close()
+                self.second_core = None
+
+    def pause_until_wake(self, seconds):
+        """Sleeps for `seconds`, or less when the thread on the second core comes back first."""
+        runner = self.second_core
+        if runner is not None and runner.thread is not None:
+            runner.wait(seconds)
+        else:
+            time.sleep(seconds)
+
+    def recall_second_core(self, thread=None):
+        """Brings the thread on the second core back among the ready ones; with `thread`, only if it is that one."""
+        runner = self.second_core
+        if runner is None or runner.thread is None or (thread is not None and runner.thread is not thread):
+            return
+        returned = runner.take(wait=True)
+        returned.second_core_ready = False
+        self.ready.appendleft(returned)
+
+    def schedule_threads(self, entry, limit, cooperative):
         self.deadline = time.monotonic() + self.timeout
         initial = self.cpu.context_save()
         self.thread.context = initial
         self.thread.entry = entry
         self.ready.append(self.thread)
+        second = self.second_core
         while True:
             if self.gate is not None and not self.gate.is_set():
+                self.recall_second_core()
                 self.gate.wait()
+            if second is not None and second.thread is not None:
+                returned = second.take()
+                if returned is not None:
+                    # It needs the kernel layer: first in line, so that its call is served at once.
+                    returned.second_core_ready = False
+                    self.ready.appendleft(returned)
             if self.wifi is not None:
                 self.wifi.pump()
             if self.configd is not None:
@@ -835,6 +874,9 @@ class Emulator:
                     self.cpu.context_restore(initial)
                     self.load_thread_start(*thread.startup)
                     thread.startup = None
+                elif second is not None and thread.second_core_ready and second.thread is None:
+                    second.give(thread)
+                    continue
                 else:
                     self.cpu.context_restore(thread.context)
             else:
@@ -851,6 +893,12 @@ class Emulator:
             if self.ready and thread.background:
                 # Leave background work runnable, with a smaller share of the guest CPU.
                 quantum = min(quantum, THREAD_QUANTUM // 2)
+            on_second = second is not None and second.suits(thread)
+            if on_second:
+                quantum = min(quantum, FIRST_CORE_QUANTUM)
+            elif second is not None and second.thread is not None:
+                # The thread on the second core may need the kernel layer at any moment.
+                quantum = min(quantum, THREAD_QUANTUM)
             self.cpu.emu_start(thread.entry, 0, timeout=timeout, count=quantum)
             if self.exit_status is not None or self.reached_checkpoint():
                 return
@@ -864,6 +912,7 @@ class Emulator:
             elif not (thread.semaphore or thread.mutex or thread.event_wait or thread.selection or thread.flock or thread.condition
                       or thread.socket_wait or thread.mach_receive or thread.switch_deadline
                       or thread.suspended_signal_mask is not None):
+                thread.second_core_ready = on_second
                 self.ready.append(thread)
 
             queue = self.workqueue
@@ -937,6 +986,8 @@ class Emulator:
                 deadlines.append(wait.deadline)
             backends.add((wait.target.fileno(), (read_filter, write_filter)[wait.direction]))
         deadlines.extend(self.thread_deadlines())
+        if self.second_core is not None and self.second_core.thread is not None:
+            backends.add((self.second_core.wake_read, read_filter))
         if not backends and len(deadlines) == 1:
             return False
         timeout = max(0, min(deadlines) - time.monotonic())
@@ -4784,6 +4835,7 @@ class Emulator:
             registers = (*initial, 0) + (0,) * (13 - len(initial) - 1)
             cpsr = 0x30 if thread.entry & 1 else 0x10
             return (*registers, (stack - 16) & -16, 0, thread.entry & ~1, cpsr)
+        self.recall_second_core(thread)
         saved = self.cpu if thread is self.thread else thread.context
         return tuple(saved.reg_read(register) for register in ARM_THREAD_STATE)
 

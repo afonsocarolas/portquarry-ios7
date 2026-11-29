@@ -1,6 +1,7 @@
 //! Guest memory: a flat table of host pointers, one per 4 KiB guest page.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 pub const PAGE_SHIFT: u32 = 12;
 pub const PAGE_SIZE: u32 = 1 << PAGE_SHIFT;
@@ -52,8 +53,10 @@ pub struct Memory {
     free_blocks: Vec<u32>,
     pub read_hook: Option<ReadHook>,
     pub hook_user: *mut core::ffi::c_void,
-    /// Bumped whenever decoded code may be stale.
-    pub code_epoch: u64,
+    /// Bumped whenever decoded code may be stale. Shared with the views of this memory.
+    epoch: *const AtomicU64,
+    /// A second core's view: the same pages, owned by the memory it was made from.
+    view: bool,
     /// Shadow mode: reads come from another engine and writes stay in `shadow_writes`.
     pub shadow_read: Option<ShadowRead>,
     pub shadow_user: *mut core::ffi::c_void,
@@ -125,7 +128,8 @@ impl Memory {
                 free_blocks: Vec::new(),
                 read_hook: None,
                 hook_user: core::ptr::null_mut(),
-                code_epoch: 1,
+                epoch: Box::into_raw(Box::new(AtomicU64::new(1))),
+                view: false,
                 shadow_read: None,
                 shadow_user: core::ptr::null_mut(),
                 shadow_writes: HashMap::new(),
@@ -139,6 +143,87 @@ impl Memory {
     #[inline(always)]
     pub fn entry(&self, page: usize) -> usize {
         unsafe { *self.table.add(page) }
+    }
+
+    #[inline(always)]
+    pub fn code_epoch(&self) -> u64 {
+        unsafe { (*self.epoch).load(Ordering::Relaxed) }
+    }
+
+    fn bump_epoch(&self) {
+        unsafe { (*self.epoch).fetch_add(1, Ordering::SeqCst) };
+    }
+
+    /// The same guest memory for a second core. It reads and writes the pages and marks code
+    /// pages, but never maps or unmaps; reads that would call the read hook fault instead, so
+    /// that the first core repeats them. The view must not outlive `self`.
+    pub fn view(&self) -> Memory {
+        Memory {
+            table: self.table,
+            owner: self.owner,
+            blocks: Vec::new(),
+            free_blocks: Vec::new(),
+            read_hook: None,
+            hook_user: core::ptr::null_mut(),
+            epoch: self.epoch,
+            view: true,
+            shadow_read: None,
+            shadow_user: core::ptr::null_mut(),
+            shadow_writes: HashMap::new(),
+            write_log: None,
+            regions: Vec::new(),
+            watches: Vec::new(),
+        }
+    }
+
+    /// Changes a page's flags while another core may be changing them too.
+    fn update_entry(&self, page: usize, change: impl Fn(usize) -> usize) -> usize {
+        let cell = unsafe { &*(self.table.add(page) as *const AtomicUsize) };
+        let mut old = cell.load(Ordering::Relaxed);
+        loop {
+            let new = change(old);
+            if new == old {
+                return old;
+            }
+            match cell.compare_exchange_weak(old, new, Ordering::SeqCst, Ordering::Relaxed) {
+                Ok(_) => return old,
+                Err(current) => old = current,
+            }
+        }
+    }
+
+    /// Stores `value` if the memory still holds `expected`, as one step where the host can do
+    /// that: this is what makes the guest's exclusive stores safe with two cores.
+    pub fn compare_exchange(&mut self, address: u32, size: u32, expected: u64, value: u64) -> Result<bool, Fault> {
+        if address & (size - 1) == 0 {
+            if let Some(pointer) = self.fast_pointer(address, size, FAST_W) {
+                let (success, failure) = (Ordering::SeqCst, Ordering::SeqCst);
+                return Ok(unsafe {
+                    match size {
+                        1 => (*(pointer as *const AtomicU8)).compare_exchange(expected as u8, value as u8, success, failure).is_ok(),
+                        2 => (*(pointer as *const AtomicU16)).compare_exchange(expected as u16, value as u16, success, failure).is_ok(),
+                        4 => (*(pointer as *const AtomicU32)).compare_exchange(expected as u32, value as u32, success, failure).is_ok(),
+                        _ => (*(pointer as *const AtomicU64)).compare_exchange(expected, value, success, failure).is_ok(),
+                    }
+                });
+            }
+        }
+        let current = match size {
+            1 => self.read8(address)? as u64,
+            2 => self.read16(address)? as u64,
+            4 => self.read32(address)? as u64,
+            _ => self.read64(address)?,
+        };
+        if current != expected {
+            return Ok(false);
+        }
+        match size {
+            1 => self.write8(address, value as u8)?,
+            2 => self.write16(address, value as u16)?,
+            4 => self.write32(address, value as u32)?,
+            _ => self.write64(address, value)?,
+        }
+        Ok(true)
     }
 
     #[inline(always)]
@@ -265,7 +350,7 @@ impl Memory {
                 }
             }
         }
-        self.code_epoch += 1;
+        self.bump_epoch();
         let (start, end) = (address as u64, address as u64 + size);
         self.split_regions(start, end);
         self.regions.retain(|region| region.1 <= start || region.0 >= end);
@@ -284,7 +369,7 @@ impl Memory {
         for page in first..first + count {
             let entry = self.entry(page);
             if entry & CODE != 0 && entry & 7 != prot as usize & 7 {
-                self.code_epoch += 1;
+                self.bump_epoch();
             }
             self.set_entry(page, fast_bits((entry & !7) | (prot as usize & 7)));
         }
@@ -307,11 +392,7 @@ impl Memory {
         let first = (address >> PAGE_SHIFT) as usize;
         let last = ((address as u64 + size.max(1) - 1) >> PAGE_SHIFT) as usize;
         for page in first..=last.min(PAGES - 1) {
-            let entry = self.entry(page);
-            if entry != 0 {
-                let entry = if on { entry | flag } else { entry & !flag };
-                self.set_entry(page, fast_bits(entry));
-            }
+            self.update_entry(page, |entry| if entry == 0 { 0 } else { fast_bits(if on { entry | flag } else { entry & !flag }) });
         }
     }
 
@@ -363,10 +444,9 @@ impl Memory {
     }
 
     pub fn invalidate_page(&mut self, page: usize) {
-        let entry = self.entry(page);
-        if entry & CODE != 0 {
-            self.set_entry(page, fast_bits(entry & !CODE));
-            self.code_epoch += 1;
+        let old = self.update_entry(page, |entry| if entry & CODE != 0 { fast_bits(entry & !CODE) } else { entry });
+        if old & CODE != 0 {
+            self.bump_epoch();
         }
     }
 
@@ -407,6 +487,9 @@ impl Memory {
             watched |= entry & WATCH != 0;
         }
         if watched && access == ACCESS_READ {
+            if self.view {
+                return Err(Fault { address, access, size, protection: true });
+            }
             if let Some(hook) = self.read_hook {
                 unsafe { hook(self.hook_user, address, size) };
             }
@@ -580,7 +663,11 @@ impl Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
+        if self.view {
+            return;
+        }
         unsafe {
+            drop(Box::from_raw(self.epoch as *mut AtomicU64));
             for block in self.blocks.drain(..).flatten() {
                 if block.owned {
                     munmap(block.pointer as *mut _, block.length);

@@ -87,4 +87,4 @@ def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_bo
                 except StopIteration as result:
                     raise ValueError(f'the original assetsd exited while Photos was running ({result.value})') from None
                 if not photos_active and not daemon_active:
-                    time.sleep(0.005)
+                    app.pause_until_wake(0.005)

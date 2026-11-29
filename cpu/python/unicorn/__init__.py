@@ -130,6 +130,7 @@ def _load():
         'pq_break_add': (None, [ptr, u32]),
         'pq_break_remove': (None, [ptr, u32]),
         'pq_native_add': (c.c_int, [ptr, u32, u32]),
+        'pq_side_new': (ptr, [ptr]),
         'pq_native_check': (None, [ptr]),
         'pq_native_check_counts': (size, [ptr, c.POINTER(u64), size]),
         'pq_fault': (None, [ptr, c.POINTER(u32), c.POINTER(u32), c.POINTER(u32)]),
@@ -188,6 +189,47 @@ class _Hook:
         self.kind, self.callback, self.user_data, self.begin, self.end = kind, callback, user_data, begin, end
 
 
+class SecondCore:
+    """A second core on the memory of a `Uc`, for running one guest thread in another host thread.
+
+    It executes guest code only. `run` returns the reason it stopped as soon as the thread needs
+    anything else (a supervisor call, a hooked address, a fault), with the PC still on that
+    instruction: the caller moves the registers back to the first core, which repeats the
+    instruction and serves it. Not part of Unicorn's interface.
+    """
+    STOPPED_ON_REQUEST = _STOP_REQUESTED
+
+    def __init__(self, first):
+        self._cpu = _lib.pq_side_new(first._cpu)
+        if not self._cpu:
+            raise UcError(UC_ERR_ARG, 'a second core is not available')
+
+    def close(self):
+        cpu, self._cpu = self._cpu, None
+        if cpu:
+            _lib.pq_free(cpu)
+
+    def context_restore(self, context):
+        _lib.pq_context_restore(self._cpu, context._data)
+
+    def context_update(self, context):
+        _lib.pq_context_save(self._cpu, context._data)
+
+    def reg_read(self, identifier):
+        return _lib.pq_reg_read(self._cpu, _register(identifier))
+
+    @property
+    def instructions_executed(self):
+        return _lib.pq_executed(self._cpu)
+
+    def run(self):
+        """Runs until the thread cannot go on by itself or `stop` is called."""
+        return _lib.pq_run(self._cpu, 1 << 62, 0)
+
+    def stop(self):
+        _lib.pq_stop(self._cpu)
+
+
 class Uc:
     def __init__(self, arch, mode, cpu=None):
         if arch != UC_ARCH_ARM:
@@ -213,7 +255,16 @@ class Uc:
         else:
             _lib.pq_reg_write(self._cpu, 16, 0x10)
 
+    def second_core(self):
+        """Returns this machine's second core, made on first use. Not part of Unicorn's interface."""
+        if getattr(self, '_second', None) is None:
+            self._second = SecondCore(self)
+        return self._second
+
     def __del__(self):
+        second = getattr(self, '_second', None)
+        if second is not None:
+            second.close()
         cpu, self._cpu = getattr(self, '_cpu', None), None
         if cpu:
             _lib.pq_free(cpu)

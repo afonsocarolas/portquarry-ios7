@@ -133,7 +133,7 @@ def run_persistent_app(app, image, dyld, argv, seed_board_capabilities):
                 except StopIteration as result:
                     return result.value
                 if not active:
-                    time.sleep(0.005)
+                    app.pause_until_wake(0.005)
         return 0
     finally:
         if main_thread:
