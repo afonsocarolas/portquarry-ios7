@@ -4,6 +4,7 @@ pub mod arm;
 pub mod cpu;
 pub mod inst;
 pub mod mem;
+pub mod native;
 pub mod shadow;
 pub mod simd;
 pub mod thumb;
@@ -172,7 +173,20 @@ pub unsafe extern "C" fn pq_skip_break(cpu: *mut Cpu) {
 pub unsafe extern "C" fn pq_break_add(cpu: *mut Cpu, address: u32) {
     let cpu = &mut *cpu;
     cpu.breaks.insert(address & !1);
-    cpu.break_pages[(address >> 18) as usize] |= 1 << (address >> 12 & 63);
+    cpu.mark(address);
+}
+
+/// Runs native routine `id` (see `native`) whenever Thumb code is entered at `address`.
+/// Returns 0 when the routine is unknown.
+#[no_mangle]
+pub unsafe extern "C" fn pq_native_add(cpu: *mut Cpu, address: u32, id: u32) -> i32 {
+    if !(native::SPAN_NEAREST..=native::SPAN_SOURCE_OVER).contains(&id) {
+        return 0;
+    }
+    let cpu = &mut *cpu;
+    cpu.natives.insert(address & !1, id);
+    cpu.mark(address);
+    1
 }
 
 #[no_mangle]

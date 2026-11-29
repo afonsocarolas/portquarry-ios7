@@ -1,5 +1,6 @@
 """Capture original iOS 6 windows through their UIKit layers."""
 import hashlib
+import os
 import struct
 import time
 
@@ -108,7 +109,7 @@ def visible_windows_observer():
 def install_uikit_window_capture(runtime, executable):
     # Called only after the original iPhone3,1 10A403 QuartzCore cache check.
     profile = WINDOW_EXECUTABLES.get(runtime.process_path)
-    if profile is None:
+    if profile is None or os.environ.get('PQ_NO_WINDOW_CAPTURE'):
         return
     label, digest = profile
     springboard = label == 'SpringBoard'

@@ -12,6 +12,7 @@ import plistlib
 import select
 import tempfile
 import threading
+import time
 import traceback
 from contextlib import ExitStack, nullcontext
 from pathlib import Path
@@ -57,7 +58,28 @@ class GuestFrame:
         self.last_pixels = None
         self.shape = None
         self.painted = False
+        self.gl = None
+        if session.deliver_gl is not None:
+            self.capture_gl = self.submit_gl
         session.frames[self.key] = self
+
+    def submit_gl(self, pixels, width, height, red_first):
+        """An OpenGL readback, shown as it is: rows bottom to top, RGBA or BGRA."""
+        self.gl = (pixels, width, height, red_first)
+        self.painted = True
+        if self.key == self.session.shown:
+            self.session.deliver_gl(pixels, width, height, red_first)
+
+    def guest_layout(self):
+        """The latest frame as `(BGRA rows from the top, width, height, stride)`."""
+        if self.gl is not None:
+            from guest_gles import GuestGLES
+
+            pixels, width, height, red_first = self.gl
+            return bytes(GuestGLES.retina_pixels(bytes(pixels), width, height, swap=red_first)), width * 2, height * 2, width * 8
+        if self.last_pixels is None:
+            return None
+        return (self.last_pixels, *self.shape)
 
     def capture(self, surface, read):
         return self.capture_bgra(surface.address, surface.width, surface.height, surface.stride, read)
@@ -66,11 +88,13 @@ class GuestFrame:
         pixels = bytes(read(address, stride * height))
         if pixels == self.last_pixels:
             return None
-        painted = any(pixels[0::4]) or any(pixels[1::4]) or any(pixels[2::4])
+        # Looking for the first frame that is not black is the only time every pixel is examined.
+        painted = self.painted or any(pixels[0::4]) or any(pixels[1::4]) or any(pixels[2::4])
         if painted or self.last_pixels is not None:
             self.last_pixels = pixels
             self.shape = (width, height, stride)
-            self.painted = self.painted or painted
+            self.painted = painted
+            self.gl = None
             self.session.submitted(self)
         return painted
 
@@ -83,6 +107,8 @@ class Guest:
         self.code = None
         self.gate = threading.Event()  # clear while the guest is suspended in the background
         self.gate.set()
+        self.started = time.monotonic()
+        self.drew = False
 
     def send(self, line):
         try:
@@ -107,10 +133,11 @@ class Guest:
 
 
 class HomeSession:
-    def __init__(self, root, deliver, *, apps=(), data_dir=None, network=False, sound=False,
+    def __init__(self, root, deliver, *, deliver_gl=None, apps=(), data_dir=None, network=False, sound=False,
                  battery=Battery(), timeout=FOREVER, on_title=None, trace=False):
         self.root = Path(root).resolve(strict=True)
         self.deliver = deliver
+        self.deliver_gl = deliver_gl
         self.app_sources = tuple(Path(path) for path in apps)
         self.data_dir = Path(data_dir) if data_dir is not None else None
         self.network = network
@@ -146,9 +173,10 @@ class HomeSession:
     def read_frame(self, pid, width, height):
         """The latest frame of an app, for SpringBoard's animation back to the Home screen."""
         frame = self.frames.get(str(pid))
-        if frame is None or frame.last_pixels is None or frame.shape[:2] != (width, height):
+        latest = frame.guest_layout() if frame is not None else None
+        if latest is None or latest[1:3] != (width, height):
             raise ValueError(f'guest {pid} has no {width} × {height} frame')
-        pixels, stride = frame.last_pixels, frame.shape[2]
+        pixels, stride = latest[0], latest[3]
         if stride == width * 4:
             return pixels
         return b''.join(pixels[row * stride:row * stride + width * 4] for row in range(height))
@@ -262,16 +290,26 @@ class HomeSession:
         ready = frame is not None and frame.painted
         if ready and entry.pid in self.pending:
             self.board.send(f'app_ready {entry.pid}'.encode())
-            self.log(f'guest {entry.pid} is on screen')
+            if entry.drew:
+                self.log(f'guest {entry.pid} is on screen')
+            else:
+                entry.drew = True
+                self.log(f'guest {entry.pid} is on screen {time.monotonic() - entry.started:.1f} s after its launch')
             self.pending.discard(entry.pid)
             self.displayed.add(entry.pid)
+        board = self.frames.get(BOARD)
+        if not self.board.drew and board is not None and board.painted:
+            self.board.drew = True
+            self.log(f'SpringBoard drew its first frame after {time.monotonic() - self.board.started:.1f} s')
         shown = entry.key if ready else BOARD
         if shown != self.shown:
             self.shown = shown
             if self.on_title is not None:
                 self.on_title(self.catalog[self.visible][1] if ready else None)
             frame = self.frames.get(shown)
-            if frame is not None and frame.last_pixels is not None:
+            if frame is not None and frame.gl is not None:
+                self.deliver_gl(*frame.gl)
+            elif frame is not None and frame.last_pixels is not None:
                 self.deliver(frame.last_pixels, *frame.shape)
 
     def stop(self, guest, patience):

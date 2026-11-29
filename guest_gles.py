@@ -604,12 +604,23 @@ class GuestGLES:
         if self.runtime.frame is None:
             return 1
         width, height = translated.drawable_size
-        readback = ct.create_string_buffer(width * height * 4)
+        if getattr(translated, 'readback_size', None) != (width, height):
+            translated.readback = ct.create_string_buffer(width * height * 4)
+            translated.readback_size = (width, height)
+        readback = translated.readback
         self.gl.glPixelStorei(GL_PACK_ALIGNMENT, 1)
         try:
             self.gl.glReadPixels(0, 0, width, height, self.host.read_format, GL_UNSIGNED_BYTE, readback)
         finally:
             self.gl.glPixelStorei(GL_PACK_ALIGNMENT, translated.pack)
+        direct = getattr(self.runtime.frame, 'capture_gl', None)
+        if direct is not None:
+            # The host shows the readback as it is; nothing in the guest reads it back.
+            direct(readback, width, height, self.host.read_format == GL_RGBA)
+            self.active_frame_count += 1
+            if self.active_frame_count == 1:
+                self.runtime.log('presented the original app’s OpenGL ES frame through the host')
+            return 1
         pixel_rows = self.retina_pixels(readback.raw, width, height, swap=self.host.read_format == GL_RGBA)
         if self.surface is None:
             display = self.runtime.display

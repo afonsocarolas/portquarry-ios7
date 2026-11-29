@@ -2,7 +2,7 @@
 
 use crate::inst::*;
 use crate::mem::{Fault, Memory, CODE, PAGE_SHIFT};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -126,8 +126,13 @@ pub struct Cpu {
     pub npc: u32,
     pub in_it: bool,
     pub breaks: HashSet<u32>,
-    /// One bit per guest page that holds a breakpoint.
-    pub break_pages: Vec<u64>,
+    /// Entry addresses of guest routines that have a native equivalent, with its number.
+    pub natives: HashMap<u32, u32>,
+    /// Per guest page, one more than the index in `mark_bits` of its bitmap; zero for a page
+    /// without a breakpoint or native routine.
+    mark_slot: Vec<u16>,
+    /// One bit per two bytes of a page: the addresses that `breaks` or `natives` hold.
+    mark_bits: Vec<[u64; 32]>,
     pub skip_break: bool,
     pub stop_requested: bool,
     pub last_fault: Fault,
@@ -237,7 +242,9 @@ impl Cpu {
             npc: 0,
             in_it: false,
             breaks: HashSet::new(),
-            break_pages: vec![0; 1 << 14],
+            natives: HashMap::new(),
+            mark_slot: vec![0; 1 << (32 - PAGE_SHIFT)],
+            mark_bits: Vec::new(),
             skip_break: false,
             stop_requested: false,
             last_fault: Fault { address: 0, access: 0, size: 0, protection: false },
@@ -246,6 +253,17 @@ impl Cpu {
             cache: vec![Cached { key: u32::MAX, epoch: 0, inst: Inst::new(Op::Undefined, 4) }; 1 << CACHE_BITS],
             cache_misses: 0,
         }
+    }
+
+    /// Notes that `address` needs attention before the instruction there runs.
+    pub fn mark(&mut self, address: u32) {
+        let page = (address >> PAGE_SHIFT) as usize;
+        if self.mark_slot[page] == 0 {
+            self.mark_bits.push([0; 32]);
+            self.mark_slot[page] = self.mark_bits.len() as u16;
+        }
+        let bit = (address as usize & ((1 << PAGE_SHIFT) - 1)) >> 1;
+        self.mark_bits[self.mark_slot[page] as usize - 1][bit >> 6] |= 1 << (bit & 63);
     }
 
     /// Reads a register as an instruction operand; the PC reads ahead.
@@ -443,7 +461,6 @@ impl Cpu {
 
     pub fn run(&mut self, budget: u64, until: u32) -> Stop {
         self.stop_requested = false;
-        let check_breaks = !self.breaks.is_empty();
         let mut left = budget;
         // The page of the instructions being run, once it is known to hold no break address.
         let mut clear_page = u32::MAX;
@@ -456,12 +473,32 @@ impl Cpu {
                 break Stop::Until;
             }
             if pc >> PAGE_SHIFT != clear_page {
-                if check_breaks && self.break_pages[(pc >> (PAGE_SHIFT + 6)) as usize] >> (pc >> PAGE_SHIFT & 63) & 1 != 0 {
-                    if !self.skip_break && self.breaks.contains(&pc) {
-                        break Stop::Break;
-                    }
-                } else {
+                let slot = self.mark_slot[(pc >> PAGE_SHIFT) as usize] as usize;
+                if slot == 0 {
                     clear_page = pc >> PAGE_SHIFT;
+                } else {
+                    let bit = (pc as usize & ((1 << PAGE_SHIFT) - 1)) >> 1;
+                    if self.mark_bits[slot - 1][bit >> 6] >> (bit & 63) & 1 != 0 {
+                        if self.st.thumb && self.st.it == 0 {
+                            if let Some(&id) = self.natives.get(&pc) {
+                                if crate::native::call(self, id) {
+                                    // Return as the routine's own `pop {..., pc}` would.
+                                    let link = self.st.r[14];
+                                    self.bx_write(link);
+                                    self.st.r[15] = self.npc;
+                                    self.skip_break = false;
+                                    left -= 1;
+                                    if self.stop_requested {
+                                        break Stop::Requested;
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        if !self.skip_break && self.breaks.contains(&pc) {
+                            break Stop::Break;
+                        }
+                    }
                 }
                 self.skip_break = false;
             }

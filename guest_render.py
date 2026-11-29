@@ -5,6 +5,7 @@ import struct
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE
 from unicorn.arm_const import UC_ARM_REG_PC, UC_ARM_REG_R0
 
+from guest_fast_paths import install_fast_paths
 from guest_input import SYSTEM_APP_EVENT_SERVICE
 from macho import PAGE
 
@@ -58,6 +59,7 @@ def prepare_ios6_renderer(runtime, cache_path, entry):
             return
         if runtime.cache_base != 0x30000000:
             raise ValueError('the iOS 6 QuartzCore cache is unavailable at its expected address')
+        install_fast_paths(runtime)
         started = True
         main_context = cpu.context_save()
         cpu.reg_write(UC_ARM_REG_PC, stub | 1)

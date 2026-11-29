@@ -27,6 +27,7 @@ final class GuestSession: ObservableObject {
     private let frameLock = NSLock()
     private var pendingFrame: CGImage?
     private var frameScheduled = false
+    private var lastSample: (time: Double, spent: Double)?
     private var frameCount = 0
     private var frameWindow = Date()
     private var totalFrames = 0
@@ -52,6 +53,7 @@ final class GuestSession: ObservableObject {
         setenv("PQ_INPUT_FD", String(inputPipe.fileHandleForReading.fileDescriptor), 1)
         setenv("PQ_INPUT_WRITE_FD", String(inputPipe.fileHandleForWriting.fileDescriptor), 1)
         setenv("PQ_FRAME_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallback, to: Int.self))), 1)
+        setenv("PQ_FRAME_GL_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallbackGL, to: Int.self))), 1)
         setenv("PQ_STATUS_CALLBACK", String(UInt(bitPattern: unsafeBitCast(statusCallback, to: Int.self))), 1)
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
         if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
@@ -94,8 +96,25 @@ final class GuestSession: ObservableObject {
             case .needsKey(let reason): phase = "needs key \(reason)"
             case .failed(let message): phase = "failed \(message)"
             }
+            // Processor time of the whole app since the last sample, as a share of one core.
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            let spent = Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
+                + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+            let now = Date().timeIntervalSince1970
+            let load = self.lastSample.map { (spent - $0.spent) / max(now - $0.time, 0.001) } ?? 0
+            self.lastSample = (now, spent)
+            var memory = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+            let result = withUnsafeMutablePointer(to: &memory) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                    task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+                }
+            }
+            let footprint = result == KERN_SUCCESS ? Int(memory.phys_footprint >> 20) : 0
             let status: [String: Any] = ["phase": phase, "fps": self.framesPerSecond, "frames": self.totalFrames,
-                                         "firmware": self.firmware?.path ?? "", "time": Date().timeIntervalSince1970]
+                                         "cpu": Int((load * 100).rounded()), "memory_mb": footprint,
+                                         "firmware": self.firmware?.path ?? "", "time": now]
             if let data = try? JSONSerialization.data(withJSONObject: status) {
                 try? data.write(to: self.diagnosticsDirectory.appendingPathComponent("status.json"), options: .atomic)
             }
@@ -284,13 +303,26 @@ final class GuestSession: ObservableObject {
         inputPipe.fileHandleForWriting.write("\(name) \(down ? "down" : "up")\n".data(using: .utf8)!)
     }
 
-    // Called on the guest thread.
-    fileprivate func receiveFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int, stride: Int) {
-        let data = Data(bytes: pixels, count: stride * height)
+    // Called on a guest thread. `redFirst` is the byte order of an OpenGL readback, which also
+    // arrives with its last row first.
+    fileprivate func receiveFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int, stride: Int,
+                                  redFirst: Bool = false, bottomUp: Bool = false) {
+        var data: Data
+        if bottomUp {
+            data = Data(count: stride * height)
+            data.withUnsafeMutableBytes { target in
+                for row in 0..<height {
+                    memcpy(target.baseAddress! + row * stride, pixels + (height - 1 - row) * stride, stride)
+                }
+            }
+        } else {
+            data = Data(bytes: pixels, count: stride * height)
+        }
+        let layout = redFirst ? CGImageAlphaInfo.noneSkipLast.rawValue
+            : CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let provider = CGDataProvider(data: data as CFData),
               let frame = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: layout),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return }
         frameLock.lock()
@@ -345,6 +377,12 @@ final class GuestSession: ObservableObject {
             }
         }
     }
+}
+
+private let frameCallbackGL: @convention(c) (UnsafeRawPointer?, Int32, Int32, Int32, Int32) -> Void = { pixels, width, height, stride, flags in
+    guard let pixels else { return }
+    GuestSession.shared.receiveFrame(pixels, width: Int(width), height: Int(height), stride: Int(stride),
+                                     redFirst: flags & 1 != 0, bottomUp: flags & 2 != 0)
 }
 
 private let frameCallback: @convention(c) (UnsafeRawPointer?, Int32, Int32, Int32) -> Void = { pixels, width, height, stride in

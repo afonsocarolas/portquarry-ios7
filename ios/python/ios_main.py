@@ -25,7 +25,14 @@ from pathlib import Path
 _STATUS = ctypes.CFUNCTYPE(None, ctypes.c_char_p)(int(os.environ['PQ_STATUS_CALLBACK']))
 _FRAME = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int)(
     int(os.environ['PQ_FRAME_CALLBACK']))
+_FRAME_GL = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int)(
+    int(os.environ['PQ_FRAME_GL_CALLBACK']))
 FOREVER = 10 * 365 * 24 * 3600.0
+
+
+def deliver_gl(pixels, width, height, red_first):
+    """Show an OpenGL readback: rows bottom to top, RGBA or BGRA."""
+    _FRAME_GL(ctypes.addressof(pixels), width, height, width * 4, 2 | bool(red_first))
 
 
 def status(state, **fields):
@@ -114,9 +121,14 @@ class NativeFrame:
     def __init__(self, path):
         self.path = path
         self.last_pixels = None
+        self.painted = False
+        self.started = time.monotonic()
         self.pilot = None
         if os.environ.get('PQ_AUTOPLAY') == 'flappy' and os.environ.get('PQ_INPUT_WRITE_FD'):
             self.pilot = FlappyPilot(int(os.environ['PQ_INPUT_WRITE_FD']))
+        elif not os.environ.get('PQ_FRAME_LEGACY'):
+            # Game frames go to the screen as the GPU hands them back; the pilot needs them in guest layout.
+            self.capture_gl = deliver_gl
 
     def capture(self, surface, read):
         return self.capture_bgra(surface.address, surface.width, surface.height, surface.stride, read)
@@ -125,7 +137,11 @@ class NativeFrame:
         pixels = bytes(read(address, stride * height))
         if pixels == self.last_pixels:
             return None
-        painted = any(pixels[0::4]) or any(pixels[1::4]) or any(pixels[2::4])
+        # Looking for the first frame that is not black is the only time every pixel is examined.
+        painted = self.painted or any(pixels[0::4]) or any(pixels[1::4]) or any(pixels[2::4])
+        if painted and not self.painted:
+            print(f'first frame {time.monotonic() - self.started:.1f} s after the guest was created', flush=True)
+        self.painted = painted
         if self.pilot is not None and painted:
             self.pilot.frame(pixels, width, height, stride)
         if painted or self.last_pixels is not None:
@@ -189,7 +205,7 @@ def run_guest(command, input_fd):
         from home_session import HomeSession
 
         home_title = command.get('title', 'Guest')
-        session = HomeSession(root, _FRAME, apps=command.get('apps', ()), data_dir=data_dir,
+        session = HomeSession(root, _FRAME, deliver_gl=deliver_gl, apps=command.get('apps', ()), data_dir=data_dir,
                               network=bool(command.get('network')), sound=bool(command.get('sound')),
                               on_title=lambda title: status('running', title=title or home_title))
         return session.run(input_fd)

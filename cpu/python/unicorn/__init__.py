@@ -129,6 +129,7 @@ def _load():
         'pq_skip_break': (None, [ptr]),
         'pq_break_add': (None, [ptr, u32]),
         'pq_break_remove': (None, [ptr, u32]),
+        'pq_native_add': (c.c_int, [ptr, u32, u32]),
         'pq_fault': (None, [ptr, c.POINTER(u32), c.POINTER(u32), c.POINTER(u32)]),
         'pq_last_word': (u32, [ptr]),
         'pq_executed': (u64, [ptr]),
@@ -299,6 +300,14 @@ class Uc:
 
     def context_restore(self, context):
         _lib.pq_context_restore(self._cpu, context._data)
+
+    def native_add(self, address, routine):
+        """Run the interpreter's native routine `routine` in place of the guest code at `address`.
+
+        Not part of Unicorn's interface; callers test for the method.
+        """
+        if not _lib.pq_native_add(self._cpu, address & 0xffffffff, routine):
+            raise UcError(UC_ERR_ARG, f'native routine {routine} is not available')
 
     # Hooks.
     def hook_add(self, htype, callback, user_data=None, begin=1, end=0, arg1=0, arg2=0):

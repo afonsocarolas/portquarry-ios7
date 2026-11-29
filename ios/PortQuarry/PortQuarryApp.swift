@@ -249,7 +249,8 @@ struct ScreenView: View {
                 ZStack {
                     Color.black
                     if let image = session.image {
-                        Image(decorative: image, scale: 1).resizable().interpolation(.medium)
+                        // Game frames arrive at the guest's own 320 × 480; keep their pixels sharp.
+                        Image(decorative: image, scale: 1).resizable().interpolation(image.width <= 320 ? .none : .medium)
                     } else {
                         ProgressView().tint(.white)
                     }
