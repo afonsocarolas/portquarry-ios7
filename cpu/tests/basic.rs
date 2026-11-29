@@ -111,7 +111,7 @@ fn writes_to_code_invalidate_cached_instructions() {
 fn breakpoints_stop_before_the_instruction_and_can_be_skipped() {
     let mut cpu = machine(&words(&[0xe3a0_0001, 0xe3a0_0002, 0xef00_0080]), false);
     cpu.breaks.insert(CODE + 4);
-    cpu.break_pages[((CODE + 4) >> 18) as usize] |= 1 << ((CODE + 4) >> 12 & 63);
+    cpu.mark(CODE + 4);
     assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Break);
     assert_eq!((cpu.st.r[0], cpu.st.r[15]), (1, CODE + 4));
     cpu.skip_break = true;
@@ -125,4 +125,33 @@ fn budget_limits_the_instruction_count() {
     let mut cpu = machine(&words(&[0xeaff_fffe]), false);
     assert_eq!(cpu.run(1000, u32::MAX), Stop::Count);
     assert_eq!(cpu.executed, 1000);
+}
+
+#[test]
+fn a_native_routine_replaces_the_guest_code_at_its_entry() {
+    // Thumb: the nearest-neighbour span routine is entered at CODE; the code there would trap.
+    let mut cpu = machine(&[0x00, 0xde, 0x00, 0xde], true);
+    let (state, image, texels, output) = (0x20_0000u32, 0x20_0100u32, 0x20_1000u32, 0x20_2000u32);
+    assert!(cpu.mem.map(0x20_0000, 0x4000, 7));
+    cpu.mem.write32(state, image).unwrap();
+    for (offset, value) in [(0x20, 0u32), (0x24, 0x1_0000), (0x28, 0), (0x2c, 0)] {
+        cpu.mem.write32(state + offset, value).unwrap();
+    }
+    for (offset, value) in [(0, texels), (4, 16), (0x10, 3 << 16), (0x14, 0)] {
+        cpu.mem.write32(image + offset, value).unwrap();
+    }
+    for index in 0..4 {
+        cpu.mem.write32(texels + 4 * index, 0x1111_1111 * (index + 1)).unwrap();
+    }
+    cpu.natives.insert(CODE, pqcpu::native::SPAN_NEAREST);
+    cpu.mark(CODE);
+    cpu.st.r[0] = state;
+    cpu.st.r[1] = 6;
+    cpu.st.r[2] = output;
+    cpu.st.r[14] = (CODE + 0x100) | 1;
+    assert_eq!(cpu.run(1, u32::MAX), Stop::Count);
+    assert_eq!(cpu.st.r[15], CODE + 0x100);
+    let drawn: Vec<u32> = (0..6).map(|index| cpu.mem.read32(output + 4 * index).unwrap()).collect();
+    // Coordinates past the last texel repeat it.
+    assert_eq!(drawn, [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x4444_4444, 0x4444_4444]);
 }
