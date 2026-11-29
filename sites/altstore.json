@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.1.5",
+          "date": "2026-11-29",
+          "size": 11770108,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.5/PortQuarry-0.1.5-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "Comes with BuzzBee, an original game made for the iOS 6 inside: tap to fly a bee between honeycomb pillars. It is on the second Home page and runs at 60 frames a second."
+        },
+        {
           "version": "0.1.3",
           "date": "2026-11-29",
           "size": 11746492,
@@ -54,11 +62,11 @@
           "localizedDescription": "First public release: the original iOS 6 lock screen, Home screen and stock apps, Camera, Safari, and games you add yourself."
         }
       ],
-      "version": "0.1.3",
+      "version": "0.1.5",
       "versionDate": "2026-11-29",
-      "versionDescription": "Smoother: dragging the Home screen now runs at 60 frames a second on the iPhone 14 and iPhone 17 Pro we tested, and Settings scrolls about twice as fast. In apps opened by themselves, the Home button now goes to the Home screen.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.3/PortQuarry-0.1.3-iOS-arm64-unsigned.ipa",
-      "size": 11746492
+      "versionDescription": "Comes with BuzzBee, an original game made for the iOS 6 inside: tap to fly a bee between honeycomb pillars. It is on the second Home page and runs at 60 frames a second.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.5/PortQuarry-0.1.5-iOS-arm64-unsigned.ipa",
+      "size": 11770108
     }
   ],
   "news": []
