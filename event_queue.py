@@ -4,6 +4,8 @@ import os
 import select
 import struct
 import time
+
+import guest_clock
 from dataclasses import dataclass
 
 from guest_socket import NetworkSocket
@@ -31,6 +33,7 @@ EV_RECEIPT = 0x0040
 EV_DISPATCH = 0x0080
 EV_ERROR = 0x4000
 EV_EOF = 0x8000
+NOTE_TRIGGER = 0x01000000
 NOTE_EXIT = 0x80000000
 NOTE_REAP = 0x10000000
 NOTE_EXITSTATUS = 0x04000000
@@ -106,6 +109,7 @@ class SignalNote:
 class EventQueue:
     def __init__(self, port_sets, mach_event, descriptor, processes, *, mach_receive=None):
         self.backend = select.kqueue()
+        self.host_notes = {}
         self.layout = None
         self.vm_notes = {}
         self.mach_notes = {}
@@ -250,7 +254,48 @@ class EventQueue:
         if filt not in (EVFILT_TIMER, EVFILT_USER):
             raise ValueError(f'unsupported kevent filter {filt}')
         change = select.kevent(ident, filt, flags | EV_RECEIPT, fflags, data, udata)
-        return self.backend.control([change], 1, 0)[0].data
+        error = self.backend.control([change], 1, 0)[0].data
+        if not error:
+            # Remembered so that the notes can be registered again in another host queue.
+            if flags & EV_DELETE:
+                self.host_notes.pop((ident, filt), None)
+            elif flags & EV_ADD or (ident, filt) in self.host_notes:
+                self.host_notes[ident, filt] = self.host_note_after(self.host_notes.get((ident, filt)), flags, fflags,
+                                                                    data, udata)
+        return error
+
+    @staticmethod
+    def host_note_after(previous, flags, fflags, data, udata):
+        """What a timer or user note looks like after one more change, as `(flags, fflags, data, udata)`."""
+        if previous is None or flags & EV_ADD:
+            kept = flags & ~(EV_ENABLE | EV_DISABLE | EV_RECEIPT)
+            return (kept | (EV_DISABLE if flags & EV_DISABLE else 0), fflags, data, udata)
+        old_flags, old_fflags, old_data, _ = previous
+        if flags & EV_ENABLE:
+            old_flags &= ~EV_DISABLE
+        if flags & EV_DISABLE:
+            old_flags |= EV_DISABLE
+        return (old_flags, old_fflags, old_data, udata)
+
+    def __getstate__(self):
+        if self.socket_notes:
+            raise TypeError('a kqueue that watches sockets cannot be saved')
+        state = dict(self.__dict__)
+        state['backend'] = None if self.backend.closed else True
+        return state
+
+    def __setstate__(self, state):
+        self.__dict__.update(state)
+        open_queue = self.backend
+        self.backend = select.kqueue()
+        if not open_queue:
+            self.backend.close()
+            return
+        for (ident, filt), (flags, fflags, data, udata) in self.host_notes.items():
+            # A user note that had been triggered and not yet read is not triggered again; timers
+            # start a full period from now.
+            fflags_now = fflags & ~NOTE_TRIGGER if filt == EVFILT_USER else fflags
+            self.backend.control([select.kevent(ident, filt, flags | EV_ADD | EV_RECEIPT, fflags_now, data, udata)], 1, 0)
 
     def change_socket(self, fd, filt, flags, fflags, data, udata, target):
         key = fd, filt
@@ -393,7 +438,7 @@ class EventQueue:
             if sec < 0 or not 0 <= nsec < 1_000_000_000:
                 raise OSError(errno.EINVAL, 'invalid kevent timeout')
             immediate = not (sec or nsec)
-            wait_deadline = time.monotonic() + sec + nsec / 1_000_000_000
+            wait_deadline = guest_clock.monotonic() + sec + nsec / 1_000_000_000
 
         self.layout = layout
         replies = 0
@@ -422,6 +467,12 @@ class EventQueue:
             ident = event.ident if fd is None else fd
             if fd is not None and event.flags & EV_ONESHOT:
                 self.drop_socket_note((fd, event.filter))
+            elif fd is None and (event.ident, event.filter) in self.host_notes:
+                if event.flags & EV_ONESHOT:
+                    del self.host_notes[event.ident, event.filter]
+                elif event.flags & EV_DISPATCH:
+                    note = self.host_notes[event.ident, event.filter]
+                    self.host_notes[event.ident, event.filter] = (note[0] | EV_DISABLE, *note[1:])
             fields = (ident, event.filter, event.flags & ~EV_RECEIPT, event.fflags, event.data, event.udata)
             self.write(cpu, address, index, fields)
         count = len(ready)

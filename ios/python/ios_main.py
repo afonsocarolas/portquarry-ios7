@@ -260,7 +260,9 @@ def run_guest(command, input_fd):
         home_title = command.get('title', 'Guest')
         session = HomeSession(root, _FRAME, deliver_gl=deliver_gl, apps=command.get('apps', ()), data_dir=data_dir,
                               network=bool(command.get('network')), sound=bool(command.get('sound')),
-                              on_title=lambda title: status('running', title=title or home_title))
+                              on_title=lambda title: status('running', title=title or home_title),
+                              hibernation=command.get('hibernation'),
+                              on_saved=lambda saved: status('saved', saved=bool(saved)))
         return session.run(input_fd)
     with tempfile.TemporaryDirectory(prefix='portquarry-frame-') as scratch:
         frame = Path(scratch) / 'frame.png'

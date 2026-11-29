@@ -40,6 +40,7 @@ from unicorn.arm_const import (
     UC_ARM_REG_R10, UC_ARM_REG_R11, UC_ARM_REG_R12,
 )
 
+import guest_clock
 from display_frame import DisplayFrame
 from event_queue import DARWIN_NSIG, EventQueue, EventWait, KEVENT32, KEVENT64
 from firmware_profile import (
@@ -387,6 +388,9 @@ class Emulator:
         # A threading.Event of the host; while it is clear the guest stands still, like a suspended app.
         self.gate = gate
         self.second_core = None
+        # Called on the guest's host thread between two scheduler steps, when every thread's
+        # registers are saved; the Home screen session saves the guest from here.
+        self.between_steps = None
         self.io_registry = {}
         self.io_devices = {}
         self.io_services = {}
@@ -640,13 +644,56 @@ class Emulator:
     def run(self, main, dyld, argv, limit, *, seed_board_capabilities=False):
         with closing(self.run_steps(main, dyld, argv, limit, seed_board_capabilities=seed_board_capabilities,
                                     cooperative=False)) as guest:
-            while True:
-                try:
-                    ran = next(guest)
-                except StopIteration as result:
-                    return result.value
-                if not ran and not self.wait_for_guest_wake():
-                    self.report_no_runnable_threads()
+            return self.drive(guest)
+
+    def drive(self, guest):
+        while True:
+            if self.between_steps is not None:
+                self.between_steps(self)
+            try:
+                ran = next(guest)
+            except StopIteration as result:
+                return result.value
+            if not ran and not self.wait_for_guest_wake():
+                self.report_no_runnable_threads()
+
+    def resume(self):
+        """Goes on running a guest that guest_hibernate has restored. Returns its exit status."""
+        with closing(self.resume_steps()) as guest:
+            return self.drive(guest)
+
+    def resume_steps(self):
+        try:
+            yield from self.execute_steps(None, self.run_limit, False)
+        except UcError as exc:
+            pc = self.cpu.reg_read(UC_ARM_REG_PC)
+            raise ValueError(f'{self.location(pc)}: {exc}') from exc
+        finally:
+            self.release_run()
+        return self.exit_status or 0
+
+    def release_run(self):
+        """Closes what a run holds on the host."""
+        if self.photos_bridge is not None:
+            self.photos_bridge.close(self)
+        if self.audio_queue is not None:
+            self.audio_queue.close()
+        if self.trust_service is not None:
+            self.trust_service.close()
+        for file in set(self.files.values()):
+            file.close()
+        for view in tuple(self.file_views):
+            for start, end in view.ranges:
+                self.cpu.mem_unmap(start, end - start)
+            self.close_file_view(view)
+        self.shared_memory.close()
+        for backing in self.remap_backings:
+            for start, end in backing.mappings:
+                self.cpu.mem_unmap(start, end - start)
+            backing.close()
+        for entry in self.memory_entries.values():
+            entry.close()
+        self.filesystem.close()
 
     def run_steps(self, main, dyld, argv, limit, *, seed_board_capabilities=False, cooperative=True):
         self.process_name = main.path.name.encode()[:15]
@@ -750,30 +797,11 @@ class Emulator:
             pc = self.cpu.reg_read(UC_ARM_REG_PC)
             raise ValueError(f'{self.location(pc)}: {exc}') from exc
         finally:
-            if self.photos_bridge is not None:
-                self.photos_bridge.close(self)
-            if self.audio_queue is not None:
-                self.audio_queue.close()
             if audio is not None:
                 audio.close()
             if gles is not None:
                 gles.close()
-            if self.trust_service is not None:
-                self.trust_service.close()
-            for file in set(self.files.values()):
-                file.close()
-            for view in tuple(self.file_views):
-                for start, end in view.ranges:
-                    self.cpu.mem_unmap(start, end - start)
-                self.close_file_view(view)
-            self.shared_memory.close()
-            for backing in self.remap_backings:
-                for start, end in backing.mappings:
-                    self.cpu.mem_unmap(start, end - start)
-                backing.close()
-            for entry in self.memory_entries.values():
-                entry.close()
-            self.filesystem.close()
+            self.release_run()
         if self.reached_checkpoint():
             return 0
         if self.stop_on_receive:
@@ -821,11 +849,16 @@ class Emulator:
         self.ready.appendleft(returned)
 
     def schedule_threads(self, entry, limit, cooperative):
-        self.deadline = time.monotonic() + self.timeout
-        initial = self.cpu.context_save()
-        self.thread.context = initial
-        self.thread.entry = entry
-        self.ready.append(self.thread)
+        self.deadline = guest_clock.monotonic() + self.timeout
+        if entry is None:
+            # A restored guest: its threads are where they were when it was saved.
+            initial = self.initial_context
+        else:
+            initial = self.initial_context = self.cpu.context_save()
+            self.run_limit = limit
+            self.thread.context = initial
+            self.thread.entry = entry
+            self.ready.append(self.thread)
         second = self.second_core
         while True:
             if self.gate is not None and not self.gate.is_set():
@@ -847,7 +880,7 @@ class Emulator:
             if self.status_bar is not None:
                 self.refresh_status_bar()
             if self.display is not None and self.display.vsync:
-                self.display.refresh(time.monotonic_ns(), self.post_display_tick)
+                self.display.refresh(guest_clock.monotonic_ns(), self.post_display_tick)
             self.deliver_trust_replies()
             if self.audio_queue is not None:
                 self.audio_queue.deliver()
@@ -861,7 +894,7 @@ class Emulator:
             self.expire_semaphore_waits()
             if self.reached_receive:
                 return
-            timeout = int((self.deadline - time.monotonic()) * 1_000_000)
+            timeout = int((self.deadline - guest_clock.monotonic()) * 1_000_000)
             if timeout <= 0:
                 return
             queue = self.workqueue
@@ -931,7 +964,7 @@ class Emulator:
                          f'mutexes [{mutexes}], rwlocks [{rwlocks}], conditions [{conditions}], Mach ports [{ports}]')
 
     def wake_event_waiters(self):
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         for thread in tuple(self.event_waiters):
             try:
                 value = thread.event_wait.poll(self.cpu, now, thread)
@@ -959,7 +992,7 @@ class Emulator:
         if self.host_input is not None and not self.host_input.pending and self.host_input.descriptor is not None:
             backends.add((self.host_input.descriptor, read_filter))
         elif self.host_input is not None and self.host_input.pending:
-            deadlines.append(time.monotonic() + 0.02)  # an event is being held back; look again soon
+            deadlines.append(guest_clock.monotonic() + 0.02)  # an event is being held back; look again soon
         for thread in self.event_waiters:
             wait = thread.event_wait
             if wait.deadline is not None:
@@ -979,7 +1012,7 @@ class Emulator:
                             backends.add((file.fileno(), (read_filter, write_filter)[direction]))
                         else:
                             # Legacy iOS select exposes TCP urgent data on exceptfds.
-                            deadlines.append(time.monotonic() + 0.01)
+                            deadlines.append(guest_clock.monotonic() + 0.01)
         for thread in self.socket_waiters:
             wait = thread.socket_wait
             if wait.deadline is not None:
@@ -990,7 +1023,7 @@ class Emulator:
             backends.add((self.second_core.wake_read, read_filter))
         if not backends and len(deadlines) == 1:
             return False
-        timeout = max(0, min(deadlines) - time.monotonic())
+        timeout = max(0, min(deadlines) - guest_clock.monotonic())
         if backends:
             with closing(select.kqueue()) as poller:
                 changes = [select.kevent(fd, filt, select.KQ_EV_ADD) for fd, filt in backends]
@@ -1018,7 +1051,7 @@ class Emulator:
                 # A quick tap can reach a busy guest as one batch, and the keyboard ignores a touch
                 # that began and ended in the same pass of the run loop. Whatever follows a touch's
                 # beginning waits until the guest has taken that, and a moment longer.
-                now = time.monotonic()
+                now = guest_clock.monotonic()
                 if port.messages:
                     self.touch_down_taken = None
                     break
@@ -1059,7 +1092,7 @@ class Emulator:
         return deadlines
 
     def wake_sleeping_threads(self):
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         for thread in tuple(self.sleeping):
             if thread.switch_deadline <= now:
                 thread.switch_deadline = None
@@ -1067,7 +1100,7 @@ class Emulator:
                 self.ready.append(thread)
 
     def expire_semaphore_waits(self):
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         for thread in tuple(self.timed_semaphores):
             if thread.semaphore_deadline <= now:
                 self.semaphores[thread.semaphore].waiters.remove(thread)
@@ -1079,7 +1112,7 @@ class Emulator:
                     self.write_bsd_result(thread.context, errno.ETIMEDOUT, True)
 
     def expire_conditions(self):
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         for addr, condition in tuple(self.conditions.items()):
             for waiter in tuple(condition.waiters):
                 _, thread = waiter
@@ -2081,7 +2114,7 @@ class Emulator:
             seconds, microseconds = struct.unpack('<2i', self.cpu.mem_read(timeout, 8))
             if seconds < 0 or not 0 <= microseconds < 1_000_000:
                 return errno.EINVAL, True
-            deadline = time.monotonic() + seconds + microseconds / 1_000_000
+            deadline = guest_clock.monotonic() + seconds + microseconds / 1_000_000
         length = ((width + 31) // 32) * 4
         sets = []
         for pointer in (readers, writers, exceptional):
@@ -2089,7 +2122,7 @@ class Emulator:
             descriptors = tuple(fd for fd in range(width) if mask & (1 << fd))
             sets.append((pointer, descriptors))
         wait = DescriptorWait(tuple(sets), length, deadline)
-        value = self.poll_descriptors(wait, time.monotonic())
+        value = self.poll_descriptors(wait, guest_clock.monotonic())
         if value is not None:
             return value, False
         self.thread.selection = wait
@@ -2130,7 +2163,7 @@ class Emulator:
         return None
 
     def wake_descriptor_waiters(self):
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         for thread in tuple(self.selection_waiters):
             try:
                 value = self.poll_descriptors(thread.selection, now)
@@ -2456,7 +2489,7 @@ class Emulator:
         self.ready.append(thread)
 
     def wake_socket_waiters(self):
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         for thread in tuple(self.socket_waiters):
             wait = thread.socket_wait
             try:
@@ -2704,7 +2737,7 @@ class Emulator:
                 return PTHREAD_SEQ_INC | (CV_CLEARED if not condition.preposted else CV_PREPOSTED), False
             self.thread.condition = addr
             if seconds or nanoseconds:
-                self.thread.condition_deadline = time.monotonic() + seconds + nanoseconds / 1_000_000_000
+                self.thread.condition_deadline = guest_clock.monotonic() + seconds + nanoseconds / 1_000_000_000
             condition.waiters.append((sequence, self.thread))
             self.log(f'BSD psynch_cvwait(0x{addr:x}) blocked thread {self.thread.tid}')
             self.cpu.emu_stop()
@@ -3688,7 +3721,7 @@ class Emulator:
             self.log(f'Mach {name}() -> 0x{port:x}')
             return port
         if trap == -3:
-            ticks = time.monotonic_ns()
+            ticks = guest_clock.monotonic_ns()
             self.cpu.reg_write(UC_ARM_REG_R1, ticks >> 32)
             return ticks & 0xFFFFFFFF
         if trap == -16:  # _kernelrpc_mach_port_allocate_trap
@@ -3796,7 +3829,7 @@ class Emulator:
                 return 17 if known else 15  # KERN_INVALID_RIGHT or KERN_INVALID_NAME
             deadline = None
             if seconds or nanos:
-                deadline = time.monotonic() + seconds + nanos / 1_000_000_000
+                deadline = guest_clock.monotonic() + seconds + nanos / 1_000_000_000
             return self.semaphore_trap(trap, port, deadline=deadline)
         registers = ', '.join(f'0x{value:x}' for value in args[:4])
         raise ValueError(f'{self.location(self.trap_pc)}: unsupported Mach trap {trap} ({registers})')
@@ -4031,7 +4064,7 @@ class Emulator:
         if option not in (0, 1, 2):
             return 4
         if option == 2 and milliseconds:  # SWITCH_OPTION_WAIT
-            self.thread.switch_deadline = time.monotonic() + milliseconds / 1000
+            self.thread.switch_deadline = guest_clock.monotonic() + milliseconds / 1000
             self.sleeping.append(self.thread)
         elif port and self.send_rights[port]:
             target = next((thread for thread in self.ready if thread.port == port), None)
@@ -4084,7 +4117,7 @@ class Emulator:
         if timed:
             if nanos >= 1_000_000_000 or sec_high >= 0x80000000:
                 return errno.EINVAL, True
-            now = time.monotonic()
+            now = guest_clock.monotonic()
             timeout = (sec_low | sec_high << 32) + nanos / 1_000_000_000
             deadline = now + (timeout if relative else max(0, timeout - time.time()))
         if signal:
@@ -4116,7 +4149,7 @@ class Emulator:
         return 0
 
     def expire_mach_timers(self):
-        now = time.monotonic_ns()
+        now = guest_clock.monotonic_ns()
         for name, expires in self.mach_timers.items():
             if expires is None or expires > now:
                 continue
@@ -4149,9 +4182,9 @@ class Emulator:
             return 0
         if (options >> 24) not in MACH_TRAILER_SIZES:
             return MACH_RCV_INVALID_TRAILER
-        deadline = time.monotonic() + timeout / 1000 if options & MACH_RECEIVE_TIMEOUT else None
+        deadline = guest_clock.monotonic() + timeout / 1000 if options & MACH_RECEIVE_TIMEOUT else None
         wait = MachReceive(receive_name, address, receive_size, options, deadline)
-        result = self.receive_mach_message(wait, time.monotonic(), self.thread)
+        result = self.receive_mach_message(wait, guest_clock.monotonic(), self.thread)
         if result is not None:
             if result:
                 self.log(f'Mach mach_msg receive port=0x{receive_name:x} -> 0x{result:x}')
@@ -4542,7 +4575,7 @@ class Emulator:
 
     def refresh_status_bar(self):
         status = self.status_bar
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         if status.deadline is None or now < status.deadline:
             return
         name = self.bootstrap_services.get(STATUS_BAR_SERVICE)
@@ -4564,7 +4597,7 @@ class Emulator:
         header = MSG_HEADER.pack(0x80001100, MSG_HEADER.size + len(body), 0, name, 0, STATUS_BAR_POST_DATA)
         self.enqueue_mach_message(port, header + body)
         self.status_bar.port = name
-        self.status_bar.deadline = time.monotonic() + 60 - now % 60
+        self.status_bar.deadline = guest_clock.monotonic() + 60 - now % 60
         self.log('published standalone UIKit status bar data')
 
     def copy_mach_descriptors(self, body, destination):
@@ -4757,7 +4790,7 @@ class Emulator:
         if port is None or not port.messages:
             return MACH_RCV_TIMED_OUT, 0
         size = len(port.messages[0][1])
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         wait = MachReceive(name, address, capacity, options, now)
         return self.receive_mach_message(wait, now, thread), size
 
@@ -4816,7 +4849,7 @@ class Emulator:
                     self.destroy_port(name, keep_send_refs=True)
 
     def wake_mach_waiters(self):
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         for thread in tuple(self.mach_waiters):
             result = self.receive_mach_message(thread.mach_receive, now, thread)
             if result is None:
@@ -4926,7 +4959,7 @@ class Emulator:
         elif message_id == 1000 and remote in (SYSTEM_CLOCK_PORT, CALENDAR_CLOCK_PORT):  # clock_get_time
             if data:
                 return None
-            ticks = time.monotonic_ns() if remote == SYSTEM_CLOCK_PORT else time.time_ns()
+            ticks = guest_clock.monotonic_ns() if remote == SYSTEM_CLOCK_PORT else time.time_ns()
             seconds, nanoseconds = divmod(ticks, 1_000_000_000)
             payload = NDR + struct.pack('<3I', 0, seconds & 0xffffffff, nanoseconds)
         elif remote == self.backboard_display_port and message_id in (BACKBOARD_DISPLAY_START, BACKBOARD_MAIN_SCREEN):

@@ -78,7 +78,7 @@ def check_status_bar(firmware, layout):
             1, size, 1, 1, 0, 1, b'\0\0\0\0\1\0\0\0', size, 0)
         assert address and bytes(runtime.cpu.mem_read(address, size)) == expected
 
-    with patch('emulate.time', clock), patch('guest_status_bar.time', clock):
+    with patch('emulate.time', clock), patch('emulate.guest_clock', clock), patch('guest_status_bar.time', clock):
         for level, state, visual in ((0, 'unplugged', 0), (40, 'plugged', 2), (100, 'charging', 2)):
             assert GuestStatusBar(firmware, Battery(level, state)).record(clock.wall) == (
                 expected_record(b'12:58', level, visual))

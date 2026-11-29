@@ -539,6 +539,19 @@ impl Memory {
         Ok(())
     }
 
+    /// The host address of a mapped guest page, and whether this memory allocated it itself
+    /// (as opposed to having been given the pointer).
+    pub fn host_page(&self, address: u32) -> Option<(usize, bool)> {
+        let page = (address >> PAGE_SHIFT) as usize;
+        let entry = self.entry(page);
+        if entry == 0 {
+            return None;
+        }
+        let owner = unsafe { *self.owner.add(page) };
+        let owned = owner != 0 && self.blocks[(owner - 1) as usize].as_ref().is_some_and(|block| block.owned);
+        Some((entry & !FLAG_MASK, owned))
+    }
+
     /// One byte as it is, without protection checks or hooks; zero where nothing is mapped.
     pub fn peek(&self, address: u32) -> u8 {
         let mut byte = [0u8];

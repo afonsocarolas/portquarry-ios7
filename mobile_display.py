@@ -2,6 +2,8 @@
 import plistlib
 import struct
 import time
+
+import guest_clock
 from dataclasses import dataclass
 
 
@@ -138,7 +140,7 @@ class MobileDisplay:
             if item is None or not all(0 <= ref <= 0xffffffff for ref in request.scalars):
                 return NDR + struct.pack('<I', IO_BAD_ARGUMENT)
             item.callback, item.refcon = callback, refcon
-            item.deadline = time.monotonic_ns() + VSYNC_INTERVAL_NS if callback else None
+            item.deadline = guest_clock.monotonic_ns() + VSYNC_INTERVAL_NS if callback else None
             return request.reply()
         if not request.scalars and not request.data:
             if request.selector == 3 and self.default_surface is not None:  # default layer surface

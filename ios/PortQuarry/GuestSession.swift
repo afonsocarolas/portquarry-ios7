@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import UIKit
 import UniformTypeIdentifiers
 
 /// Owns the embedded Python thread and the pipes and callbacks it uses.
@@ -38,6 +39,45 @@ final class GuestSession: ObservableObject {
 
     var firmwareDirectory: URL { support.appendingPathComponent("Firmware/ios6", isDirectory: true) }
     var dataDirectory: URL { support.appendingPathComponent("Devices/ios6", isDirectory: true) }
+    /// Where SpringBoard is saved when the app goes to the background, so that the next launch goes
+    /// on from there instead of starting it again. The system may remove it; then it starts as usual.
+    var savedHome: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Home/springboard.saved")
+    }
+    private var homeCanBeSaved = false
+    private var awayTask = UIBackgroundTaskIdentifier.invalid
+
+    private var awayWork: DispatchWorkItem?
+
+    /// The app has left the screen. If it stays away for `delay` seconds, the Home screen session
+    /// closes the guest's apps, saves SpringBoard and stands still; coming back sooner changes nothing.
+    func putAway(after delay: TimeInterval = 10) {
+        guard homeCanBeSaved, case .running = phase, awayTask == .invalid else { return }
+        awayTask = UIApplication.shared.beginBackgroundTask(withName: "Save the Home screen") { [weak self] in
+            self?.endAwayTask()
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.inputPipe.fileHandleForWriting.write("hibernate\n".data(using: .utf8)!)
+        }
+        awayWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// The app is back: the guest runs on, and what was saved no longer describes it.
+    func takeUp() {
+        guard homeCanBeSaved else { return }
+        awayWork?.cancel()
+        awayWork = nil
+        inputPipe.fileHandleForWriting.write("thaw\n".data(using: .utf8)!)
+        endAwayTask()
+    }
+
+    private func endAwayTask() {
+        guard awayTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(awayTask)
+        awayTask = .invalid
+    }
 
     func start() {
         guard !started else { return }
@@ -158,6 +198,11 @@ final class GuestSession: ObservableObject {
                     }
                     Thread.sleep(forTimeInterval: 0.6)
                     self.touch("up", x: values[2], y: values[3])
+                case "away":
+                    // As when the app goes to the background and comes back: away, then back.
+                    DispatchQueue.main.sync { self.putAway(after: 0) }
+                case "back":
+                    DispatchQueue.main.sync { self.takeUp() }
                 case "home":
                     self.button("home", down: true)
                     Thread.sleep(forTimeInterval: 0.09)
@@ -215,8 +260,18 @@ final class GuestSession: ObservableObject {
     func runHome(network: Bool, sound: Bool) {
         guard let firmware else { return }
         image = nil
-        send(["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path, "network": network,
-              "sound": sound, "apps": applications.map(\.path), "data_dir": dataDirectory.path])
+        var command: [String: Any] = ["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path,
+                                      "network": network, "sound": sound, "apps": applications.map(\.path),
+                                      "data_dir": dataDirectory.path]
+        // Automated runs start SpringBoard from the beginning unless they ask for the saved one.
+        let environment = ProcessInfo.processInfo.environment
+        let automated = environment["PQ_AUTORUN"] != nil || environment["PQ_SCRIPT"] != nil
+        homeCanBeSaved = !automated || environment["PQ_SAVED_HOME"] != nil
+        if homeCanBeSaved {
+            try? FileManager.default.createDirectory(at: savedHome.deletingLastPathComponent(), withIntermediateDirectories: true)
+            command["hibernation"] = savedHome.path
+        }
+        send(command)
     }
 
     func runSettings(network: Bool) {
@@ -371,7 +426,11 @@ final class GuestSession: ObservableObject {
               let state = fields["state"] as? String else { return }
         DispatchQueue.main.async {
             switch state {
+            case "saved":
+                self.endAwayTask()
             case "ready", "stopped":
+                self.homeCanBeSaved = false
+                self.endAwayTask()
                 let start = self.pendingStart
                 self.pendingStart = nil
                 self.phase = .idle

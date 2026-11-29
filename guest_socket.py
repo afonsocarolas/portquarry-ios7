@@ -9,6 +9,8 @@ import socket
 import struct
 import termios
 import time
+
+import guest_clock
 from dataclasses import dataclass
 
 from guest_launch import LAUNCH_SOCKET, LaunchConnection
@@ -268,7 +270,7 @@ class NetworkSocket:
 
     def deadline(self, direction):
         sec, usec = self.timeouts[SO_RCVTIMEO if direction == 0 else SO_SNDTIMEO]
-        return time.monotonic() + sec + usec / 1_000_000 if sec or usec else None
+        return guest_clock.monotonic() + sec + usec / 1_000_000 if sec or usec else None
 
     def option(self, level, name, value=None):
         if level == SOL_SOCKET:

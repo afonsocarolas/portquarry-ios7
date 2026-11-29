@@ -8,6 +8,8 @@ import math
 import os
 import struct
 import time
+
+import guest_clock
 import zlib
 
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE
@@ -53,8 +55,8 @@ class GuestCamera:
         # `source()` returns WIDTH × HEIGHT BGRA rows from the top, or None when there is no new frame.
         host = source or getattr(runtime, 'camera_source', None)
         self.has_host_camera = host is not None
-        self.source = host or (lambda: test_pattern(WIDTH, HEIGHT, time.monotonic()))
-        self.started = time.monotonic()
+        self.source = host or (lambda: test_pattern(WIDTH, HEIGHT, guest_clock.monotonic()))
+        self.started = guest_clock.monotonic()
         self.selectors, self.classes = {}, {}
         self.timer = self.layer = self.surface = None
         self.failed = False
@@ -118,7 +120,7 @@ class GuestCamera:
             modes, = struct.unpack('<I', cpu.mem_read(self.functions['common_modes'] & ~1, 4))
             yield (self.functions['add_timer'], loop, self.timer, modes)
         if self.layer is None:
-            if time.monotonic() < self.started + 2:
+            if guest_clock.monotonic() < self.started + 2:
                 return
             yield from self.open(tools)
         if self.layer:
@@ -167,7 +169,7 @@ class GuestCamera:
     def capture(self, cpu, _address, _size, _data):
         """In place of -[PLCameraController capturePhoto]: save what the viewfinder shows."""
         pixels = self.latest or (bytes(WIDTH * HEIGHT * 4) if self.has_host_camera
-                                 else test_pattern(WIDTH, HEIGHT, time.monotonic()))
+                                 else test_pattern(WIDTH, HEIGHT, guest_clock.monotonic()))
         file = png(pixels, WIDTH, HEIGHT)
         cpu.mem_write(self.photo, file)
 

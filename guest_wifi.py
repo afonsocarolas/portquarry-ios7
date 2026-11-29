@@ -1,7 +1,7 @@
 """MobileWiFi power control for the guest's explicitly enabled host route."""
 import plistlib
 import struct
-import time
+import guest_clock
 from dataclasses import dataclass
 
 from unicorn import UC_PROT_READ, UC_PROT_WRITE, UcError
@@ -48,7 +48,7 @@ class WiFiClient:
 
 
 class GuestWiFi:
-    def __init__(self, runtime, disconnect, *, powered=True, save_power=None, clock=time.monotonic):
+    def __init__(self, runtime, disconnect, *, powered=True, save_power=None, clock=guest_clock.monotonic):
         self.runtime = runtime
         self.disconnect = disconnect
         self.port = runtime.allocate_port()

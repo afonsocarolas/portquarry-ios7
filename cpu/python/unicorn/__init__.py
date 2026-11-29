@@ -131,6 +131,7 @@ def _load():
         'pq_break_remove': (None, [ptr, u32]),
         'pq_native_add': (c.c_int, [ptr, u32, u32]),
         'pq_side_new': (ptr, [ptr]),
+        'pq_mem_pointer': (size, [ptr, u32, c.POINTER(c.c_int)]),
         'pq_native_check': (None, [ptr]),
         'pq_native_check_counts': (size, [ptr, c.POINTER(u64), size]),
         'pq_fault': (None, [ptr, c.POINTER(u32), c.POINTER(u32), c.POINTER(u32)]),
@@ -170,9 +171,18 @@ def _register(identifier):
         raise UcError(UC_ERR_ARG, f'register {identifier} is not available') from None
 
 
+def _context_from_bytes(data):
+    if len(data) != _CONTEXT_SIZE:
+        raise ValueError('saved registers of another interpreter build')
+    return UcContext(c.create_string_buffer(data, _CONTEXT_SIZE))
+
+
 class UcContext:
     def __init__(self, data):
         self._data = data
+
+    def __reduce__(self):
+        return _context_from_bytes, (self._data.raw,)
 
     def reg_read(self, identifier):
         return _lib.pq_context_reg_read(self._data, _register(identifier))
@@ -368,6 +378,30 @@ class Uc:
             print(f'native routine {routine}: compared {ran} times, {differed} differed, left to the guest {declined} times',
                   file=sys.stderr)
 
+    # Saving and restoring a machine; not part of Unicorn's interface. See guest_hibernate.
+    def host_pointer(self, address):
+        """The host address of a mapped guest page and whether the interpreter allocated it."""
+        owned = c.c_int()
+        pointer = _lib.pq_mem_pointer(self._cpu, address & 0xffffffff, c.byref(owned))
+        if not pointer:
+            raise UcError(UC_ERR_READ_UNMAPPED)
+        return pointer, bool(owned.value)
+
+    def hooks_state(self):
+        hooks = [(handle, hook.kind, hook.callback, hook.user_data, hook.begin, hook.end)
+                 for handle, hook in self._hooks.items()]
+        return self._next_hook, hooks, list(getattr(self, '_natives', ()))
+
+    def restore_hooks(self, state):
+        """Installs the hooks of `hooks_state` under the handles they had."""
+        following, hooks, natives = state
+        for handle, kind, callback, user_data, begin, end in hooks:
+            self._next_hook = handle
+            self.hook_add(kind, callback, user_data, begin, end)
+        self._next_hook = following
+        for address, routine in natives:
+            self.native_add(address, routine)
+
     def native_add(self, address, routine):
         """Run the interpreter's native routine `routine` in place of the guest code at `address`.
 
@@ -375,6 +409,9 @@ class Uc:
         """
         if not _lib.pq_native_add(self._cpu, address & 0xffffffff, routine):
             raise UcError(UC_ERR_ARG, f'native routine {routine} is not available')
+        if not hasattr(self, '_natives'):
+            self._natives = []
+        self._natives.append((address, routine))
 
     # Hooks.
     def hook_add(self, htype, callback, user_data=None, begin=1, end=0, arg1=0, arg2=0):

@@ -1,6 +1,7 @@
 """Named Darwin shared-memory objects scoped to one emulated guest."""
 import ctypes
 import errno
+import fcntl
 import io
 import mmap
 import os
@@ -29,6 +30,10 @@ class FileView:
         if not stat.S_ISREG(info.st_mode):
             raise OSError(errno.ENODEV, 'shared mapping requires a regular file')
         self.identity = info.st_dev, info.st_ino
+        # Where the file is, for mapping it again after the guest has been saved and restored.
+        self.host_path = os.fsdecode(fcntl.fcntl(file.fileno(), fcntl.F_GETPATH, bytes(1024)).rstrip(b'\0'))
+        self.readonly = readonly
+        self.size = size
         self.offset = offset
         # A mapping may run to the end of the page that holds the end of the file.
         if offset + size > (info.st_size + 4095) & -4096:

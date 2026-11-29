@@ -4,6 +4,8 @@ import os
 import select
 import struct
 import time
+
+import guest_clock
 from collections import deque
 from urllib.parse import urlsplit
 
@@ -95,7 +97,7 @@ class GuestInput:
 
     @staticmethod
     def record(kind, x=0.0, y=0.0, payload=b'', *, sender=42):
-        return EVENT_RECORD.pack(kind, 0, 0.0, 0.0, x, y, 0, time.monotonic_ns(), 0, 0, sender, len(payload)) + payload
+        return EVENT_RECORD.pack(kind, 0, 0.0, 0.0, x, y, 0, guest_clock.monotonic_ns(), 0, 0, sender, len(payload)) + payload
 
 
 def open_url_event(url):

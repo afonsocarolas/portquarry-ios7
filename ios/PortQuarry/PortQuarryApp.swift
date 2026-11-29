@@ -4,12 +4,21 @@ import UniformTypeIdentifiers
 @main
 struct PortQuarryApp: App {
     @StateObject private var session = GuestSession.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(session)
                 .onAppear { session.start() }
+        }
+        .onChange(of: scenePhase) { phase in
+            // In the background the Home screen is saved, so that a later launch can go on from it.
+            switch phase {
+            case .background: session.putAway()
+            case .active: session.takeUp()
+            default: break
+            }
         }
     }
 }

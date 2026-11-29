@@ -4,12 +4,15 @@ On a Mac the window starts every guest as a process of its own. iOS allows a sin
 process, so here each guest is a thread with its own emulator. The session shows the
 frames of whichever guest is in front and sends the host's input to it.
 
-Host input uses the lines that window.py writes: `touch down X Y`, `home down`, ...
+Host input uses the lines that window.py writes: `touch down X Y`, `home down`, ... Two more
+lines belong to the session itself: `hibernate` saves SpringBoard and keeps it still, `thaw` lets
+it run again (see guest_hibernate).
 """
 import ctypes
 import os
 import plistlib
 import select
+import shutil
 import tempfile
 import threading
 import time
@@ -18,8 +21,9 @@ from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 import emulate
+import guest_hibernate
 from firmware_profile import CAPABILITIES, IOS6, SYSTEM_VERSION, read_firmware_profile
-from guest_app_bundle import inspect_app, prepare_app
+from guest_app_bundle import inspect_app, prepare_app, unpacked_place
 from guest_files import GuestFiles, app_paths
 from guest_installation import GuestInstallation
 from guest_power import Battery
@@ -134,7 +138,7 @@ class Guest:
 
 class HomeSession:
     def __init__(self, root, deliver, *, deliver_gl=None, apps=(), data_dir=None, network=False, sound=False,
-                 battery=Battery(), timeout=FOREVER, on_title=None, trace=False):
+                 battery=Battery(), timeout=FOREVER, on_title=None, trace=False, hibernation=None, on_saved=None):
         self.root = Path(root).resolve(strict=True)
         self.deliver = deliver
         self.deliver_gl = deliver_gl
@@ -160,6 +164,13 @@ class HomeSession:
         self.last_pid = 42
         self.board = None
         self.scratch = None
+        # Where SpringBoard is saved when the session is put away, so that the next session can go
+        # on from there instead of starting it; see guest_hibernate. None: always start it.
+        self.hibernation = Path(hibernation) if hibernation is not None else None
+        self.on_saved = on_saved  # told whether each `hibernate` line led to a saved guest
+        self.board_emulator = None
+        self.standing_still = threading.Event()
+        self.standing_still.set()
 
     @staticmethod
     def log(message):
@@ -231,7 +242,8 @@ class HomeSession:
     def run_application(self, entry, target, capabilities):
         identifier, _, source = target
         try:
-            with (prepare_app(source, ios_version=self.profile.version) if source else nullcontext()) as bundle:
+            with (prepare_app(source, ios_version=self.profile.version, unpacked=self.unpacked_apps) if source
+                  else nullcontext()) as bundle:
                 system_app = None if bundle is not None or entry.program == SETTINGS else identifier
                 entry.code = run_app(
                     self.root, self.scratch / f'{entry.key}.png', bundle=bundle, system_app=system_app,
@@ -247,9 +259,121 @@ class HomeSession:
         if entry.code is None:
             entry.code = 0
 
+    # Putting SpringBoard away and taking it up again.
+
+    def saved_for(self):
+        """What a saved SpringBoard must have been saved with to be usable by this session."""
+        cache = (self.root / guest_hibernate.CACHE).stat()
+        apps = []
+        for source in self.app_sources:
+            info = source.stat()
+            apps.append((str(source.resolve()), info.st_size, info.st_mtime_ns))
+        return {'build': guest_hibernate.build_identity(), 'root': str(self.root), 'data': str(self.data_dir),
+                'cache': (cache.st_size, cache.st_mtime_ns), 'apps': apps, 'network': self.network, 'sound': self.sound}
+
+    def can_hibernate(self):
+        # Without a data directory the apps' files do not outlive the session.
+        return self.hibernation is not None and self.data_dir is not None
+
+    @property
+    def unpacked_apps(self):
+        """Where app archives are unpacked when SpringBoard may be saved: it remembers their paths."""
+        return self.hibernation.with_name(self.hibernation.name + '.apps') if self.can_hibernate() else None
+
+    def hibernate(self, patience=20.0):
+        """Stops the apps, saves SpringBoard and keeps it still until `thaw`. Returns whether it was saved.
+
+        Called from the host when the session is put away. If the process ends while the guest is
+        still, the next session finds the file and goes on from it.
+        """
+        emulator = self.board_emulator
+        if emulator is None or not self.can_hibernate() or not self.standing_still.is_set():
+            return False
+        with self.lock:
+            in_front = self.apps.get(self.visible) is not None
+        if in_front:
+            # Back to the Home screen the way the user would go, so that SpringBoard is saved there.
+            for line in (b'home down', b'home up'):
+                self.handle(line)
+                time.sleep(0.1)
+            time.sleep(2.5)
+        with self.lock:
+            running = list(self.apps.values())
+        for guest in running:
+            self.stop(guest, 8)
+        with self.lock:
+            self.reap()
+        if running:
+            time.sleep(1.0)  # SpringBoard takes in that its apps are gone
+        saved = []
+        done = threading.Event()
+
+        def between_steps(board):
+            board.between_steps = None
+            try:
+                board.recall_second_core()
+                board.session_state = {'last_pid': self.last_pid}
+                guest_hibernate.save(board, self, self.hibernation, self.saved_for())
+                saved.append(True)
+            except Exception as error:  # noqa: BLE001 - the session goes on without a saved guest
+                self.log(f'SpringBoard was not saved: {error}')
+                saved.append(False)
+            done.set()
+            if saved[0]:
+                self.standing_still.wait()
+
+        started = time.monotonic()
+        self.standing_still.clear()
+        emulator.between_steps = between_steps
+        self.board.send(b'')  # wake its scheduler if it is waiting for input
+        if not done.wait(patience) or not saved[0]:
+            emulator.between_steps = None
+            self.standing_still.set()
+            return False
+        self.log(f'SpringBoard saved in {time.monotonic() - started:.1f} s '
+                 f'({self.hibernation.stat().st_size / 1e6:.0f} MB)')
+        return True
+
+    def thaw(self):
+        """Lets a guest that `hibernate` stopped run again. The saved file is no longer valid."""
+        if self.hibernation is not None:
+            guest_hibernate.discard(self.hibernation)
+        self.standing_still.set()
+
+    def restore_board(self):
+        """Returns SpringBoard as it was saved, or None if there is nothing usable."""
+        path = self.hibernation
+        if path is None:
+            return None
+        try:
+            if not self.can_hibernate() or guest_hibernate.read_identity(path) != self.saved_for():
+                return None
+            started = time.monotonic()
+            board = guest_hibernate.restore(path, self, lambda: emulate.Uc(emulate.UC_ARCH_ARM, emulate.UC_MODE_ARM))
+        except Exception:  # noqa: BLE001 - start SpringBoard the long way instead
+            traceback.print_exc()
+            return None
+        finally:
+            # The file is used up, whether or not the guest came back from it.
+            guest_hibernate.discard(path)
+        board.between_steps = None
+        if board.host_input is not None:
+            board.host_input.descriptor = self.board.read
+        self.last_pid = max(self.last_pid, board.session_state['last_pid'])
+        self.frames[BOARD] = board.frame
+        self.log(f'SpringBoard restored in {time.monotonic() - started:.1f} s')
+        return board
+
     def run_springboard(self, bundles):
         try:
-            emulator = emulate.Emulator(
+            emulator = self.board_emulator = self.restore_board()
+            if emulator is not None:
+                self.board.drew = True
+                if emulator.frame.last_pixels is not None:
+                    self.deliver(emulator.frame.last_pixels, *emulator.frame.shape)
+                self.board.code = emulator.resume()
+                return
+            emulator = self.board_emulator = emulate.Emulator(
                 root=self.root, configured=True, trace=self.trace, frame_path=self.scratch / f'{BOARD}.png',
                 input_fd=self.board.read,
                 timeout=self.timeout, battery=self.battery, installed_apps=tuple(bundles),
@@ -323,6 +447,15 @@ class HomeSession:
         fields = line.split()
         if not fields:
             return
+        if fields in ([b'hibernate'], [b'thaw']):
+            # The host puts the session away, or takes it up again.
+            if fields[0] == b'thaw':
+                self.thaw()
+            else:
+                saved = self.hibernate()
+                if self.on_saved is not None:
+                    self.on_saved(saved)
+            return
         with self.lock:
             entry = self.apps.get(self.visible)
             if fields[0] in (b'home', b'power'):
@@ -367,7 +500,16 @@ class HomeSession:
         """Run until SpringBoard exits or KeyboardInterrupt arrives. Returns SpringBoard's exit code."""
         previous_sink = emulate.DisplayFrame
         with ExitStack() as stack:
-            bundles = [stack.enter_context(prepare_app(path, ios_version=self.profile.version))
+            unpacked = self.unpacked_apps
+            if unpacked is not None and unpacked.is_dir():
+                # Archives that are no longer among the apps.
+                kept = {unpacked_place(path.expanduser().resolve(), unpacked) for path in self.app_sources if path.is_file()}
+                for leftover in unpacked.iterdir():
+                    if leftover not in kept:
+                        shutil.rmtree(leftover, ignore_errors=True)
+            if not self.can_hibernate() and self.hibernation is not None:
+                guest_hibernate.discard(self.hibernation)
+            bundles = [stack.enter_context(prepare_app(path, ios_version=self.profile.version, unpacked=unpacked))
                        for path in self.app_sources]
             self.catalogue(bundles)
             self.scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='portquarry-home-')))

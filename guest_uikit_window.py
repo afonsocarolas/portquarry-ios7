@@ -4,6 +4,8 @@ import os
 import struct
 import time
 
+import guest_clock
+
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R5, UC_ARM_REG_R7
 
@@ -213,7 +215,7 @@ def install_uikit_window_capture(runtime, executable):
             else:
                 cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
             return
-        now = time.monotonic()
+        now = guest_clock.monotonic()
         if visible_windows and photos_application:
             try:
                 flags, = struct.unpack('<I', cpu.mem_read(photos_application + 0x58, 4))
@@ -245,7 +247,7 @@ def install_uikit_window_capture(runtime, executable):
             painted = runtime.frame.capture_bgra(pixels, width, height, stride, cpu.mem_read)
             # Give the native main run loop time to dispatch events between full rasterizations.
             if springboard:
-                last_frame = time.monotonic()
+                last_frame = guest_clock.monotonic()
             if painted:
                 runtime.uikit_window_presents_frames = True
                 runtime.log(f'display submitted {label} window layers to {runtime.frame.path}')

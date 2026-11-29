@@ -159,6 +159,19 @@ pub unsafe extern "C" fn pq_mem_protect(cpu: *mut Cpu, address: u32, size: u64, 
     !(*cpu).mem.protect(address, size, prot) as i32
 }
 
+/// Returns the host address of the guest page at `address`, or 0 if it is not mapped. `owned`
+/// tells whether the interpreter allocated the page or was given it by `pq_mem_map_ptr`.
+#[no_mangle]
+pub unsafe extern "C" fn pq_mem_pointer(cpu: *mut Cpu, address: u32, owned: *mut i32) -> usize {
+    match (*cpu).mem.host_page(address) {
+        Some((pointer, own)) => {
+            *owned = own as i32;
+            pointer
+        }
+        None => 0,
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pq_mem_read(cpu: *mut Cpu, address: u32, out: *mut u8, size: usize) -> i32 {
     !(*cpu).mem.read_raw(address, std::slice::from_raw_parts_mut(out, size)) as i32

@@ -235,9 +235,19 @@ def ipa_bundle(archive, destination):
     return bundle
 
 
+def unpacked_place(source, unpacked):
+    """Where `prepare_app` keeps the contents of the archive `source` under `unpacked`."""
+    info = source.stat()
+    return Path(unpacked) / f'{source.stem}-{info.st_size:x}-{info.st_mtime_ns:x}'
+
+
 @contextmanager
-def prepare_app(path, *, ios_version='5.0'):
-    """Yield a local app bundle whose resources remain available until context exit."""
+def prepare_app(path, *, ios_version='5.0', unpacked=None):
+    """Yield a local app bundle whose resources remain available until context exit.
+
+    An archive is unpacked to a temporary directory. With `unpacked`, a directory, it is unpacked
+    there once and found again by later calls, so that the bundle has the same path every time.
+    """
     source = Path(path).expanduser().resolve(strict=True)
     if source.is_dir():
         yield inspect_app(source, ios_version=ios_version)
@@ -246,6 +256,23 @@ def prepare_app(path, *, ios_version='5.0'):
         raise ValueError('expected an iOS .app directory or .ipa file')
     if source.stat().st_size > MAX_ARCHIVE_BYTES:
         raise ValueError('IPA exceeds the archive size limit')
+    if unpacked is not None:
+        target = unpacked_place(source, unpacked)
+        marker = target / '.unpacked'
+        if not marker.exists():
+            shutil.rmtree(target, ignore_errors=True)
+            target.mkdir(parents=True)
+            try:
+                with ZipFile(source) as archive:
+                    bundle = ipa_bundle(archive, target)
+            except (BadZipFile, OSError, RuntimeError, NotImplementedError) as error:
+                shutil.rmtree(target, ignore_errors=True)
+                raise ValueError(f'could not extract IPA: {error}') from error
+            marker.write_text(str(bundle.relative_to(target)))
+        app = inspect_app(target / marker.read_text(), ios_version=ios_version)
+        app.executable.chmod(0o700)
+        yield app
+        return
     with TemporaryDirectory(prefix='portquarry-app-') as temporary:
         try:
             with ZipFile(source) as archive:
