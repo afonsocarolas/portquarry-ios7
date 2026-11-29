@@ -1,12 +1,20 @@
-"""Run the original compositor span routines and their native equivalents on the same inputs.
+"""Run the original compositor routines and their native equivalents on the same inputs.
 
-Usage: check_native_spans.py --root FIRMWARE
+Usage: check_native_spans.py --root FIRMWARE [--skip-session]
+
+The pixel loops and the rasterizer's loops get random inputs. The routines that stand for whole
+rasterizer functions need the compositor's own data, so the Home screen session is run once
+with PQ_NATIVE_CHECK=1: there every call runs natively and as guest code from the same state,
+and the registers and every byte written are compared.
 
 Needs the interpreter (PYTHONPATH=cpu/python); Unicorn has no native routines to compare.
 """
 import argparse
+import os
 import random
+import re
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -16,7 +24,8 @@ from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_D0, UC_ARM_REG_LR, UC
                                UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP)
 
 from guest_fast_paths import (EDGE_SETUP, EDGE_STEP, QUARTZCORE_LOOPS, QUARTZCORE_ROUTINES, SPAN_BILINEAR,  # noqa: E402
-                              SPAN_BILINEAR_OPAQUE, SPAN_NEAREST, SPAN_NEAREST_OPAQUE, SPAN_OFFSET, SPAN_SOURCE_OVER)
+                              SPAN_BILINEAR_OPAQUE, SPAN_FILL, SPAN_NEAREST, SPAN_NEAREST_OPAQUE, SPAN_OFFSET,
+                              SPAN_SOURCE_OVER, TEXTURE_SPAN)
 from guest_render import verify_ios6_cache  # noqa: E402
 
 CACHE = 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
@@ -172,10 +181,38 @@ def blend_case(random_source):
             (output, UNDER, TEXELS, count))
 
 
+def check_session(root):
+    """Compares every native routine with the guest code while SpringBoard and Settings draw."""
+    tests = Path(__file__).resolve().parent
+    environment = dict(os.environ, PQ_NATIVE_CHECK='1')
+    run = subprocess.run([sys.executable, str(tests / 'check_home_session.py'), '--root', str(root), '--output',
+                          'build/ios6-native-check'], env=environment, capture_output=True, text=True, timeout=1500)
+    if run.returncode:
+        raise AssertionError(f'the Home screen session failed under the check:\n{run.stderr[-2000:]}')
+    totals = {}
+    for routine, ran, differed, declined in re.findall(
+            r'native routine (\d+): compared (\d+) times, (\d+) differed, left to the guest (\d+) times', run.stderr):
+        row = totals.setdefault(int(routine), [0, 0, 0])
+        for index, count in enumerate((ran, differed, declined)):
+            row[index] += int(count)
+    differing = {routine: row[1] for routine, row in totals.items() if row[1]}
+    if differing:
+        report = '\n'.join(line for line in run.stderr.splitlines() if 'differs from the guest code' in line)
+        raise AssertionError(f'native routines differ from the guest code: {differing}\n{report}')
+    for routine, name in ((EDGE_SETUP, 'edge setup loop'), (EDGE_STEP, 'edge step loops'), (SPAN_FILL, 'span routine'),
+                          (TEXTURE_SPAN, 'texture span routine')):
+        ran, _, declined = totals.get(routine, (0, 0, 0))
+        if not ran:
+            raise AssertionError(f'the {name} never ran natively in the Home screen session')
+        print(f'PASS: {name} matches the original code in {ran} calls of the Home screen session '
+              f'({declined} more were left to the guest)')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--cases', type=int, default=400)
+    parser.add_argument('--skip-session', action='store_true', help='only the random cases')
     args = parser.parse_args()
     cache = args.root / CACHE
     verify_ios6_cache(cache, 'the native span check')
@@ -189,6 +226,8 @@ def main():
              SPAN_SOURCE_OVER: 'source-over blend', SPAN_NEAREST_OPAQUE: 'opaque nearest sampler',
              SPAN_BILINEAR: 'bilinear sampler'}
     for address, routine in QUARTZCORE_ROUTINES:
+        if routine not in makers:
+            continue
         slower = faster = 0
         for case in range(args.cases):
             memory, arguments = makers[routine](random_source)
@@ -209,6 +248,8 @@ def main():
         print(f'PASS: {names[routine]} matches the original code in {args.cases} random cases '
               f'({slower} guest instructions replaced)')
     check_loops(original, native, args.cases, random_source)
+    if not args.skip_session:
+        check_session(args.root)
 
 
 if __name__ == '__main__':

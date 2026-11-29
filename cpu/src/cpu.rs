@@ -141,6 +141,18 @@ pub struct Cpu {
     pub executed: u64,
     cache: Vec<Cached>,
     pub cache_misses: u64,
+    /// Set while native routines are being compared with the guest code they stand for.
+    pub check: Option<Box<Check>>,
+}
+
+/// Bookkeeping of the native-routine check: per routine number, how often it ran, declined
+/// and differed from the guest code.
+#[derive(Default)]
+pub struct Check {
+    /// Inside the guest run that a native routine is compared with.
+    reference: bool,
+    pub counts: HashMap<u32, [u64; 3]>,
+    reported: u32,
 }
 
 #[inline(always)]
@@ -252,6 +264,7 @@ impl Cpu {
             executed: 0,
             cache: vec![Cached { key: u32::MAX, epoch: 0, inst: Inst::new(Op::Undefined, 4) }; 1 << CACHE_BITS],
             cache_misses: 0,
+            check: None,
         }
     }
 
@@ -481,7 +494,17 @@ impl Cpu {
                     if self.mark_bits[slot - 1][bit >> 6] >> (bit & 63) & 1 != 0 {
                         if self.st.thumb && self.st.it == 0 {
                             if let Some(&id) = self.natives.get(&pc) {
-                                if let Some(next) = crate::native::call(self, id) {
+                                if self.check.is_some() {
+                                    match self.checked_native(pc, id) {
+                                        Ok(true) => {
+                                            self.skip_break = false;
+                                            left -= 1;
+                                            continue;
+                                        }
+                                        Ok(false) => {}
+                                        Err(stop) => break stop,
+                                    }
+                                } else if let Some(next) = crate::native::call(self, id) {
                                     match next {
                                         crate::native::Next::Return => {
                                             let link = self.st.r[14];
@@ -537,6 +560,103 @@ impl Cpu {
         };
         self.executed += budget - left;
         stop
+    }
+
+    /// Runs native routine `id` and the guest code it replaces from the same state and compares
+    /// what they leave. The guest's result stays. `Ok(false)` means the guest code has still to
+    /// run from `pc`; an error is the reason the guest run stopped early.
+    fn checked_native(&mut self, pc: u32, id: u32) -> Result<bool, Stop> {
+        use crate::native::Next;
+        if self.check.as_ref().is_some_and(|check| check.reference) {
+            return Ok(false);
+        }
+        let before = self.st;
+        self.mem.write_log = Some(Vec::new());
+        let next = crate::native::call(self, id);
+        let log = self.mem.write_log.take().unwrap_or_default();
+        let native_state = self.st;
+        let mut native_bytes: HashMap<u32, u8> = HashMap::new();
+        for (address, _) in &log {
+            native_bytes.insert(*address, self.mem.peek(*address));
+        }
+        for (address, old) in log.iter().rev() {
+            self.mem.write_raw(*address, &[*old]);
+        }
+        self.st = before;
+        let check = self.check.as_mut().unwrap();
+        let counts = check.counts.entry(id).or_default();
+        let Some(next) = next else {
+            counts[1] += 1;
+            return Ok(false);
+        };
+        counts[0] += 1;
+        check.reference = true;
+        let (until, returns) = match next {
+            Next::Return => (before.r[14] & !1, true),
+            Next::Continue(address) => (address, false),
+        };
+        self.mem.write_log = Some(Vec::new());
+        self.skip_break = true;
+        let stop = self.run(200_000_000, until);
+        let log = self.mem.write_log.take().unwrap_or_default();
+        self.check.as_mut().unwrap().reference = false;
+        if stop != Stop::Until {
+            return Err(stop);
+        }
+        let mut problems = Vec::new();
+        // The guest's own frame lies below the stack pointer it was entered with.
+        let sp = before.r[13];
+        let scratch = |address: u32| returns && address < sp && sp - address < 0x10_0000;
+        let mut guest_old: HashMap<u32, u8> = HashMap::new();
+        for (address, old) in &log {
+            guest_old.entry(*address).or_insert(*old);
+        }
+        for (address, old) in &guest_old {
+            let expected = self.mem.peek(*address);
+            let got = native_bytes.get(address).copied().unwrap_or(*old);
+            if got != expected && !scratch(*address) {
+                problems.push(format!("[{address:08x}] native {got:02x}, guest {expected:02x}"));
+            }
+        }
+        for (address, got) in &native_bytes {
+            if !guest_old.contains_key(address) && *got != self.mem.peek(*address) && !scratch(*address) {
+                problems.push(format!("[{address:08x}] native wrote {got:02x}, guest left {:02x}", self.mem.peek(*address)));
+            }
+        }
+        let guest = &self.st;
+        let registers: Vec<usize> = if returns { vec![4, 5, 6, 7, 8, 10, 11, 13] } else { (0..15).collect() };
+        for index in registers {
+            if native_state.r[index] != guest.r[index] {
+                problems.push(format!("r{index} native {:08x}, guest {:08x}", native_state.r[index], guest.r[index]));
+            }
+        }
+        for index in if returns { 8..16 } else { 0..32 } {
+            if native_state.d[index] != guest.d[index] {
+                problems.push(format!("d{index} native {:016x}, guest {:016x}", native_state.d[index], guest.d[index]));
+            }
+        }
+        if !returns && native_state.apsr() != guest.apsr() {
+            problems.push(format!("flags native {:08x}, guest {:08x}", native_state.apsr(), guest.apsr()));
+        }
+        let check = self.check.as_mut().unwrap();
+        if !problems.is_empty() {
+            check.counts.entry(id).or_default()[2] += 1;
+            if check.reported < 20 {
+                check.reported += 1;
+                problems.sort();
+                eprintln!(
+                    "native routine {id} at {pc:08x} differs from the guest code ({} differences): {}; entered with r0-r3 {:08x} {:08x} {:08x} {:08x} sp {:08x}",
+                    problems.len(),
+                    problems.iter().take(8).cloned().collect::<Vec<_>>().join("; "),
+                    before.r[0],
+                    before.r[1],
+                    before.r[2],
+                    before.r[3],
+                    before.r[13]
+                );
+            }
+        }
+        Ok(true)
     }
 
     fn trap(&mut self, trap: Trap) -> Stop {

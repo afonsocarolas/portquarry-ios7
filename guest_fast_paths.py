@@ -16,6 +16,8 @@ SPAN_BILINEAR = 5
 EDGE_SETUP = 6
 EDGE_STEP = 7
 SPAN_OFFSET = 8
+SPAN_FILL = 9
+TEXTURE_SPAN = 10
 
 # Thumb entry points in QuartzCore of the iPhone3,1 10A403 cache, at its preferred address. The
 # first five are whole functions; the others are loops inside the polygon rasterizer, given as
@@ -26,6 +28,8 @@ QUARTZCORE_ROUTINES = (
     (0x314bdddc, SPAN_SOURCE_OVER),
     (0x314b9f9c, SPAN_NEAREST_OPAQUE),
     (0x314b98c4, SPAN_BILINEAR),
+    (0x314b6990, SPAN_FILL),
+    (0x314b5398, TEXTURE_SPAN),
 )
 QUARTZCORE_LOOPS = (
     (0x314b7762, 0x314b77ae, EDGE_SETUP),

@@ -189,6 +189,29 @@ pub unsafe extern "C" fn pq_native_add(cpu: *mut Cpu, address: u32, id: u32) -> 
     1
 }
 
+/// Turns on the comparison of every native routine with the guest code it stands for. Call it
+/// before any memory is mapped: from then on all guest writes take the slow, recorded path.
+#[no_mangle]
+pub unsafe extern "C" fn pq_native_check(cpu: *mut Cpu) {
+    mem::LOG_WRITES.store(true, std::sync::atomic::Ordering::Relaxed);
+    (*cpu).check = Some(Box::default());
+}
+
+/// Writes `(routine, ran, declined, differed)` for up to `capacity` routines and returns their count.
+#[no_mangle]
+pub unsafe extern "C" fn pq_native_check_counts(cpu: *mut Cpu, out: *mut u64, capacity: usize) -> usize {
+    let Some(check) = (*cpu).check.as_ref() else { return 0 };
+    let mut rows: Vec<_> = check.counts.iter().collect();
+    rows.sort();
+    for (index, (id, counts)) in rows.iter().enumerate().take(capacity) {
+        *out.add(index * 4) = **id as u64;
+        for (offset, count) in counts.iter().enumerate() {
+            *out.add(index * 4 + 1 + offset) = *count;
+        }
+    }
+    rows.len()
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn pq_break_remove(cpu: *mut Cpu, address: u32) {
     (*cpu).breaks.remove(&(address & !1));

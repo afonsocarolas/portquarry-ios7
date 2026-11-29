@@ -20,7 +20,9 @@ pub const SPAN_BILINEAR: u32 = 5;
 pub const EDGE_SETUP: u32 = 6;
 pub const EDGE_STEP: u32 = 7;
 pub const SPAN_OFFSET: u32 = 8;
-pub const LAST: u32 = SPAN_OFFSET;
+pub const SPAN_FILL: u32 = 9;
+pub const TEXTURE_SPAN: u32 = 10;
+pub const LAST: u32 = TEXTURE_SPAN;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -36,14 +38,16 @@ pub enum Next {
 /// change anything.
 pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
     let done = match id {
-        SPAN_NEAREST => span_nearest(cpu, 0),
-        SPAN_NEAREST_OPAQUE => span_nearest(cpu, 0xff00_0000),
-        SPAN_BILINEAR_OPAQUE => span_bilinear(cpu, true),
-        SPAN_BILINEAR => span_bilinear(cpu, false),
+        SPAN_NEAREST => span_sampler(cpu, Sampler::Nearest(0)),
+        SPAN_NEAREST_OPAQUE => span_sampler(cpu, Sampler::Nearest(0xff00_0000)),
+        SPAN_BILINEAR_OPAQUE => span_sampler(cpu, Sampler::Bilinear(true)),
+        SPAN_BILINEAR => span_sampler(cpu, Sampler::Bilinear(false)),
         SPAN_SOURCE_OVER => span_source_over(cpu),
         EDGE_SETUP => return edge_setup(cpu).ok().flatten(),
         EDGE_STEP => return edge_step(cpu).ok().flatten(),
         SPAN_OFFSET => return span_offset(cpu).ok().flatten(),
+        SPAN_FILL => return span_fill(cpu).ok().flatten(),
+        TEXTURE_SPAN => return texture_span(cpu).ok().flatten(),
         _ => return None,
     };
     done.ok().map(|_| Next::Return)
@@ -76,6 +80,7 @@ fn odd(word: u32) -> u32 {
     word >> 8 & 0x00ff_00ff
 }
 
+#[derive(Clone, Copy)]
 struct Texture {
     base: u32,
     stride: u32,
@@ -87,17 +92,60 @@ struct Texture {
     dv: i32,
 }
 
+/// The four samplers the guest has for 32-bit textures.
+#[derive(Clone, Copy)]
+enum Sampler {
+    /// One texel per pixel; the value is OR-ed into every texel: zero, or the opaque byte for
+    /// sources without alpha.
+    Nearest(u32),
+    /// Four texels blended by the fractions of the coordinates. One routine takes the texels'
+    /// alpha as opaque, the other blends it like a colour.
+    Bilinear(bool),
+}
+
+impl Sampler {
+    /// The sampler whose guest code starts at `address`.
+    fn at(address: u32) -> Option<Sampler> {
+        match address & !1 {
+            0x314b_972c => Some(Sampler::Nearest(0)),
+            0x314b_9f9c => Some(Sampler::Nearest(0xff00_0000)),
+            0x314b_a13c => Some(Sampler::Bilinear(true)),
+            0x314b_98c4 => Some(Sampler::Bilinear(false)),
+            _ => None,
+        }
+    }
+
+    /// Hands `count` pixels to `put`, in order.
+    #[inline(always)]
+    fn run(self, cpu: &mut Cpu, texture: Texture, count: u32, put: impl FnMut(&mut Cpu, u32, u32) -> Result<(), Fault>) -> Result<(), Fault> {
+        match self {
+            Sampler::Nearest(alpha) => nearest(cpu, texture, count, alpha, put),
+            Sampler::Bilinear(opaque) => bilinear(cpu, texture, count, opaque, put),
+        }
+    }
+}
+
+/// The image a sampler's state points to, and the coordinates the state holds in 16.16 fixed point.
 fn texture(cpu: &mut Cpu, state: u32) -> Result<Texture, Fault> {
     let image = cpu.mem.read32(state)?;
+    let mut texture = image_of(cpu, image)?;
+    texture.u = cpu.mem.read32(state.wrapping_add(0x20))? as i32;
+    texture.du = cpu.mem.read32(state.wrapping_add(0x24))? as i32;
+    texture.v = cpu.mem.read32(state.wrapping_add(0x28))? as i32;
+    texture.dv = cpu.mem.read32(state.wrapping_add(0x2c))? as i32;
+    Ok(texture)
+}
+
+fn image_of(cpu: &mut Cpu, image: u32) -> Result<Texture, Fault> {
     Ok(Texture {
         base: cpu.mem.read32(image)?,
         stride: cpu.mem.read32(image.wrapping_add(4))?,
         max_x: cpu.mem.read32(image.wrapping_add(0x10))? as i32,
         max_y: cpu.mem.read32(image.wrapping_add(0x14))? as i32,
-        u: cpu.mem.read32(state.wrapping_add(0x20))? as i32,
-        du: cpu.mem.read32(state.wrapping_add(0x24))? as i32,
-        v: cpu.mem.read32(state.wrapping_add(0x28))? as i32,
-        dv: cpu.mem.read32(state.wrapping_add(0x2c))? as i32,
+        u: 0,
+        du: 0,
+        v: 0,
+        dv: 0,
     })
 }
 
@@ -113,38 +161,34 @@ impl Texture {
     }
 }
 
-/// `span(state, count, output)`: one texel per pixel, coordinates in 16.16 fixed point.
-/// `alpha` is OR-ed into every texel: zero, or the opaque byte for sources without alpha.
-fn span_nearest(cpu: &mut Cpu, alpha: u32) -> Result<(), Fault> {
-    let (state, count, mut output) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]);
+/// `span(state, count, output)`: a sampler writing straight to its output span.
+fn span_sampler(cpu: &mut Cpu, sampler: Sampler) -> Result<(), Fault> {
+    let (state, count, output) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]);
     if count == 0 {
         return Ok(());
     }
-    let mut t = texture(cpu, state)?;
-    for _ in 0..count {
+    let texture = texture(cpu, state)?;
+    sampler.run(cpu, texture, count, |cpu, index, pixel| cpu.mem.write32(output.wrapping_add(index << 2), pixel))
+}
+
+#[inline(always)]
+fn nearest(cpu: &mut Cpu, mut t: Texture, count: u32, alpha: u32, mut put: impl FnMut(&mut Cpu, u32, u32) -> Result<(), Fault>) -> Result<(), Fault> {
+    for index in 0..count {
         let row = t.row(clamp(t.v, t.max_y));
         let texel = t.texel(cpu, row, clamp(t.u, t.max_x))?;
-        cpu.mem.write32(output, texel | alpha)?;
-        output = output.wrapping_add(4);
+        put(cpu, index, texel | alpha)?;
         t.u = t.u.wrapping_add(t.du);
         t.v = t.v.wrapping_add(t.dv);
     }
     Ok(())
 }
 
-/// `span(state, count, output)`: four texels blended by the fractions of the coordinates,
-/// two channels at a time. The guest has one routine that takes the texels' alpha as opaque
-/// and one that blends it like a colour.
-fn span_bilinear(cpu: &mut Cpu, opaque: bool) -> Result<(), Fault> {
+#[inline(always)]
+fn bilinear(cpu: &mut Cpu, t: Texture, count: u32, opaque: bool, mut put: impl FnMut(&mut Cpu, u32, u32) -> Result<(), Fault>) -> Result<(), Fault> {
     let odd_of = if opaque { odd_opaque } else { odd };
-    let (state, count, mut output) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]);
-    if count == 0 {
-        return Ok(());
-    }
-    let t = texture(cpu, state)?;
     let mut u = t.u.wrapping_sub(0x8000);
     let mut v = t.v.wrapping_sub(0x8000);
-    for _ in 0..count {
+    for index in 0..count {
         let y0 = clamp(v, t.max_y);
         let y1 = clamp(v.wrapping_add(0x10000), t.max_y);
         let x0 = clamp(u, t.max_x);
@@ -165,23 +209,26 @@ fn span_bilinear(cpu: &mut Cpu, opaque: bool) -> Result<(), Fault> {
         let odd_right = even(lerp(odd_of(p01), odd_of(p11), fy));
         let low = even(lerp(even_left, even_right, fx));
         let high = (odd_right.wrapping_sub(odd_left).wrapping_mul(fx).wrapping_add(odd_left << 8)) & !0x00ff_00ff;
-        cpu.mem.write32(output, low | high)?;
-        output = output.wrapping_add(4);
+        put(cpu, index, low | high)?;
         u = u.wrapping_add(t.du);
         v = v.wrapping_add(t.dv);
     }
     Ok(())
 }
 
+/// Premultiplied source-over of one pixel.
+#[inline(always)]
+fn source_over(below: u32, above: u32) -> u32 {
+    let keep = 0x100u32.wrapping_sub(above >> 24);
+    let low = even(below).wrapping_mul(keep) >> 8 & 0x00ff_00ff;
+    let high = (below >> 8 & 0x00ff_00ff).wrapping_mul(keep) & !0x00ff_00ff;
+    above.wrapping_add(low | high)
+}
+
 /// `span(output, under, over, count)`: premultiplied source-over.
 fn span_source_over(cpu: &mut Cpu) -> Result<(), Fault> {
     let (mut output, mut under, mut over, mut count) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3]);
-    let blend = |below: u32, above: u32| {
-        let keep = 0x100u32.wrapping_sub(above >> 24);
-        let low = even(below).wrapping_mul(keep) >> 8 & 0x00ff_00ff;
-        let high = (below >> 8 & 0x00ff_00ff).wrapping_mul(keep) & !0x00ff_00ff;
-        above.wrapping_add(low | high)
-    };
+    let blend = source_over;
     // The guest handles two pixels at a time and reads both before it writes either.
     while count > 1 {
         let (above0, above1) = (cpu.mem.read32(over)?, cpu.mem.read32(over.wrapping_add(4))?);
@@ -359,4 +406,283 @@ fn span_offset(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     (st.d[0], st.d[1], st.d[17]) = (d0, d1, d17);
     flags_equal(cpu);
     Ok(Some(Next::Continue(after)))
+}
+
+// A layer is drawn one scanline at a time. For each scanline the rasterizer calls the span
+// routine at 0x314b6990, which finds the destination pixels, has 0x314b5398 turn the
+// interpolated texture coordinates into fixed point and pick a sampler, and then blends the
+// sampled pixels over the destination. Around the two pixel loops that is some 350 instructions
+// of bookkeeping per scanline. The two routines below do the same work for the cases the
+// compositor meets when it draws ordinary layers, and leave every other case to the guest code.
+
+const SOURCE_OVER: u32 = 0x314b_dddc;
+/// The span routine draws at most this many pixels before it moves its interpolated values on.
+const CHUNK: u32 = 0x100;
+/// Longest span the native span routine takes: eight chunks.
+const LONGEST: usize = 0x800;
+
+fn less_or_unordered(a: f32, b: f32) -> bool {
+    a < b || a.is_nan() || b.is_nan()
+}
+
+/// What 0x314b5398 works out before it calls a sampler: the sampler, and the texture
+/// coordinates of the first pixel and their steps. `value(cpu, array, index)` reads one
+/// interpolated value; array 0 holds the values at the first pixel, 1 their steps per pixel
+/// and 2 their steps per scanline.
+fn texture_plan(
+    cpu: &mut Cpu,
+    image: u32,
+    pair: u32,
+    mask: u32,
+    plain: bool,
+    count: u32,
+    value: &mut impl FnMut(&mut Cpu, u32, u32) -> Result<u32, Fault>,
+) -> Result<Option<(Sampler, Texture)>, Fault> {
+    use crate::simd::{neon32, neon_to_s32, vfp32};
+    let mul = |a: u32, b: u32| neon32(a, b, |x, y| x * y);
+    let add = |a: u32, b: u32| neon32(a, b, |x, y| x + y);
+    let (first, second) = (8 + pair * 2, 9 + pair * 2);
+    let mut texture = image_of(cpu, image)?;
+    let other_filter = cpu.mem.read8(image.wrapping_add(0x25))? as u32;
+    let mut choice = cpu.mem.read8(image.wrapping_add(0x24))? as u32;
+    let width = (cpu.mem.read32(image.wrapping_add(8))? as f32).to_bits();
+    let height_word = cpu.mem.read32(image.wrapping_add(0xc))?;
+    let height = (height_word as f32).to_bits();
+    if choice != other_filter {
+        // Two filters: the second one when the texture is drawn larger than it is.
+        if mask & 4 != 0 {
+            return Ok(None);
+        }
+        let abs = |word: u32| word & 0x7fff_ffff;
+        let across = add(abs(value(cpu, 1, first)?), abs(value(cpu, 2, first)?));
+        let down = add(abs(value(cpu, 1, second)?), abs(value(cpu, 2, second)?));
+        let scale = mul(add(mul(across, width), mul(down, height)), 0.5f32.to_bits());
+        if less_or_unordered(vfp32(&cpu.st, scale), vfp32(&cpu.st, 0x3f7d_70a4)) {
+            choice = other_filter;
+        }
+    }
+    let fixed = 65536.0f32.to_bits();
+    let v_step_raw = value(cpu, 1, second)?;
+    let v = mul(value(cpu, 0, second)?, height);
+    let v_step = mul(v_step_raw, height);
+    let u_step = mul(value(cpu, 1, first)?, width);
+    let u = mul(value(cpu, 0, first)?, width);
+    texture.v = neon_to_s32(mul(v, fixed)) as i32;
+    texture.dv = neon_to_s32(mul(v_step, fixed)) as i32;
+    texture.du = neon_to_s32(mul(u_step, fixed)) as i32;
+    texture.u = neon_to_s32(mul(u, fixed)) as i32;
+    if vfp32(&cpu.st, v_step_raw) != 0.0 && height_word != 1 {
+        choice |= 1;
+    }
+    if mask & 4 != 0 || !plain {
+        choice |= 6;
+    } else {
+        // The samplers that do not clamp are only used when no pixel leaves the texture.
+        let last = count.wrapping_sub(1);
+        let v_end = (texture.dv as u32).wrapping_mul(last).wrapping_add(texture.v as u32) as i32;
+        let u_end = (texture.du as u32).wrapping_mul(last).wrapping_add(texture.u as u32) as i32;
+        let (mut v_low, mut v_high) = if texture.dv < 0 { (v_end, texture.v) } else { (texture.v, v_end) };
+        let (mut u_low, mut u_high) = if texture.du < 0 { (u_end, texture.u) } else { (texture.u, u_end) };
+        if choice & 8 != 0 {
+            v_high = v_high.wrapping_add(0x8000);
+            v_low = v_low.wrapping_sub(0x8000);
+            u_high = u_high.wrapping_add(0x8000);
+            u_low = u_low.wrapping_sub(0x8000);
+        }
+        let limit = vfp32(&cpu.st, 0x4600_0000);
+        let st = &cpu.st;
+        // Whether a coordinate is too large for 16.16 fixed point, as the guest tests it.
+        let large = |word: u32| {
+            let value = vfp32(st, word);
+            let size = if less_or_unordered(value, 0.0) { vfp32(st, word ^ 0x8000_0000) } else { value };
+            size > limit
+        };
+        let steps = (last as f32).to_bits();
+        let outside = u_low < 0
+            || u_high > texture.max_x
+            || v_low < 0
+            || v_high > texture.max_y
+            || large(u)
+            || large(v)
+            || large(add(u, mul(u_step, steps)))
+            || large(add(v, mul(v_step, steps)));
+        if outside {
+            choice |= 2;
+        }
+    }
+    let table = cpu.mem.read32(image.wrapping_add(0x20))?;
+    let routine = cpu.mem.read32(table.wrapping_add(choice << 2))?;
+    Ok(Sampler::at(routine).map(|sampler| (sampler, texture)))
+}
+
+/// The routine at 0x314b5398: `(image, pair, mask, values, steps, scanline steps, _, plain,
+/// count, output)` samples one span of a texture.
+fn texture_span(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let (image, pair, mask, values, sp) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3], cpu.st.r[13]);
+    let arrays = [values, cpu.mem.read32(sp)?, cpu.mem.read32(sp.wrapping_add(4))?];
+    let plain = cpu.mem.read32(sp.wrapping_add(0xc))? == 0;
+    let count = cpu.mem.read32(sp.wrapping_add(0x10))?;
+    let output = cpu.mem.read32(sp.wrapping_add(0x14))?;
+    if count as i32 <= 0 || pair > 3 {
+        return Ok(None);
+    }
+    let mut value = |cpu: &mut Cpu, array: u32, index: u32| cpu.mem.read32(arrays[array as usize].wrapping_add(index << 2));
+    let Some((sampler, texture)) = texture_plan(cpu, image, pair, mask, plain, count, &mut value)? else {
+        return Ok(None);
+    };
+    sampler.run(cpu, texture, count, |cpu, index, pixel| cpu.mem.write32(output.wrapping_add(index << 2), pixel))?;
+    Ok(Some(Next::Return))
+}
+
+/// The routine at 0x314b6990: `(shape, x, y, count, values, steps, scanline values, scanline
+/// steps, mask)` draws one span of a layer into the destination surface.
+///
+/// Taken here: a textured layer drawn into a 32-bit surface without a separate alpha plane,
+/// either copied or blended with source-over. Everything else returns `None` before anything
+/// has been written.
+fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    use crate::simd::neon32;
+    let (shape, x, y, count, sp) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3], cpu.st.r[13]);
+    let mut stack = [0u32; 5];
+    for (index, word) in stack.iter_mut().enumerate() {
+        *word = cpu.mem.read32(sp.wrapping_add(index as u32 * 4))?;
+    }
+    let [values, steps, row_values, row_steps, mask] = stack;
+    let paint = cpu.mem.read32(shape)?;
+    let surface = cpu.mem.read32(paint)?;
+    let format = cpu.mem.read32(surface.wrapping_add(4))?;
+    let base = cpu.mem.read32(surface.wrapping_add(0xfc))?;
+    let plane = cpu.mem.read32(surface.wrapping_add(0x100))?;
+    if base == 0 || (plane != 0 && plane != base) || count as i32 <= 0 || count as usize > LONGEST || mask & 0xf0 != 0 {
+        return Ok(None);
+    }
+    let row_bytes = cpu.mem.read32(surface.wrapping_add(0x104))?;
+    let pixel_bytes = cpu.mem.read32(surface.wrapping_add(0x110))?;
+    let left = cpu.mem.read32(surface.wrapping_add(0x114))?;
+    let top = cpu.mem.read32(surface.wrapping_add(0x11c))?;
+    let mut output = y.wrapping_sub(top).wrapping_mul(row_bytes).wrapping_add(x.wrapping_sub(left).wrapping_mul(pixel_bytes)).wrapping_add(base);
+    if output == 0 || cpu.mem.read32(surface.wrapping_add(0x10c))? != 0x20 || pixel_bytes != 4 {
+        return Ok(None);
+    }
+    if cpu.mem.read32(paint.wrapping_add(0xa8))? != 1 {
+        return Ok(None);
+    }
+    let blended = cpu.mem.read8(paint.wrapping_add(0xb4))? & 1 != 0;
+    match cpu.mem.read8(format.wrapping_add(8))? {
+        1 => {}
+        2 if cpu.mem.read32(shape.wrapping_add(0xc))? == u32::MAX => {}
+        _ => return Ok(None),
+    }
+    let plain = cpu.mem.read8(format.wrapping_add(0xd))? == 0;
+    let image = paint.wrapping_add(4);
+    if !blended {
+        // Copied: one sampler call for the whole span, straight into the surface.
+        let arrays = [values, steps, row_values];
+        let mut value = |cpu: &mut Cpu, array: u32, index: u32| cpu.mem.read32(arrays[array as usize].wrapping_add(index << 2));
+        let Some((sampler, texture)) = texture_plan(cpu, image, 0, mask, plain, count, &mut value)? else {
+            return Ok(None);
+        };
+        sampler.run(cpu, texture, count, |cpu, index, pixel| cpu.mem.write32(output.wrapping_add(index << 2), pixel))?;
+        return Ok(Some(Next::Return));
+    }
+    if cpu.mem.read32(paint.wrapping_add(0xac))? & !1 != SOURCE_OVER {
+        return Ok(None);
+    }
+    // Blended: up to 256 pixels at a time, and between two chunks every interpolated value in
+    // use moves on by its step times the length of the chunk. The values the texture needs are
+    // numbers 8 and 9; they are followed here in a copy, so that nothing is written before
+    // every chunk is known to have a sampler.
+    let mut held = [[0u32; 2]; 3];
+    for (array, address) in [values, steps, row_values].into_iter().enumerate() {
+        if array == 2 && (cpu.mem.read8(image.wrapping_add(0x24))? == cpu.mem.read8(image.wrapping_add(0x25))? || address == 0) {
+            continue;
+        }
+        for index in 0..2 {
+            held[array][index] = cpu.mem.read32(address.wrapping_add((8 + index as u32) << 2))?;
+        }
+    }
+    let row_step_pair = if row_values != 0 && mask != 0 {
+        [cpu.mem.read32(row_steps.wrapping_add(8 << 2))?, cpu.mem.read32(row_steps.wrapping_add(9 << 2))?]
+    } else {
+        [0; 2]
+    };
+    let two_filters = cpu.mem.read8(image.wrapping_add(0x24))? != cpu.mem.read8(image.wrapping_add(0x25))?;
+    if two_filters && row_values == 0 {
+        return Ok(None);
+    }
+    let mut pixels = [0u32; LONGEST];
+    let mut done = 0u32;
+    while done < count {
+        let length = (count - done).min(CHUNK);
+        let mut value = |_: &mut Cpu, array: u32, index: u32| Ok(held[array as usize][index as usize - 8]);
+        let Some((sampler, texture)) = texture_plan(cpu, image, 0, mask, plain, length, &mut value)? else {
+            return Ok(None);
+        };
+        let chunk = &mut pixels[done as usize..];
+        sampler.run(cpu, texture, length, |_, index, pixel| {
+            chunk[index as usize] = pixel;
+            Ok(())
+        })?;
+        done += length;
+        if done < count {
+            let distance = (length as i32 as f32).to_bits();
+            for index in 0..2 {
+                if mask >> (8 + index) & 1 != 0 {
+                    held[0][index] = neon32(held[0][index], neon32(held[1][index], distance, |a, b| a * b), |a, b| a + b);
+                    if row_values != 0 {
+                        held[2][index] = neon32(held[2][index], neon32(row_step_pair[index], distance, |a, b| a * b), |a, b| a + b);
+                    }
+                }
+            }
+        }
+    }
+    // The surface and the caller's arrays are checked before the first pixel changes, because
+    // blending cannot be done twice.
+    let bytes = count << 2;
+    let mut probe = output;
+    loop {
+        let word = cpu.mem.read32(probe)?;
+        cpu.mem.write32(probe, word)?;
+        if probe == output.wrapping_add(bytes - 4) {
+            break;
+        }
+        probe = (probe & !0xfff).wrapping_add(0x1000).min(output.wrapping_add(bytes - 4));
+    }
+    if count > CHUNK && mask != 0 {
+        // Between chunks the guest moves every value in use, not only the texture's.
+        let chunks = (count - 1) / CHUNK;
+        for (target, source) in [(values, steps), (row_values, row_steps)] {
+            if target == 0 {
+                continue;
+            }
+            let mut moved = [0u32; 32];
+            let length = mask_steps(mask);
+            for index in 0..length {
+                moved[index as usize] = cpu.mem.read32(target.wrapping_add(index << 2))?;
+            }
+            let distance = (CHUNK as f32).to_bits();
+            for _ in 0..chunks {
+                for index in 0..length {
+                    if mask >> index & 1 != 0 {
+                        let step = cpu.mem.read32(source.wrapping_add(index << 2))?;
+                        moved[index as usize] = neon32(moved[index as usize], neon32(step, distance, |a, b| a * b), |a, b| a + b);
+                    }
+                }
+            }
+            if !writable(cpu, target, length) {
+                return Ok(None);
+            }
+            for index in 0..length {
+                if mask >> index & 1 != 0 {
+                    cpu.mem.write32(target.wrapping_add(index << 2), moved[index as usize])?;
+                }
+            }
+        }
+    }
+    for pixel in &pixels[..count as usize] {
+        let below = cpu.mem.read32(output)?;
+        cpu.mem.write32(output, source_over(below, *pixel))?;
+        output = output.wrapping_add(4);
+    }
+    Ok(Some(Next::Return))
 }

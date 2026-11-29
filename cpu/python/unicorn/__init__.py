@@ -130,6 +130,8 @@ def _load():
         'pq_break_add': (None, [ptr, u32]),
         'pq_break_remove': (None, [ptr, u32]),
         'pq_native_add': (c.c_int, [ptr, u32, u32]),
+        'pq_native_check': (None, [ptr]),
+        'pq_native_check_counts': (size, [ptr, c.POINTER(u64), size]),
         'pq_fault': (None, [ptr, c.POINTER(u32), c.POINTER(u32), c.POINTER(u32)]),
         'pq_last_word': (u32, [ptr]),
         'pq_executed': (u64, [ptr]),
@@ -191,6 +193,12 @@ class Uc:
         if arch != UC_ARCH_ARM:
             raise UcError(UC_ERR_ARG, 'only ARM is available')
         self._cpu = _lib.pq_new()
+        if os.environ.get('PQ_NATIVE_CHECK'):
+            # Every native routine also runs as guest code, and the two results are compared.
+            import atexit
+
+            _lib.pq_native_check(self._cpu)
+            atexit.register(self._report_native_check)
         self._hooks = {}
         self._next_hook = 1
         self._code_hooks = {}
@@ -300,6 +308,14 @@ class Uc:
 
     def context_restore(self, context):
         _lib.pq_context_restore(self._cpu, context._data)
+
+    def _report_native_check(self):
+        rows = (u64_array := (c.c_uint64 * 256)())
+        count = _lib.pq_native_check_counts(self._cpu, rows, 64)
+        for index in range(min(count, 64)):
+            routine, ran, declined, differed = u64_array[index * 4:index * 4 + 4]
+            print(f'native routine {routine}: compared {ran} times, {differed} differed, left to the guest {declined} times',
+                  file=sys.stderr)
 
     def native_add(self, address, routine):
         """Run the interpreter's native routine `routine` in place of the guest code at `address`.

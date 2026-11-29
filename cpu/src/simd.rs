@@ -646,6 +646,24 @@ fn float_max(a: f32, b: f32, minimum: bool) -> f32 {
     }
 }
 
+/// One single-precision operation as Advanced SIMD computes it.
+#[inline(always)]
+pub(crate) fn neon32(a: u32, b: u32, f: impl Fn(f32, f32) -> f32) -> u32 {
+    op32(a, b, NEON_MODE, f)
+}
+
+/// `vcvt.s32.f32` of Advanced SIMD: towards zero, saturating, zero for a NaN.
+#[inline(always)]
+pub(crate) fn neon_to_s32(bits: u32) -> u32 {
+    to_int((in32(bits, NEON_MODE) as f64).trunc(), false, 32) as u32
+}
+
+/// A single-precision operand as `vcmpe` reads it under the current FPSCR.
+#[inline(always)]
+pub(crate) fn vfp32(st: &State, bits: u32) -> f32 {
+    in32(bits, vfp_mode(st))
+}
+
 /// A two-lane single-precision operation on D registers, as Advanced SIMD computes it.
 #[inline(always)]
 pub(crate) fn float_pair(a: u64, b: u64, f: impl Fn(f32, f32) -> f32) -> u64 {

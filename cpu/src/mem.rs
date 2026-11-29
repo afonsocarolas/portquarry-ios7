@@ -58,6 +58,8 @@ pub struct Memory {
     pub shadow_read: Option<ShadowRead>,
     pub shadow_user: *mut core::ffi::c_void,
     pub shadow_writes: HashMap<u32, u8>,
+    /// While set, every guest write appends the address and the byte it replaced.
+    pub write_log: Option<Vec<(u32, u8)>>,
     /// Mapped ranges as `(start, end, protection)`, split like the reference engine splits them.
     regions: Vec<(u64, u64, u32)>,
     /// Address ranges whose reads call the read hook, whether or not they are mapped yet.
@@ -95,12 +97,16 @@ unsafe fn host_alloc(length: usize) -> *mut u8 {
     }
 }
 
+/// Set before any memory is mapped when every write has to take the slow path, where it can be
+/// recorded. Only the native-routine check uses this.
+pub static LOG_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn fast_bits(entry: usize) -> usize {
     let mut flags = entry & !(FAST_R | FAST_W);
     if flags & PROT_R != 0 && flags & WATCH == 0 {
         flags |= FAST_R;
     }
-    if flags & PROT_W != 0 && flags & CODE == 0 {
+    if flags & PROT_W != 0 && flags & CODE == 0 && !LOG_WRITES.load(std::sync::atomic::Ordering::Relaxed) {
         flags |= FAST_W;
     }
     flags
@@ -123,6 +129,7 @@ impl Memory {
                 shadow_read: None,
                 shadow_user: core::ptr::null_mut(),
                 shadow_writes: HashMap::new(),
+                write_log: None,
                 regions: Vec::new(),
                 watches: Vec::new(),
             }
@@ -440,9 +447,20 @@ impl Memory {
                 self.invalidate_page(page);
             }
             let entry = self.entry(page);
-            unsafe { *(((entry & !FLAG_MASK) + (at & PAGE_MASK) as usize) as *mut u8) = *byte };
+            let pointer = ((entry & !FLAG_MASK) + (at & PAGE_MASK) as usize) as *mut u8;
+            if let Some(log) = self.write_log.as_mut() {
+                log.push((at, unsafe { *pointer }));
+            }
+            unsafe { *pointer = *byte };
         }
         Ok(())
+    }
+
+    /// One byte as it is, without protection checks or hooks; zero where nothing is mapped.
+    pub fn peek(&self, address: u32) -> u8 {
+        let mut byte = [0u8];
+        self.read_raw(address, &mut byte);
+        byte[0]
     }
 
     #[inline(always)]
