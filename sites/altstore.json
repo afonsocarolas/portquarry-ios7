@@ -22,6 +22,14 @@
       ],
       "versions": [
         {
+          "version": "0.1.6",
+          "date": "2026-11-29",
+          "size": 11773048,
+          "minOSVersion": "17.0",
+          "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.6/PortQuarry-0.1.6-iOS-arm64-unsigned.ipa",
+          "localizedDescription": "Smoother animations between the Home screen and apps: opening an app and pressing Home now play their zoom in many more frames, with no grey flash, and an app that comes back from the background zooms open again."
+        },
+        {
           "version": "0.1.5",
           "date": "2026-11-29",
           "size": 11770108,
@@ -62,11 +70,11 @@
           "localizedDescription": "First public release: the original iOS 6 lock screen, Home screen and stock apps, Camera, Safari, and games you add yourself."
         }
       ],
-      "version": "0.1.5",
+      "version": "0.1.6",
       "versionDate": "2026-11-29",
-      "versionDescription": "Comes with BuzzBee, an original game made for the iOS 6 inside: tap to fly a bee between honeycomb pillars. It is on the second Home page and runs at 60 frames a second.",
-      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.5/PortQuarry-0.1.5-iOS-arm64-unsigned.ipa",
-      "size": 11770108
+      "versionDescription": "Smoother animations between the Home screen and apps: opening an app and pressing Home now play their zoom in many more frames, with no grey flash, and an app that comes back from the background zooms open again.",
+      "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.6/PortQuarry-0.1.6-iOS-arm64-unsigned.ipa",
+      "size": 11773048
     }
   ],
   "news": []
