@@ -18,6 +18,11 @@ import json, re, sys
 from pathlib import Path
 
 
+def most_frames(log):
+    """The most frames that reached the screen in any one second."""
+    return max([int(line.split()[1]) for line in log.splitlines() if line.startswith('frames:')] or [0])
+
+
 def camera_range(log):
     """The brightest sample the device camera delivered, or 0 without a frame."""
     return max([int(value) for value in re.findall(r'device frame \d+: mean green \d+, range \d+-(\d+)', log)] or [0])
@@ -42,10 +47,10 @@ PY
 
 check settings 16 "s['phase'] == 'running Settings' and 'first frame' in log" \
     PQ_AUTORUN=settings "PQ_SCRIPT=wait:8;tap:160,361"
-check settings-scroll 20 "s['phase'] == 'running Settings' and max(int(line.split()[1]) for line in log.splitlines() if line.startswith('frames:')) >= 3" \
+check settings-scroll 20 "s['phase'] == 'running Settings' and most_frames(log) >= 3" \
     PQ_AUTORUN=settings "PQ_SCRIPT=wait:8;swipe:160,400,160,120"
-# General > About > Name: the keyboard's window makes the display switch to capturing every window.
-check keyboard 60 "'Settings is shown by window capture' in log" \
+# General > About > Name: the keyboard slides in, drawn by the guest's own compositor like the rest.
+check keyboard 60 "s['phase'] == 'running Settings' and most_frames(log) >= 5 and 'window capture' not in log" \
     PQ_AUTORUN=settings "PQ_SCRIPT=wait:8;tap:160,361;wait:6;tap:160,97;wait:6;tap:160,97;wait:16;tap:191,350;wait:6;tap:240,296"
 # Stock apps without a button of their own in the launcher; each must start and draw.
 check calculator 18 "s['phase'].startswith('running') and 'first frame' in log" \
@@ -62,7 +67,8 @@ check camera 50 "s['phase'].startswith('running') and 'viewfinder layer installe
     PQ_AUTORUN=system:com.apple.camera PQ_CAMERA=torch "PQ_SCRIPT=wait:22;tap:160,455;wait:20"
 check photos 20 "s['phase'] == 'running Photos' and s['frames'] >= 1" PQ_AUTORUN=photos
 check safari 22 "s['phase'] == 'running Safari' and s['frames'] >= 1" PQ_AUTORUN=safari
-check home 70 "'SpringBoard drew its first frame' in log and 'Preferences[backboard] as guest' in log and 'is on screen' in log and s['phase'] == 'running iOS 6'" \
+# Unlocking and opening an app are animated: several frames must arrive within one second.
+check home 70 "'SpringBoard drew its first frame' in log and 'Preferences[backboard] as guest' in log and 'is on screen' in log and s['phase'] == 'running iOS 6' and most_frames(log) >= 5" \
     PQ_AUTORUN=home "PQ_SCRIPT=wait:30;swipe:50,430,245,430;wait:14;tap:274,327;wait:12;home"
 check game 26 "s['phase'].startswith('running') and s['fps'] >= 30" PQ_AUTORUN=app "PQ_SCRIPT=wait:14;tap:160,240"
 echo "diagnostics: $OUTPUT"
