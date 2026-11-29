@@ -457,6 +457,7 @@ class Emulator:
         self.stop_on_receive = stop_on_receive
         self.frame = DisplayFrame(frame_path) if frame_path else None
         self.uikit_window_presents_frames = False
+        self.displayed_surface = None
         self.uikit_frame_pending = False
         self.stop_on_frame = stop_on_frame
         self.stop_on_notify = stop_on_notify
@@ -3344,9 +3345,17 @@ class Emulator:
             self.log(f'IOSurface default framebuffer backing -> 0x{self.default_surface.address:x}')
         return self.default_surface.identifier
 
+    def show_display_surface(self):
+        """Hand the frame sink what the window server last put on the display."""
+        surface = self.surfaces.surfaces.get(self.displayed_surface)
+        if surface is not None and self.frame is not None:
+            self.frame.capture(surface, self.cpu.mem_read)
+
     def present_display(self, layer_ids, *, from_gles=False):
         if any(identifier not in self.surfaces.surfaces for identifier in layer_ids):
             return False
+        if len(layer_ids) == 1:
+            self.displayed_surface = layer_ids[0]
         if self.uikit_window_presents_frames:
             self.uikit_frame_pending = True
         elif self.frame is not None and len(layer_ids) == 1:

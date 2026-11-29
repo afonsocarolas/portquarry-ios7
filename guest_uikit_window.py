@@ -7,9 +7,11 @@ import time
 from unicorn import UC_HOOK_CODE, UC_PROT_EXEC, UC_PROT_READ, UC_PROT_WRITE, UcError
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R5, UC_ARM_REG_R7
 
+from guest_calls import GuestCalls
 from guest_input import SYSTEM_APP_EVENT_SERVICE
 from guest_photo_privacy import PHOTOS_EXECUTABLES, PHOTOS_PROCESS
 from guest_settings_snapshot import install_settings_snapshot
+from guest_symbols import CacheSymbols
 from macho import PAGE
 
 
@@ -22,6 +24,7 @@ WINDOW_EXECUTABLES = {
     b'/System/Library/CoreServices/SpringBoard.app/SpringBoard\0': (
         'SpringBoard', '2d4681440248d5f916e0c95ce8c517921f22c54b75c2d6c0ea9d9a1d0c1f4a8e'),
 }
+CACHE_PATH = '/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
 MAKE_KEY_AND_VISIBLE = 0x34e2a194
 INSTALL_RETURN = 0x2e
 OBSERVER_ENTRY = 0x48
@@ -158,8 +161,76 @@ def install_uikit_window_capture(runtime, executable):
         runtime.thread.yielded = True
         cpu.emu_stop()
 
+    # Settings is drawn by the original window server whenever that shows all of it: the
+    # compositor repaints only what changed, where a capture rasterizes the whole window.
+    # It shows the application's main window and the status bar; an alert or the keyboard
+    # lives in a window of its own, and while one is up the capture takes over.
+    composited = (label == 'Settings' and not runtime.stop_on_frame and runtime.display is not None
+                  and not os.environ.get('PQ_NO_WINDOW_SERVER_FRAMES'))
+    calls = GuestCalls(runtime) if composited else None
+    names = {}
+    deciding, decided = set(), set()
+    server_frames = False
+
+    def count_windows(scratch):
+        send = functions['send']
+        if not names:
+            for name in (b'allWindowsIncludingInternalWindows:onlyVisibleWindows:', b'count', b'objectAtIndex:',
+                         b'isKindOfClass:', b'isOnScreen'):
+                cpu.mem_write(scratch, name + b'\0')
+                names[name] = yield (functions['sel'], scratch)
+            for name in (b'UIWindow', b'UITextEffectsWindow', b'UIKeyboard'):
+                cpu.mem_write(scratch, name + b'\0')
+                names[name] = yield (functions['class'], scratch)
+        windows = yield (send, names[b'UIWindow'], names[b'allWindowsIncludingInternalWindows:onlyVisibleWindows:'], 1, 1)
+        count = (yield (send, windows, names[b'count'])) if windows else 0
+        # The keyboard's window stays visible after the keyboard has gone; it only counts while that is up.
+        keyboard = (yield (send, names[b'UIKeyboard'], names[b'isOnScreen'])) & 0xff if names[b'UIKeyboard'] else 0
+        others = 0
+        for index in range(min(count, 8)):
+            window = yield (send, windows, names[b'objectAtIndex:'], index)
+            others += not (yield (send, window, names[b'isKindOfClass:'], names[b'UITextEffectsWindow'])) & 0xff
+        visible[0] = others + 2 * bool(keyboard) if count <= 8 else count
+
+    def choose_source(cpu):
+        nonlocal server_frames
+        thread = runtime.thread.tid
+        deciding.discard(thread)
+        use_server = 1 <= visible[0] <= 2
+        if use_server != server_frames:
+            server_frames = use_server
+            runtime.uikit_window_presents_frames = not use_server
+            runtime.log(f'{label} is shown by {"the window server" if use_server else "window capture"}')
+            if use_server:
+                runtime.show_display_surface()
+            else:
+                runtime.uikit_frame_pending = True
+        if use_server:
+            cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+        else:
+            decided.add(thread)
+
+    visible = [0]
+    functions = {}
+    if composited:
+        symbols = CacheSymbols(runtime.guest_path(CACHE_PATH))
+        try:
+            functions = {'send': symbols.address('libobjc.A.dylib', '_objc_msgSend'),
+                         'sel': symbols.address('libobjc.A.dylib', '_sel_registerName'),
+                         'class': symbols.address('libobjc.A.dylib', '_objc_getClass')}
+        finally:
+            symbols.close()
+
     def throttle(cpu, address, size, data):
         nonlocal last_frame
+        if composited:
+            thread = runtime.thread.tid
+            if thread in decided:
+                decided.discard(thread)
+            elif thread not in deciding:
+                deciding.add(thread)
+                calls.start(count_windows, choose_source)
+                return
         now = time.monotonic()
         if visible_windows and photos_application:
             try:
