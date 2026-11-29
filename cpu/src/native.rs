@@ -24,7 +24,9 @@ pub const SPAN_FILL: u32 = 9;
 pub const TEXTURE_SPAN: u32 = 10;
 pub const ROW_SETUP: u32 = 11;
 pub const ROW_END: u32 = 12;
-pub const LAST: u32 = ROW_END;
+pub const MODULATE: u32 = 13;
+pub const GRAY_BILINEAR: u32 = 14;
+pub const LAST: u32 = GRAY_BILINEAR;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -52,6 +54,8 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         TEXTURE_SPAN => return texture_span(cpu).ok().flatten(),
         ROW_SETUP => return row_setup(cpu).ok().flatten(),
         ROW_END => return row_end(cpu).ok().flatten(),
+        MODULATE => return modulate(cpu).ok().flatten(),
+        GRAY_BILINEAR => return gray_bilinear(cpu).ok().flatten(),
         _ => return None,
     };
     done.ok().map(|_| Next::Return)
@@ -350,6 +354,97 @@ fn add_slopes(cpu: &mut Cpu, mut mask: u32, mut slopes: u32, mut values: u32, d0
             return Ok((slopes, values));
         }
     }
+}
+
+/// Whether every word of `count` words from `address` can be read (and written, when `write`):
+/// probing the first and last word is enough for a span inside one surface.
+fn span_usable(cpu: &mut Cpu, address: u32, count: u32, write: bool) -> bool {
+    let last = address.wrapping_add((count - 1).wrapping_mul(4));
+    for probe in [address, last] {
+        match cpu.mem.read32(probe) {
+            Ok(value) if !write || cpu.mem.write32(probe, value).is_ok() => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// `modulate(output, input, color, count)` at 0x314b5b30: every pixel of a span multiplied by a
+/// premultiplied colour, channel by channel, as `(channel * (c + 1)) >> 8`. This is how the
+/// compositor applies a layer's opacity, which animations such as the zoom between an app and
+/// the Home screen change on every frame.
+fn modulate(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let (mut output, mut input, color, count) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3]);
+    if count == 0 {
+        return Ok(Some(Next::Return));
+    }
+    if !span_usable(cpu, input, count, false) || !span_usable(cpu, output, count, true) {
+        return Ok(None);
+    }
+    for _ in 0..count {
+        let pixel = cpu.mem.read32(input)?;
+        cpu.mem.write32(output, tinted(pixel, color))?;
+        input = input.wrapping_add(4);
+        output = output.wrapping_add(4);
+    }
+    Ok(Some(Next::Return))
+}
+
+/// One pixel as `modulate` computes it: each channel times its channel of `color` plus one, over 256.
+#[inline(always)]
+fn tinted(pixel: u32, color: u32) -> u32 {
+    let b = (pixel & 0xff).wrapping_mul(1 + (color & 0xff));
+    let g = (pixel >> 8 & 0xff).wrapping_mul(1 + (color >> 8 & 0xff));
+    let r = (pixel >> 16 & 0xff).wrapping_mul(1 + (color >> 16 & 0xff));
+    let a = (pixel >> 24).wrapping_mul(1 + (color >> 24));
+    (g & !0xff) | b >> 8 | (a << 16 & 0xff00_0000) | (r << 8 & 0xffff_0000)
+}
+
+/// `span(state, count, output)` at 0x314bc478: bilinear sampling of an 8-bit grey texture into
+/// opaque 32-bit pixels, with the state laid out as for the other samplers. The arithmetic is
+/// the guest's: two channels at a time in one word, products wrapping at 32 bits.
+fn gray_bilinear(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let (state, count, output) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2]);
+    if count == 0 {
+        return Ok(Some(Next::Return));
+    }
+    if !span_usable(cpu, output, count, true) {
+        return Ok(None);
+    }
+    let t = texture(cpu, state)?;
+    let clamp_to = |value: i32, limit: i32| if value <= 0 { 0 } else if value >= limit { limit } else { value };
+    let uxtb16 = |value: u32| value & 0x00ff_00ff;
+    let (mut x, mut y) = (t.u.wrapping_sub(0x8000), t.v.wrapping_sub(0x8000));
+    let mut out = output;
+    for _ in 0..count {
+        let x0 = clamp_to(x, t.max_x);
+        let y0 = clamp_to(y, t.max_y);
+        let row0 = ((y0 >> 16) as u32).wrapping_mul(t.stride);
+        let t00 = cpu.mem.read8(t.base.wrapping_add(row0).wrapping_add((x0 >> 16) as u32))? as u32;
+        let y1 = clamp_to(y.wrapping_add(0x10000), t.max_y);
+        let row1 = ((y1 >> 16) as u32).wrapping_mul(t.stride);
+        let t01 = cpu.mem.read8(t.base.wrapping_add(row1).wrapping_add((x0 >> 16) as u32))? as u32;
+        let fy = (y0 as u32) >> 8 & 0xff;
+        let a = t00 | t00 << 16;
+        let b = t01 | t01 << 16;
+        let left = uxtb16(a.wrapping_add(b.wrapping_sub(a).wrapping_mul(fy) >> 8));
+        let x1 = clamp_to(x.wrapping_add(0x10000), t.max_x);
+        let t10 = cpu.mem.read8(t.base.wrapping_add(row0).wrapping_add((x1 >> 16) as u32))? as u32;
+        let t11 = cpu.mem.read8(t.base.wrapping_add(row1).wrapping_add((x1 >> 16) as u32))? as u32;
+        let c = t10 | t10 << 16;
+        let d = t11 | t11 << 16;
+        let right = uxtb16(c.wrapping_add(d.wrapping_sub(c).wrapping_mul(fy) >> 8));
+        let fx = (x0 as u32) >> 8 & 0xff;
+        let low = uxtb16(left.wrapping_add(right.wrapping_sub(left).wrapping_mul(fx) >> 8));
+        let high_right = uxtb16((t10 | 0xff_0000).wrapping_add((t11 | 0xff_0000).wrapping_sub(t10 | 0xff_0000).wrapping_mul(fy) >> 8));
+        let high_left = uxtb16((t00 | 0xff_0000).wrapping_add((t01 | 0xff_0000).wrapping_sub(t00 | 0xff_0000).wrapping_mul(fy) >> 8));
+        let high = high_right.wrapping_sub(high_left).wrapping_mul(fx).wrapping_add(high_left << 8) & !0x00ff_00ff;
+        cpu.mem.write32(out, low | high)?;
+        out = out.wrapping_add(4);
+        x = x.wrapping_add(t.du);
+        y = y.wrapping_add(t.dv);
+    }
+    Ok(Some(Next::Return))
 }
 
 // floorf and ceilf of libsystem_m, which the rasterizer calls through stubs for every scanline.
@@ -738,8 +833,9 @@ fn texture_span(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
 /// steps, mask)` draws one span of a layer into the destination surface.
 ///
 /// Taken here: a textured layer drawn into a 32-bit surface without a separate alpha plane,
-/// either copied or blended with source-over. Everything else returns `None` before anything
-/// has been written.
+/// possibly times a constant colour (its opacity), either copied or blended with source-over;
+/// and a solid colour copied into such a surface. Everything else returns `None` before
+/// anything has been written.
 fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     use crate::simd::neon32;
     let (shape, x, y, count, sp) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3], cpu.st.r[13]);
@@ -764,18 +860,34 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     if output == 0 || cpu.mem.read32(surface.wrapping_add(0x10c))? != 0x20 || pixel_bytes != 4 {
         return Ok(None);
     }
-    if cpu.mem.read32(paint.wrapping_add(0xa8))? != 1 {
+    let kind = cpu.mem.read32(paint.wrapping_add(0xa8))?;
+    let blended = cpu.mem.read8(paint.wrapping_add(0xb4))? & 1 != 0;
+    if kind == 0 && !blended {
+        // A solid colour, copied: the guest has CoreGraphics fill the span with the shape's colour.
+        let color = cpu.mem.read32(shape.wrapping_add(0xc))?;
+        if !span_usable(cpu, output, count, true) {
+            return Ok(None);
+        }
+        for index in 0..count {
+            cpu.mem.write32(output.wrapping_add(index << 2), color)?;
+        }
+        return Ok(Some(Next::Return));
+    }
+    if kind != 1 {
         return Ok(None);
     }
-    let blended = cpu.mem.read8(paint.wrapping_add(0xb4))? & 1 != 0;
-    match cpu.mem.read8(format.wrapping_add(8))? {
-        1 => {}
-        2 if cpu.mem.read32(shape.wrapping_add(0xc))? == u32::MAX => {}
+    // The texture times a constant colour (a layer's opacity), or the texture as it is.
+    let tint = match cpu.mem.read8(format.wrapping_add(8))? {
+        1 => None,
+        2 => match cpu.mem.read32(shape.wrapping_add(0xc))? {
+            u32::MAX => None,
+            color => Some(color),
+        },
         _ => return Ok(None),
-    }
+    };
     let plain = cpu.mem.read8(format.wrapping_add(0xd))? == 0;
     let image = paint.wrapping_add(4);
-    if !blended {
+    if !blended && tint.is_none() {
         // Copied: one sampler call for the whole span, straight into the surface.
         let arrays = [values, steps, row_values];
         let mut value = |cpu: &mut Cpu, array: u32, index: u32| cpu.mem.read32(arrays[array as usize].wrapping_add(index << 2));
@@ -785,10 +897,10 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         sampler.run(cpu, texture, count, |cpu, index, pixel| cpu.mem.write32(output.wrapping_add(index << 2), pixel))?;
         return Ok(Some(Next::Return));
     }
-    if cpu.mem.read32(paint.wrapping_add(0xac))? & !1 != SOURCE_OVER {
+    if blended && cpu.mem.read32(paint.wrapping_add(0xac))? & !1 != SOURCE_OVER {
         return Ok(None);
     }
-    // Blended: up to 256 pixels at a time, and between two chunks every interpolated value in
+    // Blended, or tinted: up to 256 pixels at a time, and between two chunks every interpolated value in
     // use moves on by its step times the length of the chunk. The values the texture needs are
     // numbers 8 and 9; they are followed here in a copy, so that nothing is written before
     // every chunk is known to have a sampler.
@@ -880,8 +992,12 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         }
     }
     for pixel in &pixels[..count as usize] {
-        let below = cpu.mem.read32(output)?;
-        cpu.mem.write32(output, source_over(below, *pixel))?;
+        let above = match tint {
+            Some(color) => tinted(*pixel, color),
+            None => *pixel,
+        };
+        let result = if blended { source_over(cpu.mem.read32(output)?, above) } else { above };
+        cpu.mem.write32(output, result)?;
         output = output.wrapping_add(4);
     }
     Ok(Some(Next::Return))

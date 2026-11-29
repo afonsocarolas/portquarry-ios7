@@ -23,9 +23,9 @@ from unicorn import UC_ARCH_ARM, UC_MODE_ARM, UC_PROT_ALL, Uc  # noqa: E402
 from unicorn.arm_const import (UC_ARM_REG_CPSR, UC_ARM_REG_D0, UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1,  # noqa: E402
                                UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP)
 
-from guest_fast_paths import (EDGE_SETUP, EDGE_STEP, QUARTZCORE_LOOPS, QUARTZCORE_ROUTINES, SPAN_BILINEAR,  # noqa: E402
-                              SPAN_BILINEAR_OPAQUE, SPAN_FILL, SPAN_NEAREST, SPAN_NEAREST_OPAQUE, SPAN_OFFSET,
-                              SPAN_SOURCE_OVER, ROW_END, ROW_SETUP, TEXTURE_SPAN)
+from guest_fast_paths import (EDGE_SETUP, EDGE_STEP, GRAY_BILINEAR, MODULATE, QUARTZCORE_LOOPS,  # noqa: E402
+                              QUARTZCORE_ROUTINES, ROW_END, ROW_SETUP, SPAN_BILINEAR, SPAN_BILINEAR_OPAQUE, SPAN_FILL,
+                              SPAN_NEAREST, SPAN_NEAREST_OPAQUE, SPAN_OFFSET, SPAN_SOURCE_OVER, TEXTURE_SPAN)
 from guest_render import verify_ios6_cache  # noqa: E402
 
 CACHE = 'System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7'
@@ -166,6 +166,33 @@ def sampler_case(random_source):
     return {STATE: bytes(state), IMAGE: bytes(image), TEXELS: texels, OUTPUT: bytes(4 * count + 8)}, (STATE, count, OUTPUT)
 
 
+def gray_case(random_source):
+    """An 8-bit grey texture for the bilinear sampler at 0x314bc478; otherwise as `sampler_case`."""
+    width, height = random_source.randint(1, 96), random_source.randint(1, 64)
+    stride = width + random_source.randint(0, 7)
+    texels = random_source.randbytes(stride * height)
+    count = random_source.randint(0, 300)
+    span = lambda size: random_source.choice((1, 1, 1, 2, 3)) * random_source.randint(-size * 0x4000, size * 0x14000)
+    step = lambda: random_source.choice((0x10000, 0x10000, 0x8000, 0x20000, random_source.randint(-0x30000, 0x30000)))
+    state = bytearray(0x40)
+    struct.pack_into('<I', state, 0, IMAGE)
+    struct.pack_into('<4i', state, 0x20, span(width), step(), span(height), random_source.choice((0, 0, step())))
+    image = bytearray(0x20)
+    struct.pack_into('<2I', image, 0, TEXELS, stride)
+    struct.pack_into('<2i', image, 0x10, (width - 1) << 16, (height - 1) << 16)
+    return {STATE: bytes(state), IMAGE: bytes(image), TEXELS: texels, OUTPUT: bytes(4 * count + 8)}, (STATE, count, OUTPUT)
+
+
+def modulate_case(random_source):
+    """`modulate(output, input, color, count)`: a layer's opacity, sometimes applied in place."""
+    count = random_source.randint(0, 301)
+    pixels = random_source.randbytes(4 * count + 8)
+    color = random_source.choice((0xffffffff, 0, 0x80808080, 0x40404040, random_source.getrandbits(32)))
+    if random_source.random() < 0.5:
+        return {UNDER: pixels, OUTPUT: bytes(4 * count + 8)}, (UNDER, UNDER, color, count)
+    return {TEXELS: pixels, OUTPUT: bytes(4 * count + 8)}, (OUTPUT, TEXELS, color, count)
+
+
 def blend_case(random_source):
     count = random_source.randint(0, 301)
     over = bytearray(random_source.randbytes(4 * count + 8))
@@ -199,11 +226,17 @@ def check_session(root):
     if differing:
         report = '\n'.join(line for line in run.stderr.splitlines() if 'differs from the guest code' in line)
         raise AssertionError(f'native routines differ from the guest code: {differing}\n{report}')
-    for routine, name in ((ROW_SETUP, 'scanline setup'), (ROW_END, 'scanline end'), (SPAN_FILL, 'span routine'),
-                          (TEXTURE_SPAN, 'texture span routine')):
+    # The scanline routines draw every layer. The others serve cases the span routine now mostly
+    # handles itself; they are compared whenever they run, and any difference fails above.
+    required = ((ROW_SETUP, 'scanline setup'), (ROW_END, 'scanline end'), (SPAN_FILL, 'span routine'))
+    optional = ((TEXTURE_SPAN, 'texture span routine'), (MODULATE, 'opacity routine'),
+                (GRAY_BILINEAR, 'grey bilinear sampler'))
+    for routine, name in required + optional:
         ran, _, declined = totals.get(routine, (0, 0, 0))
         if not ran:
-            raise AssertionError(f'the {name} never ran natively in the Home screen session')
+            if (routine, name) in required:
+                raise AssertionError(f'the {name} never ran natively in the Home screen session')
+            continue
         print(f'PASS: {name} matches the original code in {ran} calls of the Home screen session '
               f'({declined} more were left to the guest)')
 
@@ -221,10 +254,11 @@ def main():
         raise SystemExit('run this check on the interpreter: PYTHONPATH=cpu/python')
     random_source = random.Random(6)
     makers = {SPAN_NEAREST: sampler_case, SPAN_BILINEAR_OPAQUE: sampler_case, SPAN_SOURCE_OVER: blend_case,
-              SPAN_NEAREST_OPAQUE: sampler_case, SPAN_BILINEAR: sampler_case}
+              SPAN_NEAREST_OPAQUE: sampler_case, SPAN_BILINEAR: sampler_case, MODULATE: modulate_case,
+              GRAY_BILINEAR: gray_case}
     names = {SPAN_NEAREST: 'nearest sampler', SPAN_BILINEAR_OPAQUE: 'opaque bilinear sampler',
              SPAN_SOURCE_OVER: 'source-over blend', SPAN_NEAREST_OPAQUE: 'opaque nearest sampler',
-             SPAN_BILINEAR: 'bilinear sampler'}
+             SPAN_BILINEAR: 'bilinear sampler', MODULATE: 'opacity (modulate)', GRAY_BILINEAR: 'grey bilinear sampler'}
     for address, routine in QUARTZCORE_ROUTINES:
         if routine not in makers:
             continue

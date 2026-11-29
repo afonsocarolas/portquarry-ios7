@@ -20,6 +20,8 @@ SPAN_FILL = 9
 TEXTURE_SPAN = 10
 ROW_SETUP = 11
 ROW_END = 12
+MODULATE = 13
+GRAY_BILINEAR = 14
 
 # Thumb entry points in QuartzCore of the iPhone3,1 10A403 cache, at its preferred address. The
 # first five are whole functions; the others are loops inside the polygon rasterizer, given as
@@ -32,6 +34,8 @@ QUARTZCORE_ROUTINES = (
     (0x314b98c4, SPAN_BILINEAR),
     (0x314b6990, SPAN_FILL),
     (0x314b5398, TEXTURE_SPAN),
+    (0x314b5b30, MODULATE),  # a layer's opacity, applied to a span
+    (0x314bc478, GRAY_BILINEAR),  # bilinear sampling of an 8-bit grey texture
 )
 QUARTZCORE_LOOPS = (
     (0x314b7762, 0x314b77ae, EDGE_SETUP),

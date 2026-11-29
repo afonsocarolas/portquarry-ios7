@@ -5,6 +5,7 @@
 """Run an iOS application using UIKit's standalone mode."""
 import argparse
 import math
+import os
 import signal
 import sys
 import threading
@@ -12,6 +13,7 @@ import time
 from contextlib import closing, nullcontext
 from pathlib import Path
 
+import guest_profile
 from emulate import Emulator
 from firmware_profile import CAPABILITIES, IOS6, SYSTEM_VERSION, read_firmware_profile
 from guest_app_bundle import prepare_app
@@ -126,8 +128,11 @@ def run_persistent_app(app, image, dyld, argv, seed_board_capabilities):
     previous = signal.signal(signal.SIGTERM, stop) if main_thread else None
     try:
         with closing(app.run_steps(image, dyld if image.interpreter else None, argv, 120_000_000,
-                                   seed_board_capabilities=seed_board_capabilities)) as guest:
+                                   seed_board_capabilities=seed_board_capabilities)) as guest, \
+                guest_profile.start(lambda: os.fsdecode(app.process_name)) as profile:
             while not closing_session:
+                if profile is not None:
+                    profile.tick()
                 try:
                     active = next(guest)
                 except StopIteration as result:

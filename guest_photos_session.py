@@ -1,9 +1,11 @@
 """Run the native Photos app and assetsd on one virtual iOS device."""
+import os
 import signal
 import threading
 import time
 from contextlib import closing
 
+import guest_profile
 from emulate import Emulator
 from guest_checkpoint import prepare_checkpoint
 from guest_photo_privacy import ASSETSD_PATH
@@ -69,11 +71,15 @@ def run_native_photos(app, volume, image, dyld, argv, instruction_limit, seed_bo
         else:
             raise ValueError('the original assetsd exited before registering its Photos services')
 
+        # The profile counts the app and assetsd together: they take turns on this thread.
         with closing(app.run_steps(image, dyld, argv, instruction_limit,
-                                   seed_board_capabilities=seed_board_capabilities)) as photos:
+                                   seed_board_capabilities=seed_board_capabilities)) as photos, \
+                guest_profile.start(lambda: os.fsdecode(app.process_name)) as profile:
             daemon_active = False
             while True:
                 check_closed()
+                if profile is not None:
+                    profile.tick()
                 if daemon_active:
                     app.refresh_readonly_file_views()
                 try:

@@ -9,6 +9,8 @@ import threading
 import time
 
 ENABLED = bool(os.environ.get('PQ_PROFILE'))
+# Seconds per line; shorter intervals show where a moment such as an animation's start goes.
+INTERVAL = float(os.environ.get('PQ_PROFILE_INTERVAL', '1'))
 ORDER = ('render', 'guest', 'kernel', 'frame', 'deliver', 'idle')
 
 
@@ -40,7 +42,7 @@ class Profile:
     def tick(self):
         now = time.perf_counter()
         wall = now - self.started
-        if wall < 1.0 or self.stack:
+        if wall < INTERVAL or self.stack:
             return
         known = sum(self.totals.values())
         parts = [f'{bucket} {self.totals[bucket] * 1000 / wall:.0f}' for bucket in ORDER if bucket in self.totals]
@@ -51,7 +53,8 @@ class Profile:
         if gaps:
             counts += (f'; frames {len(self.shown)}, gap ms median {gaps[len(gaps) // 2] * 1000:.0f}'
                        f' p90 {gaps[len(gaps) * 9 // 10] * 1000:.0f}')
-        print(f'[profile] {self.name()}: ms per s: {", ".join(parts)}; per s: {counts}', flush=True)
+        stamp = f' at {now % 1000:.2f}' if INTERVAL < 1 else ''
+        print(f'[profile]{stamp} {self.name()}: ms per s: {", ".join(parts)}; per s: {counts}', flush=True)
         self.totals, self.counts, self.started = {}, {}, now
         self.shown = self.shown[-1:]
 

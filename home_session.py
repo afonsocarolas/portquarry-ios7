@@ -113,6 +113,8 @@ class Guest:
         self.gate.set()
         self.started = time.monotonic()
         self.drew = False
+        # When SpringBoard was last asked to bring the app up, and how many frames it had drawn by then.
+        self.launched = None
 
     def send(self, line):
         try:
@@ -171,6 +173,12 @@ class HomeSession:
         self.board_emulator = None
         self.standing_still = threading.Event()
         self.standing_still.set()
+        # SpringBoard's frames, counted, and when the last one came: its animations between the Home
+        # screen and an app are shown in full before the app's own frames take over.
+        self.board_frames = 0
+        self.board_at = 0.0
+        # After the Home button, the app's last frame stays up until SpringBoard draws its first new one.
+        self.hold = None
 
     @staticmethod
     def log(message):
@@ -193,8 +201,34 @@ class HomeSession:
         return b''.join(pixels[row * stride:row * stride + width * 4] for row in range(height))
 
     def submitted(self, frame):
+        if frame.key == BOARD:
+            self.board_frames += 1
+            self.board_at = time.monotonic()
+            if self.hold is not None:
+                with self.lock:
+                    self.hold = None
+                    self.refresh()
+                return
         if frame.key == self.shown:
             self.deliver(frame.last_pixels, *frame.shape)
+
+    # SpringBoard zooms an app open: from its launch image when the app starts, from its last frame
+    # when it comes back from the background. The app's frames take over once that has played: after
+    # SpringBoard has drawn a few frames and then stood still, or after REVEAL_LIMIT at the latest.
+    REVEAL_LIMIT = 1.2
+    REVEAL_FRAMES = 3
+    REVEAL_QUIET = 0.08
+
+    def revealed(self, entry):
+        if entry.launched is None:
+            return True
+        began, mark = entry.launched
+        now = time.monotonic()
+        if (now - began > self.REVEAL_LIMIT
+                or (self.board_frames - mark >= self.REVEAL_FRAMES and now - self.board_at > self.REVEAL_QUIET)):
+            entry.launched = None
+            return True
+        return False
 
     # Launching, called on SpringBoard's thread.
 
@@ -235,6 +269,8 @@ class HomeSession:
         with self.lock:
             self.visible = program
             self.pending.add(entry.pid)
+            self.hold = None
+            entry.launched = (time.monotonic(), self.board_frames)
             entry.gate.set()
         self.log(f'launch {label} as guest {entry.pid}')
         return entry.pid
@@ -426,11 +462,17 @@ class HomeSession:
         if not self.board.drew and board is not None and board.painted:
             self.board.drew = True
             self.log(f'SpringBoard drew its first frame after {time.monotonic() - self.board.started:.1f} s')
-        shown = entry.key if ready else BOARD
+        showable = ready and self.revealed(entry)
+        shown = entry.key if showable else BOARD
+        if shown == BOARD and self.hold is not None:
+            if self.hold in self.frames:
+                shown = self.hold
+            else:
+                self.hold = None
         if shown != self.shown:
             self.shown = shown
             if self.on_title is not None:
-                self.on_title(self.catalog[self.visible][1] if ready else None)
+                self.on_title(self.catalog[self.visible][1] if showable else None)
             frame = self.frames.get(shown)
             if frame is not None and frame.gl is not None:
                 self.deliver_gl(*frame.gl)
@@ -462,6 +504,7 @@ class HomeSession:
                 if entry is not None and fields[-1] == b'down':
                     abandoned = entry.pid in self.pending and entry.pid not in self.displayed
                     self.visible = None
+                    self.hold = None if abandoned or self.shown != entry.key else entry.key
                     self.refresh()
                     if abandoned:
                         entry.interrupt()
