@@ -13,6 +13,7 @@ private enum LaunchMode: String, CaseIterable {
     case home = "Home Screen"
     case safari = "Safari (iOS 6)"
     case photos = "Photos (iOS 6)"
+    case buzzbee = "BuzzBee"
     case local = "Local App"
 }
 
@@ -140,6 +141,14 @@ private final class LauncherModel: ObservableObject {
             arguments += ["--system-app", "com.apple.mobilesafari"]
         case .photos:
             arguments += ["--system-app", "com.apple.mobileslideshow"]
+        case .buzzbee:
+            // A game that comes with PortQuarry, built from source for iOS 6.
+            guard let game = Bundle.main.resourceURL?.appendingPathComponent("Games/BuzzBee.ipa"),
+                  FileManager.default.fileExists(atPath: game.path) else {
+                status = "BuzzBee is missing from this package."
+                return
+            }
+            arguments += ["--run-app", game.path, "--host-gles"]
         case .local:
             let appPath = application.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !appPath.isEmpty else {

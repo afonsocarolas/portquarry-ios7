@@ -57,7 +57,7 @@ make ios-ipa-with-ios6
 
 ## 提供固件和应用
 
-应用包内没有 Apple 的文件。固件由应用从 Apple 的服务器下载，游戏由使用者自行提供。
+应用包内没有 Apple 的文件。固件由应用从 Apple 的服务器下载。应用自带一个原创小游戏 [BuzzBee](../games/buzzbee/README.md)，其余游戏由使用者自行提供。
 
 1. 点 `Download iOS 6.0 from Apple`。应用下载 `iPhone3,1_6.0_10A403_Restore.ipsw`（930 MB，支持断点续传），核对大小和 SHA-1，向 `api.ipsw.me` 查询根文件系统密钥，然后在本机解密并解包。查不到密钥时可以手动输入。
 2. 解密和解包由 `firmware_image.py` 与 `firmware_setup.py` 完成，不依赖 macOS 的磁盘工具：解开 FileVault 式的加密层、UDIF 压缩块和 HFSX 卷，保留修改时间。语音、手写、非英文输入法等来宾用不到的数据不解出，装好后约 1.0 GB、46,015 项。iPhone 14 上从已有的 IPSW 安装实测约 30 秒。
@@ -85,7 +85,7 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 make ios-device-check IOS_DEVICE=<设备 UDID>
 ```
 
-应用和固件已经装在设备上时，这条命令依次运行十二个脚本场景并逐项报告 PASS 或 FAIL：设置首帧、设置滚动的帧数、键盘滑出时的帧数、计算器、备忘录、通讯录、邮件、相机、照片、Safari、主屏（解锁并从图标打开设置）和游戏帧率。`PQ_AUTORUN=system:<包标识>` 可以直接打开固件里的任何应用。诊断文件保存在 `build/ios-device-check/`。
+应用和固件已经装在设备上时，这条命令依次运行十三个脚本场景并逐项报告 PASS 或 FAIL：设置首帧、设置滚动的帧数、键盘滑出时的帧数、计算器、备忘录、通讯录、邮件、相机、照片、Safari、主屏（解锁并从图标打开设置）、游戏帧率（列表里的第一个应用），以及自己飞的 BuzzBee（每秒至少 30 帧、得分到 5）。`PQ_AUTORUN=system:<包标识>` 可以直接打开固件里的任何应用。诊断文件保存在 `build/ios-device-check/`。
 
 ## 无人值守检查
 

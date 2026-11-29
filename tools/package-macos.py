@@ -109,6 +109,10 @@ def build(workspace, version, identity, *, notices_dir=None, ios6_root_image=Non
                     CFBundleExecutable=launcher.name, LSMinimumSystemVersion='13.0')
     info.write_bytes(plistlib.dumps(metadata))
     notices.rename(contents / 'Resources' / notices.name)
+    # Games that come with the app, built from source for the guest's iOS 6 (games/buzzbee/README.md).
+    games = contents / 'Resources' / 'Games'
+    games.mkdir()
+    run('/bin/sh', ROOT / 'games' / 'buzzbee' / 'build.sh', games / 'BuzzBee.ipa')
     if ios6_root_image is not None:
         firmware = contents / 'Resources' / 'Firmware'
         firmware.mkdir()

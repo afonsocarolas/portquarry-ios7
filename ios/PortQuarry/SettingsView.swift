@@ -74,7 +74,9 @@ struct SettingsView: View {
                     }
                     .disabled(unavailable)
                     .swipeActions {
-                        Button("Remove", role: .destructive) { session.removeApplication(application) }
+                        if !session.isIncluded(application) {
+                            Button("Remove", role: .destructive) { session.removeApplication(application) }
+                        }
                     }
                 }
                 Button("Add App…") { showsAppPicker = true }
@@ -84,7 +86,7 @@ struct SettingsView: View {
             } header: {
                 Text("Your apps")
             } footer: {
-                Text("A decrypted .ipa built for iOS 6 or earlier. Added apps also appear on the second Home page the next time the Home screen starts.")
+                Text("BuzzBee comes with PortQuarry. Add a decrypted .ipa built for iOS 6 or earlier; added apps also appear on the second Home page the next time the Home screen starts.")
             }
             Section("Options") {
                 TextField("Safari address", text: $safariAddress)

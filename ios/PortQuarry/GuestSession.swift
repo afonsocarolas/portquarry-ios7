@@ -251,7 +251,16 @@ final class GuestSession: ObservableObject {
             let items = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
             found += items.filter { ["ipa", "app"].contains($0.pathExtension.lowercased()) }.sorted { $0.path < $1.path }
         }
-        return found
+        return found + includedGames
+    }
+
+    /// Games that come with PortQuarry, built from `games/` in the repository; they cannot be removed.
+    var includedGames: [URL] {
+        (Bundle.main.urls(forResourcesWithExtension: "ipa", subdirectory: "Games") ?? []).sorted { $0.path < $1.path }
+    }
+
+    func isIncluded(_ application: URL) -> Bool {
+        includedGames.contains(application)
     }
 
     private func send(_ command: [String: Any]) {

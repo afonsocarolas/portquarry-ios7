@@ -30,7 +30,7 @@ uv run --offline --managed-python --python 3.14.7 --script tools/package-macos.p
 4. 启动器默认允许来宾使用 Mac 网络，并会记住你对 `Allow guest network access` 的选择；关闭后，下次启动仍保持关闭。原版 iOS 6 设置的 Wi-Fi 开关可控制当前来宾的虚拟网络。 [iOS 6 联网实测](ios6-network-games.md)
 5. 启动前用 `Battery level` 设置 0–100% 的虚拟电量，用 `Battery state` 选择未接电、充电中或接电但不充电。勾选 `Show battery percentage` 可在原版状态栏显示数字百分比。启动器会记住上次选择，改动在下次启动来宾时生效。原版充电图标会显示闪电。SpringBoard 保留原版的取整规则，最低显示 1%。
 
-在 10A403 上运行 Flappy Bird 1.2 或 Touch & Go 1.1 时，在 `Local App` 下勾选 `Experimental iOS 6 OpenGL ES`。另外可启用 OpenAL 音效，Touch & Go 可启用 AudioQueue 背景音乐。 [iOS 6 游戏实测](ios6-network-games.md)
+启动器的 `Open` 菜单里选 `BuzzBee` 可以直接玩随包附带的原创小游戏（需要 10A403 固件）。在 10A403 上运行 Flappy Bird 1.2 或 Touch & Go 1.1 时，在 `Local App` 下勾选 `Experimental iOS 6 OpenGL ES`。另外可启用 OpenAL 音效，Touch & Go 可启用 AudioQueue 背景音乐。 [iOS 6 游戏实测](ios6-network-games.md)
 
 固件、固件 key 和 iOS 应用均由测试者自行提供。程序临时挂载的根镜像只读，关掉模拟器窗口后自动卸载。独立启动的设置、Safari、照片和本地 App 会按所选固件路径保存来宾数据到 `~/Library/Application Support/PortQuarry/Devices/`；主屏模式仍使用临时数据。会话日志位于 `~/Library/Logs/PortQuarry`，可在启动器中点按 `Show Log` 打开。
 

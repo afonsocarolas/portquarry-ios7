@@ -298,7 +298,10 @@ def run_guest(command, input_fd):
     with tempfile.TemporaryDirectory(prefix='portquarry-frame-') as scratch:
         frame = Path(scratch) / 'frame.png'
         with (prepare_app(Path(app), ios_version=profile.version) if app else nullcontext()) as bundle:
+            # BuzzBee flies by itself for unattended checks.
+            guest_environment = (('BUZZBEE_AUTOPLAY', '1'),) if os.environ.get('PQ_AUTOPLAY') == 'buzzbee' else ()
             return run_app(root, frame, bundle=bundle, system_app=command.get('system_app'), input_fd=input_fd,
+                           guest_environment=guest_environment,
                            timeout=FOREVER, network=bool(command.get('network')),
                            host_gles1=bool(app), host_openal=bool(app) and bool(command.get('sound')),
                            host_audioqueue=bool(app) and bool(command.get('sound')),

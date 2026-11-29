@@ -86,6 +86,7 @@ struct ContentView: View {
                 case "safari": session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true, url: environment["PQ_URL"])
                 case "photos": session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network)
                 case "app": if let application = session.applications.first { session.runApplication(application, network: network, sound: sound) }
+                case "buzzbee": if let game = session.includedGames.first { session.runApplication(game, network: network, sound: sound) }
                 case let other?:
                     // system:<bundle identifier> opens any app of the firmware, for automated checks.
                     if other.hasPrefix("system:") {

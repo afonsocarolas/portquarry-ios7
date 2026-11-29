@@ -71,5 +71,6 @@ check safari 22 "s['phase'] == 'running Safari' and s['frames'] >= 1" PQ_AUTORUN
 check home 70 "'SpringBoard drew its first frame' in log and 'Preferences[backboard] as guest' in log and 'is on screen' in log and s['phase'] == 'running iOS 6' and most_frames(log) >= 5" \
     PQ_AUTORUN=home "PQ_SCRIPT=wait:30;swipe:50,430,245,430;wait:14;tap:274,327;wait:12;home"
 check game 26 "s['phase'].startswith('running') and s['fps'] >= 30" PQ_AUTORUN=app "PQ_SCRIPT=wait:14;tap:160,240"
+check buzzbee 30 "s['phase'] == 'running BuzzBee' and s['fps'] >= 30 and 'BuzzBee: score 5' in log" PQ_AUTORUN=buzzbee PQ_AUTOPLAY=buzzbee
 echo "diagnostics: $OUTPUT"
 exit $FAILED
