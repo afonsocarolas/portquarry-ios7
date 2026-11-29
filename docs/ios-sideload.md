@@ -65,8 +65,8 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 1. 打开应用，点 `Download iOS 6.0 from Apple`。下载 930 MB，建议连 Wi-Fi；可以点 `Pause` 暂停，下次从断点继续。
 2. 下载完成后应用会校验文件、解密系统镜像并解包，iPhone 14 上实测不到一分钟。完成后安装包自动删除，系统占用约 1 GB。整个过程中需要约 3.2 GB 可用空间。
-3. 点 `Settings`、`Safari` 或 `Photos` 运行原版应用。
-4. **添加游戏**：点 `Add App…`，选择一个未加密、面向 iOS 6 或更早系统的 `.ipa`。在列表里向左滑可以移除。
+3. 点 `Home Screen` 进入原版锁屏，滑动解锁后就是 iOS 6 的主屏；按屏幕下方的圆形按钮相当于 Home 键。也可以在 `Open one app directly` 里单独打开「设置」、Safari 或「照片」。
+4. **添加游戏**：点 `Add App…`，选择一个未加密、面向 iOS 6 或更早系统的 `.ipa`。它会出现在列表里，也会出现在主屏第二页。在列表里向左滑可以移除。
 
 解密需要这份固件的根文件系统密钥。应用会向公开的密钥索引 `api.ipsw.me` 查询；查不到时会显示输入框，可以手动粘贴 iPhone3,1 10A403 的 RootFileSystem 密钥（72 个十六进制字符）。
 

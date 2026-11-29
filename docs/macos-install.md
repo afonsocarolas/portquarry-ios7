@@ -9,7 +9,7 @@ make macos-package-smoke
 make macos-package-smoke IOS5_ROOT=/path/to/9A334/mount FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
-构建需要 Xcode 命令行工具和 `uv`。默认构建允许 `uv` 下载依赖，打包脚本会从网络读取第三方声明文件。普通包输出为 `build/dist/PortQuarry-0.2.0-macOS-arm64.dmg`。本机运行 `make macos-package-with-ios6` 会把 `artifacts/firmware/ios6/iPhone3,1_6.0_10A403-root.dmg` 装入 App，输出 `build/dist/PortQuarry-0.2.0-macOS-arm64-with-ios6.dmg`；启动器会自动选中该镜像和主屏模式。两种包都带配套 SHA-256 文件。内置原版固件的包只供持有该固件的本机测试，勿上传公开下载地址。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 9A334 后会验证原版 iOS 5「设置」及其状态栏。提供 10A403 后会另外验证 iOS 6「设置」、Safari、「照片」和主屏的 640 × 960 画面。两个固件参数也接受尚未挂载的根 DMG。画面和日志保存在 `build/macos-package-smoke/` 下的独立运行目录。
+构建需要 Xcode 命令行工具和 `uv`。默认构建允许 `uv` 下载依赖，打包脚本会从网络读取第三方声明文件。普通包输出为 `build/dist/PortQuarry-0.3.0-macOS-arm64.dmg`。本机运行 `make macos-package-with-ios6` 会把 `artifacts/firmware/ios6/iPhone3,1_6.0_10A403-root.dmg` 装入 App，输出 `build/dist/PortQuarry-0.3.0-macOS-arm64-with-ios6.dmg`；启动器会自动选中该镜像和主屏模式。两种包都带配套 SHA-256 文件。内置原版固件的包只供持有该固件的本机测试，勿上传公开下载地址。测试会挂载磁盘映像，把 App 复制到临时「应用程序」目录，用空白主目录和系统 PATH 通过原生启动器运行 ARM 指令、AES 测试向量和 Tcl 运行检查。提供 9A334 后会验证原版 iOS 5「设置」及其状态栏。提供 10A403 后会另外验证 iOS 6「设置」、Safari、「照片」和主屏的 640 × 960 画面。两个固件参数也接受尚未挂载的根 DMG。画面和日志保存在 `build/macos-package-smoke/` 下的独立运行目录。
 
 ## 离线打包
 
@@ -17,7 +17,7 @@ make macos-package-smoke IOS5_ROOT=/path/to/9A334/mount FIRMWARE_ROOT=/path/to/1
 
 ```sh
 uv run --offline --managed-python --python 3.14.7 --script tools/package-macos.py \
-  --version 0.2.0 --notices-dir '/path/to/PortQuarry.app/Contents/Resources/Third-Party Notices'
+  --version 0.3.0 --notices-dir '/path/to/PortQuarry.app/Contents/Resources/Third-Party Notices'
 ```
 
 指定 `--notices-dir` 后，打包脚本只从该目录读取 `Unicorn-COPYING.txt`、`unicorn-2.1.4.tar.gz`、`Tcl-license.terms` 和 `Tk-license.terms`。构建会按原有的 SHA-256 逐项核对，缺失或不符时立即退出。Python、PyInstaller 和 PyCryptodome 的声明仍从本次构建使用的依赖中读取。
@@ -40,9 +40,9 @@ uv run --offline --managed-python --python 3.14.7 --script tools/package-macos.p
 
 ```sh
 uv run --managed-python --python 3.14.7 --script tools/package-macos.py \
-  --version 0.2.0 --sign-identity 'Developer ID Application: 你的签名身份'
+  --version 0.3.0 --sign-identity 'Developer ID Application: 你的签名身份'
 make macos-package-smoke \
-  MACOS_PACKAGE=build/dist-signed/PortQuarry-0.2.0-macOS-arm64.dmg \
+  MACOS_PACKAGE=build/dist-signed/PortQuarry-0.3.0-macOS-arm64.dmg \
   FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 

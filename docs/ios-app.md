@@ -6,7 +6,7 @@
 
 | 环境 | 结果 |
 | --- | --- |
-| 实体 iPhone 14（iOS 17.3.1） | 原版「照片」显示空相簿页，Safari 启动并显示界面。应用内导入 1.57 GB 固件归档约 40 秒。原版「设置」在启动后 6–12 秒内显示首页，脚本触摸进入「通用」。Flappy Bird 1.2 显示标题画面，脚本点击开始并起飞，撞水管后进入 Game Over；标题与游戏中应用统计为 60 帧／秒 |
+| 实体 iPhone 14（iOS 17.3.1） | 原版主屏：解锁、从图标打开「设置」和 Flappy Bird、Home 键返回并再次打开。原版「照片」显示空相簿页，Safari 启动并显示界面。应用内导入 1.57 GB 固件归档约 40 秒。原版「设置」在启动后 6–12 秒内显示首页，脚本触摸进入「通用」。Flappy Bird 1.2 显示标题画面，脚本点击开始并起飞，撞水管后进入 Game Over；标题与游戏中应用统计为 60 帧／秒 |
 | iOS 27.2 模拟器（iPhone 18 Pro Max） | 同样的流程通过，另外验证了关闭「设置」后接着启动 Flappy Bird |
 
 真机上的画面由应用存到「文稿／Diagnostics」后取回，下面后两张是实体 iPhone 上的来宾帧。
@@ -96,6 +96,38 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings 'PQ_SCRIPT=wait:30;tap:150,360'
 ```
 
+## 主屏
+
+点 `Home Screen` 启动原版 SpringBoard：先是锁屏，滑动解锁后进入主屏，点图标打开应用，按屏幕下方的 Home 键返回。导入的 `.ipa` 出现在主屏第二页。
+
+Mac 上的窗口为每个来宾启动一个进程；iOS 只允许一个进程，所以 `home_session.py` 把每个来宾放在一条线程里，各自带一个解释器实例：
+
+| 事项 | 做法 |
+| --- | --- |
+| 启动应用 | SpringBoard 的启动请求由回调直接交给会话，会话新开一条线程运行该应用，返回它的来宾进程号 |
+| 显示 | 每个来宾保留自己的最新一帧，会话只把前台来宾的帧交给界面；应用画出第一帧后才通知 SpringBoard 它已就绪 |
+| 输入 | 触摸写入前台来宾的管道，Home 键交给 SpringBoard |
+| 回到主屏 | SpringBoard 的缩小动画需要应用的最后一帧，会话从内存直接提供 |
+| 后台 | 回到主屏后应用线程停在调度循环的入口，不占 CPU；再点图标时继续 |
+| 停止 | 会话对每条来宾线程触发 `KeyboardInterrupt`，各自保存数据后退出 |
+
+解释器在 ctypes 调用期间释放 GIL，两个来宾可以各占一个核心。原版的翻页和滚动惯性由 `CADisplayLink` 驱动，现在所有 iOS 6 来宾都能收到屏幕刷新通知（此前只有 OpenGL 游戏有）。
+
+2026-11-28 在 Mac 上用同一套会话代码逐个点开主屏第一页的图标：
+
+| 结果 | 应用 |
+| --- | --- |
+| 画出界面 | 信息、日历、照片、视频、地图（无地图数据）、天气、Passbook、备忘录、提醒事项、时钟、Game Center、iTunes 和 App Store（空白页）、设置、电话、Safari、音乐 |
+| 启动后中止，回到主屏 | 相机（照片服务不可用）、邮件（内部 XPC 服务断言失败） |
+
+![主屏第一页各应用的画面](ios6-stock-apps.png)
+
+这张表只说明应用能启动并画出第一屏，没有逐个验证功能。真机上验收的是：解锁、从图标打开「设置」、按 Home 返回、再次打开；翻到第二页打开 Flappy Bird、玩到 Game Over、返回再打开。
+
+![实体 iPhone 上的原版主屏](ios-device-home.png)
+
+`make home-session-smoke FIRMWARE_ROOT=…` 在 Mac 上用解释器跑同样的流程。
+
 ## 工作方式
 
 | 部分 | 做法 |
@@ -124,6 +156,6 @@ ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings 'P
 | 真机 | 只在一台 iPhone 14（iOS 17.3.1）上验收过，触摸由脚本注入，没有人工长时间游玩。其他机型、系统版本和内存占用未测 |
 | 来宾联网 | 列表里的开关默认关闭，Safari 始终联网。此前联网的来宾会在 URL 加载器启动时因 `malloc` 报错中止，原因是内核层没有应答 `getifaddrs()` 用的接口列表查询，原版代码随后释放了未初始化的链表；补上 `lo0` 和 `en0` 后，Mac 上联网的 Flappy Bird 运行 40 秒无报错，Safari 取到 `example.com` 的标题。真机上 Safari 能启动，但测试用的 iPhone 对本应用没有可用网络（应用自身直连 IP 也报 `No route to host`），公网页面在真机上未验收 |
 | 游戏声音 | 真机上 Flappy Bird 启动的 7 个 OpenAL 声音源全部在宿主进入播放状态，没有人在场确认听感。来宾日志有 `OALAudioSession` 设置类别失败的提示 |
-| 主屏 | 应用内只提供独立启动的「设置」、Safari、「照片」和导入的应用。SpringBoard 主屏依赖每个应用一个进程，尚未改成进程内多来宾 |
+| 主屏 | 「相机」和「邮件」启动后自行中止并回到主屏。后台应用只是静止，收不到进入后台的通知；同一时间只保留一个应用，打开另一个应用会结束前一个。没有多任务栏。「信息」等应用的后台守护进程不存在，功能只到界面为止 |
 | OpenGL ES | 宿主的 OpenGL ES 已被 Apple 标记为弃用，目前在 iOS 17.3.1 真机和 iOS 27.2 模拟器上可用。真机 GPU 不接受 BGRA 回读，iOS 后端固定用 RGBA 回读再换通道 |
 | 帧传输 | 游戏画面先由 `glReadPixels` 读回再交给界面，没有直接渲染到屏幕 |
