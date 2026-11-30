@@ -146,14 +146,16 @@ unsafe extern "C" fn pq_guest_open(
     root: *const c_char,
     executable: *const c_char,
     data: *const c_char,
+    network: bool,
     error: *mut c_char,
     capacity: usize,
 ) -> bool {
     let result = (|| {
-        GuestSession::open(
+        GuestSession::open_executable(
             &path_from_c(root)?,
             &path_from_c(executable)?,
             &path_from_c(data)?,
+            network,
         )
     })();
     open_session(result, error, capacity)
@@ -182,20 +184,37 @@ unsafe extern "C" fn pq_guest_open_ipa(
 }
 
 #[no_mangle]
-unsafe extern "C" fn pq_guest_open_browser(
+unsafe extern "C" fn pq_guest_open_system_app(
     root: *const c_char,
     data: *const c_char,
+    identifier: *const c_char,
+    network: bool,
     url: *const c_char,
     error: *mut c_char,
     capacity: usize,
 ) -> bool {
     let guest = (|| {
+        if identifier.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "guest application identifier is required",
+            ));
+        }
+        let identifier = CStr::from_ptr(identifier)
+            .to_str()
+            .map_err(io::Error::other)?;
         let url = if url.is_null() {
             None
         } else {
             Some(CStr::from_ptr(url).to_str().map_err(io::Error::other)?)
         };
-        GuestSession::open_browser(&path_from_c(root)?, &path_from_c(data)?, url)
+        GuestSession::open_system_app(
+            &path_from_c(root)?,
+            &path_from_c(data)?,
+            identifier,
+            network,
+            url,
+        )
     })();
     open_session(guest, error, capacity)
 }

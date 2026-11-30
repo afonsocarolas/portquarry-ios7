@@ -4,7 +4,7 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
-/// Owns the embedded Python thread and the pipes and callbacks it uses.
+/// Owns the guest session and the display and input it shares with the host app.
 final class GuestSession: ObservableObject {
     static let shared = GuestSession()
 
@@ -25,7 +25,9 @@ final class GuestSession: ObservableObject {
     private var commandPipe = Pipe()
     private var inputPipe = Pipe()
     private var started = false
+    private var legacyStarted = false
     private var rustGuest: RustGuest?
+    private var nativeRuntime: Bool { ProcessInfo.processInfo.environment["PQ_NATIVE_RUNTIME"] == "1" }
     private let frameLock = NSLock()
     private var pendingFrame: CGImage?
     private var frameScheduled = false
@@ -101,6 +103,16 @@ final class GuestSession: ObservableObject {
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
         refreshFirmware()
+        setenv("TMPDIR", NSTemporaryDirectory(), 1)
+        if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
+            startCapture()
+        }
+        phase = .idle
+    }
+
+    private func startLegacyRuntime() {
+        guard !legacyStarted else { return }
+        legacyStarted = true
 
         let resources = Bundle.main.resourcePath!
         let library = Bundle.main.privateFrameworksPath! + "/pqcpu.framework/pqcpu"
@@ -112,7 +124,6 @@ final class GuestSession: ObservableObject {
         setenv("PQ_FRAME_GL_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallbackGL, to: Int.self))), 1)
         setenv("PQ_CAMERA_CALLBACK", String(UInt(bitPattern: unsafeBitCast(cameraCallback, to: Int.self))), 1)
         setenv("PQ_STATUS_CALLBACK", String(UInt(bitPattern: unsafeBitCast(statusCallback, to: Int.self))), 1)
-        setenv("TMPDIR", NSTemporaryDirectory(), 1)
         if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
             setenv("PQ_CAPTURE", diagnosticsDirectory.path, 1)
         }
@@ -125,9 +136,6 @@ final class GuestSession: ObservableObject {
         thread.stackSize = 64 << 20
         thread.qualityOfService = .userInteractive
         thread.start()
-        if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
-            startCapture()
-        }
     }
 
     var diagnosticsDirectory: URL { documents.appendingPathComponent("Diagnostics", isDirectory: true) }
@@ -284,6 +292,7 @@ final class GuestSession: ObservableObject {
     private func send(_ command: [String: Any]) {
         guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
         data.append(0x0a)
+        startLegacyRuntime()
         commandPipe.fileHandleForWriting.write(data)
     }
 
@@ -293,9 +302,9 @@ final class GuestSession: ObservableObject {
         image = nil
         runsHome = true
         let environment = ProcessInfo.processInfo.environment
-        if environment["PQ_NATIVE_HOME"] == "1" {
+        if nativeRuntime || environment["PQ_NATIVE_HOME"] == "1" {
             homeCanBeSaved = false
-            runRustGuest(firmware, source: .executable("/System/Library/CoreServices/SpringBoard.app/SpringBoard"), title: "iOS 6")
+            runRustGuest(firmware, source: .executable("/System/Library/CoreServices/SpringBoard.app/SpringBoard", network: network), title: "iOS 6")
             return
         }
         var command: [String: Any] = ["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path,
@@ -315,8 +324,8 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = false
-        if ProcessInfo.processInfo.environment["PQ_NATIVE_SETTINGS"] == "1" {
-            runRustGuest(firmware, source: .executable("/Applications/Preferences.app/Preferences"), title: "Settings")
+        if nativeRuntime || ProcessInfo.processInfo.environment["PQ_NATIVE_SETTINGS"] == "1" {
+            runRustGuest(firmware, source: .executable("/Applications/Preferences.app/Preferences", network: network), title: "Settings")
             return
         }
         send(["action": "run", "title": "Settings", "firmware": firmware.path, "network": network,
@@ -327,9 +336,10 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = false
-        if identifier == "com.apple.mobilesafari", network,
-           ProcessInfo.processInfo.environment["PQ_NATIVE_SAFARI"] == "1" {
-            runRustGuest(firmware, source: .browser(url), title: title)
+        let nativeSafari = identifier == "com.apple.mobilesafari" && network
+            && ProcessInfo.processInfo.environment["PQ_NATIVE_SAFARI"] == "1"
+        if nativeRuntime || nativeSafari {
+            runRustGuest(firmware, source: .systemApp(identifier, network: network, url: url), title: title)
             return
         }
         var command: [String: Any] = ["action": "run", "title": title, "firmware": firmware.path, "system_app": identifier,
@@ -343,7 +353,7 @@ final class GuestSession: ObservableObject {
         image = nil
         runsHome = false
         let environment = ProcessInfo.processInfo.environment
-        if environment["PQ_NATIVE_BUZZBEE"] == "1", url.lastPathComponent == "BuzzBee.ipa", isIncluded(url) {
+        if nativeRuntime || environment["PQ_NATIVE_BUZZBEE"] == "1", url.lastPathComponent == "BuzzBee.ipa", isIncluded(url) {
             runRustGuest(firmware, source: .archive(url, autoplay: environment["PQ_AUTOPLAY"] == "buzzbee"), title: "BuzzBee")
             return
         }
@@ -470,7 +480,7 @@ final class GuestSession: ObservableObject {
             rustGuest.stop()
             return
         }
-        pq_python_interrupt()
+        if legacyStarted { pq_python_interrupt() }
     }
 
     private var pendingStart: (() -> Void)?
@@ -491,14 +501,16 @@ final class GuestSession: ObservableObject {
             rustGuest.touch(phase, x: x, y: y)
             return
         }
+        guard legacyStarted else { return }
         inputPipe.fileHandleForWriting.write("touch \(phase) \(x) \(y)\n".data(using: .utf8)!)
     }
 
     func button(_ name: String, down: Bool) {
-        if let rustGuest, name == "home" {
-            if !down { rustGuest.returnHome() }
+        if let rustGuest {
+            if name == "home", !down { rustGuest.returnHome() }
             return
         }
+        guard legacyStarted else { return }
         inputPipe.fileHandleForWriting.write("\(name) \(down ? "down" : "up")\n".data(using: .utf8)!)
     }
 

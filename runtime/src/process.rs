@@ -388,19 +388,7 @@ impl Process {
             .firmware
             .as_ref()
             .ok_or_else(|| io::Error::other("workspace requires firmware"))?;
-        let applications = firmware.application_inventory()?;
-        let info = applications
-            .get(bundle)
-            .and_then(plist::Value::as_dictionary)
-            .ok_or_else(|| {
-                io::Error::other("workspace application is missing from LaunchServices")
-            })?;
-        let property = |name| {
-            info.get(name)
-                .and_then(plist::Value::as_string)
-                .ok_or_else(|| io::Error::other("invalid LaunchServices application entry"))
-        };
-        let executable = Path::new(property("Path")?).join(property("CFBundleExecutable")?);
+        let executable = firmware.application_executable(bundle)?;
         let image = firmware.executable(&executable)?;
         let entry = image
             .entry

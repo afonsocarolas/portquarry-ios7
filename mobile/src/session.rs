@@ -7,7 +7,6 @@ use tempfile::TempDir;
 const GUEST_BUDGET: u64 = 600_000_000;
 const HOME_BUDGET: u64 = 4_000_000_000;
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
-const SAFARI: &str = "/Applications/MobileSafari.app/MobileSafari";
 
 pub struct GuestSession {
     process: Process,
@@ -32,16 +31,29 @@ pub struct ScreenFrame {
 
 impl GuestSession {
     pub fn open(firmware_root: &Path, executable: &Path, data: &Path) -> io::Result<Self> {
-        let mut firmware = Firmware::read(firmware_root)?;
-        firmware.mount_user_data(data)?;
+        Self::open_executable(firmware_root, executable, data, false)
+    }
+
+    pub fn open_executable(
+        firmware_root: &Path,
+        executable: &Path,
+        data: &Path,
+        network: bool,
+    ) -> io::Result<Self> {
+        let firmware = Self::mount_firmware(firmware_root, data, network)?;
         Self::launch(firmware, executable, None, false)
     }
 
-    pub fn open_browser(firmware_root: &Path, data: &Path, url: Option<&str>) -> io::Result<Self> {
-        let mut firmware = Firmware::read(firmware_root)?;
-        firmware.mount_user_data(data)?;
-        firmware.enable_network();
-        let mut session = Self::launch(firmware, Path::new(SAFARI), None, false)?;
+    pub fn open_system_app(
+        firmware_root: &Path,
+        data: &Path,
+        identifier: &str,
+        network: bool,
+        url: Option<&str>,
+    ) -> io::Result<Self> {
+        let firmware = Self::mount_firmware(firmware_root, data, network)?;
+        let executable = firmware.application_executable(identifier)?;
+        let mut session = Self::launch(firmware, &executable, None, false)?;
         if let Some(url) = url {
             session.process.queue_open_url(url)?;
         }
@@ -55,11 +67,19 @@ impl GuestSession {
         data: &Path,
         autoplay: bool,
     ) -> io::Result<Self> {
-        let mut firmware = Firmware::read(firmware_root)?;
-        firmware.mount_user_data(data)?;
+        let mut firmware = Self::mount_firmware(firmware_root, data, false)?;
         let (unpacked, bundle) = crate::bundle::unpack(archive, scratch)?;
         let executable = firmware.mount_application(&bundle)?;
         Self::launch(firmware, &executable, Some(unpacked), autoplay)
+    }
+
+    fn mount_firmware(firmware_root: &Path, data: &Path, network: bool) -> io::Result<Firmware> {
+        let mut firmware = Firmware::read(firmware_root)?;
+        firmware.mount_user_data(data)?;
+        if network {
+            firmware.enable_network();
+        }
+        Ok(firmware)
     }
 
     fn launch(

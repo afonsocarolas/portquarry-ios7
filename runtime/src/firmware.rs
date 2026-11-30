@@ -77,6 +77,31 @@ impl Firmware {
         Image::read(&self.resolve(path)?)
     }
 
+    pub fn application_executable(&self, identifier: &str) -> io::Result<PathBuf> {
+        let applications = self.application_inventory()?;
+        let entry = applications
+            .get(identifier)
+            .and_then(plist::Value::as_dictionary)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "application is missing from guest LaunchServices",
+                )
+            })?;
+        let property = |name| {
+            entry
+                .get(name)
+                .and_then(plist::Value::as_string)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "invalid LaunchServices application entry",
+                    )
+                })
+        };
+        Ok(Path::new(property("Path")?).join(property("CFBundleExecutable")?))
+    }
+
     /// Allows the guest to use the host's TCP and UDP stack for this session.
     pub fn enable_network(&mut self) {
         self.network_enabled = true;

@@ -98,6 +98,7 @@ make ios-device-check IOS_DEVICE=<设备 UDID>
 | --- | --- |
 | `PQ_AUTOIMPORT` | 没有固件时自动导入「文稿」里的第一个归档 |
 | `PQ_AUTORUN` | `settings`、`safari`（配合 `PQ_URL`）、`photos` 或 `app`，就绪后自动启动 |
+| `PQ_NATIVE_RUNTIME` | 设为 `1`，让锁屏、主屏、原版内置应用及内置 BuzzBee 走 Rust 运行时。可用 `PQ_AUTORUN=system:<应用标识>` 直接打开内置应用。 |
 | `PQ_NATIVE_HOME` | 设为 `1` 并配合 `PQ_AUTORUN=home`，验证 Rust 运行时中的原版锁屏、主屏及内置应用。 |
 | `PQ_NATIVE_SETTINGS` | 设为 `1` 并配合 `PQ_AUTORUN=settings`，用 Rust 运行时验证原版「设置」。固件归档与 IPSW 安装均使用 Rust。 |
 | `PQ_NATIVE_BUZZBEE` | 设为 `1` 并配合 `PQ_AUTORUN=buzzbee`，从 iOS 应用启动内置 BuzzBee 的 Rust 版本。`PQ_AUTOPLAY=buzzbee` 可让游戏自动飞行。 |
