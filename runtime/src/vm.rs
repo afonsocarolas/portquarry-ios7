@@ -20,6 +20,7 @@ pub(crate) struct Vm {
 
 struct SharedView {
     range: Range<u64>,
+    offset: u64,
     backing: Rc<Backing>,
 }
 
@@ -34,6 +35,16 @@ impl Default for Vm {
 }
 
 impl Vm {
+    pub(crate) fn region(&self, memory: &Memory, address: u32) -> Option<[u32; 4]> {
+        let (first, last, protection) = memory
+            .regions()
+            .into_iter()
+            .find(|&(_, last, _)| address <= last)?;
+        let maximum = self.maximum.get(&first).copied().unwrap_or(7);
+        let length = last.checked_sub(first)?.checked_add(1)?;
+        Some([first, length, protection, maximum])
+    }
+
     pub(crate) fn allocate(
         &mut self,
         memory: &mut Memory,
@@ -117,6 +128,7 @@ impl Vm {
         let start = u64::from(address);
         self.shared.push(SharedView {
             range: start..start + length,
+            offset,
             backing,
         });
         self.set_maximum(start..start + length, maximum);
@@ -233,12 +245,14 @@ impl Vm {
                 if range.end >= view.range.end {
                     return false;
                 }
+                view.offset += range.end - view.range.start;
                 view.range.start = range.end;
                 return true;
             }
             if range.end < view.range.end {
                 tails.push(SharedView {
                     range: range.end..view.range.end,
+                    offset: view.offset + range.end - view.range.start,
                     backing: Rc::clone(&view.backing),
                 });
             }
@@ -329,6 +343,121 @@ impl Vm {
         };
         memory.write_raw(pointer, &u64::from(address).to_le_bytes()[..width]);
         0
+    }
+
+    pub(crate) fn remap(
+        &mut self,
+        memory: &mut Memory,
+        request: [u64; 3],
+        flags: u32,
+        source: u64,
+        copy: bool,
+    ) -> Result<[u32; 3], u32> {
+        let [_address, size, _mask] = request;
+        if size > u64::from(MEMORY_SIZE) {
+            return Err(3);
+        }
+        let length = size.next_multiple_of(PAGE);
+        if length == 0
+            || !source.is_multiple_of(PAGE)
+            || source.checked_add(length).is_none_or(|end| end > 1 << 32)
+        {
+            return Err(1);
+        }
+        let end = source + length;
+        let from = source as u32;
+        let (_, _, protection) = memory
+            .regions()
+            .into_iter()
+            .find(|&(first, last, _)| u64::from(first) <= source && end <= u64::from(last) + 1)
+            .ok_or(1u32)?;
+        let maximum = (source..end)
+            .step_by(PAGE_SIZE as usize)
+            .fold(7, |result, page| {
+                result & self.maximum.get(&(page as u32)).copied().unwrap_or(7)
+            });
+        let target = self.mach_map(memory, request, [flags, protection, maximum])?;
+        let target_start = u64::from(target);
+        // Borrowed cache mappings retain their original backing. A remap of their bytes can be read independently.
+        let shared = if copy || protection & 4 != 0 {
+            None
+        } else {
+            self.shared
+                .iter()
+                .find(|view| view.range.start <= source && end <= view.range.end)
+                .map(|view| {
+                    (
+                        Rc::clone(&view.backing),
+                        view.offset + source - view.range.start,
+                    )
+                })
+        };
+        let result = if let Some((backing, offset)) = shared {
+            self.replace_with_view(
+                memory,
+                target_start..target_start + length,
+                backing,
+                offset,
+                protection,
+            )
+        } else {
+            let mut bytes = vec![0; length as usize];
+            if !memory.read_raw(from, &mut bytes) {
+                Err(1)
+            } else if !copy
+                && protection & 4 == 0
+                && (source..end).step_by(PAGE_SIZE as usize).all(|page| {
+                    memory
+                        .host_page(page as u32)
+                        .is_some_and(|(_, owned)| owned)
+                })
+            {
+                Backing::new_with_contents(&bytes)
+                    .map_err(|_| 3u32)
+                    .and_then(|backing| {
+                        self.replace_with_view(
+                            memory,
+                            target_start..target_start + length,
+                            Rc::clone(&backing),
+                            0,
+                            protection,
+                        )?;
+                        self.replace_with_view(memory, source..end, backing, 0, protection)
+                    })
+            } else if memory.write_raw(target, &bytes) {
+                Ok(())
+            } else {
+                Err(1)
+            }
+        };
+        if let Err(error) = result {
+            let _ = self.deallocate(memory, target, size as u32);
+            return Err(error);
+        }
+        Ok([target, protection, maximum])
+    }
+
+    fn replace_with_view(
+        &mut self,
+        memory: &mut Memory,
+        range: Range<u64>,
+        backing: Rc<Backing>,
+        offset: u64,
+        protection: u32,
+    ) -> Result<(), u32> {
+        let length = range.end - range.start;
+        let start = range.start as u32;
+        let pointer = backing.pointer_to_view(offset, length).map_err(|_| 3u32)?;
+        // The range is already mapped. The pointer and range were checked before replacing it.
+        if !memory.unmap(start, length) || !memory.map_ptr(start, length, protection, pointer) {
+            return Err(3);
+        }
+        self.shared.push(SharedView {
+            range,
+            offset,
+            backing,
+        });
+        Ok(())
     }
 
     pub(crate) fn copy(&self, memory: &mut Memory, source: u32, target: u32, length: u32) -> u32 {
@@ -492,6 +621,55 @@ fn range_allows(memory: &Memory, address: u32, length: u64, protection: u32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remap_keeps_shared_pages_alive_and_honors_copy() {
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        let size = 3 * PAGE_SIZE;
+        let source = vm.allocate(&mut memory, size, 3).unwrap();
+        let [alias, _, _] = vm
+            .remap(
+                &mut memory,
+                [0, u64::from(size), 0],
+                1,
+                u64::from(source),
+                false,
+            )
+            .unwrap();
+        assert!(memory.write_raw(source + 2 * PAGE_SIZE, b"shared"));
+        let mut bytes = [0; 6];
+        assert!(memory.read_raw(alias + 2 * PAGE_SIZE, &mut bytes));
+        assert_eq!(&bytes, b"shared");
+        vm.deallocate(&mut memory, source + PAGE_SIZE, PAGE_SIZE)
+            .unwrap();
+        let page = source + 2 * PAGE_SIZE;
+        let [new_alias, _, _] = vm
+            .remap(
+                &mut memory,
+                [0, u64::from(PAGE_SIZE), 0],
+                1,
+                u64::from(page),
+                false,
+            )
+            .unwrap();
+        let [independent, _, _] = vm
+            .remap(
+                &mut memory,
+                [0, u64::from(PAGE_SIZE), 0],
+                1,
+                u64::from(page),
+                true,
+            )
+            .unwrap();
+        vm.deallocate(&mut memory, page, PAGE_SIZE).unwrap();
+        vm.deallocate(&mut memory, alias, size).unwrap();
+        assert!(memory.read_raw(new_alias, &mut bytes));
+        assert_eq!(&bytes, b"shared");
+        assert!(memory.write_raw(new_alias, b"change"));
+        assert!(memory.read_raw(independent, &mut bytes));
+        assert_eq!(&bytes, b"shared");
+    }
 
     #[test]
     fn copy_checks_permissions_and_preserves_overlapping_shared_bytes() {

@@ -1,11 +1,14 @@
 use crate::macho::word;
 use crate::notify::{self, Notify};
 use crate::vm::{Vm, MEMORY_SIZE};
+use pqcpu::cpu::State;
 use pqcpu::mem::Memory;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod iokit;
 mod local;
+mod status_bar;
 
 const HOST_PORT: u32 = 0x103;
 const TASK_PORT: u32 = 0x10b;
@@ -18,6 +21,7 @@ const NOTIFY_PORT: u32 = 0x123;
 const HOST_INFO: u32 = 200;
 const HOST_GET_IO_MASTER: u32 = 205;
 const HOST_GET_CLOCK_SERVICE: u32 = 206;
+const TASK_THREADS: u32 = 3402;
 const MACH_PORTS_LOOKUP: u32 = 3404;
 const TASK_GET_SPECIAL_PORT: u32 = 3409;
 const TASK_GET_EXCEPTION_PORTS: u32 = 3414;
@@ -76,6 +80,7 @@ struct ReceivePort {
 struct QueuedMessage {
     arrival: u64,
     bytes: Vec<u8>,
+    kernel: bool,
 }
 
 impl ReceivePort {
@@ -104,11 +109,14 @@ pub(crate) struct Mach {
     send_once: HashMap<u32, u32>,
     dead_names: HashMap<u32, u32>,
     semaphores: HashMap<u32, u32>,
+    threads: BTreeSet<u32>,
     wide_context: bool,
     notify: Notify,
     services: HashMap<Vec<u8>, u32>,
     owned_prefix: Option<Vec<u8>>,
     timers: BTreeMap<u32, Option<u64>>,
+    iokit: iokit::IoKit,
+    status_bar: Option<status_bar::StatusBar>,
 }
 
 impl Mach {
@@ -133,11 +141,14 @@ impl Mach {
             send_once: HashMap::new(),
             dead_names: HashMap::new(),
             semaphores: HashMap::new(),
+            threads: BTreeSet::from([THREAD_PORT]),
             wide_context,
             notify: Notify::new(),
             services: [(notify::SERVICE.to_vec(), NOTIFY_PORT)].into(),
             owned_prefix: None,
             timers: BTreeMap::new(),
+            iokit: iokit::IoKit::default(),
+            status_bar: None,
         }
     }
 
@@ -393,6 +404,7 @@ impl Mach {
             group.remove(&name);
         }
         self.notify.remove_port(name);
+        self.iokit.remove_destination(name);
         for port in self.services.values_mut().filter(|port| **port == name) {
             *port = 0;
         }
@@ -400,13 +412,25 @@ impl Mach {
     }
 
     fn enqueue(&mut self, port: u32, bytes: Vec<u8>) {
+        self.enqueue_from(port, bytes, true);
+    }
+
+    fn enqueue_guest(&mut self, port: u32, bytes: Vec<u8>) {
+        self.enqueue_from(port, bytes, false);
+    }
+
+    fn enqueue_from(&mut self, port: u32, bytes: Vec<u8>, kernel: bool) {
         let arrival = self.next_message;
         self.next_message = self.next_message.wrapping_add(1);
         self.replies
             .get_mut(&port)
             .unwrap()
             .messages
-            .push_back(QueuedMessage { arrival, bytes });
+            .push_back(QueuedMessage {
+                arrival,
+                bytes,
+                kernel,
+            });
     }
 
     pub(crate) fn declare_services(
@@ -434,8 +458,59 @@ impl Mach {
         self.services.get(name).is_some_and(|&port| port != 0)
     }
 
+    pub(crate) fn uses_ios6_input(&self) -> bool {
+        self.wide_context
+    }
+
+    fn input_destination(&self) -> Option<u32> {
+        let name = if self.wide_context {
+            b"PurpleSystemAppPort".as_slice()
+        } else {
+            b"PurpleSystemEventPort"
+        };
+        self.services
+            .get(name)
+            .copied()
+            .filter(|port| self.replies.contains_key(port))
+    }
+
+    pub(crate) fn input_queue_empty(&self) -> bool {
+        self.input_destination()
+            .is_some_and(|port| self.replies[&port].messages.is_empty())
+    }
+
+    pub(crate) fn input_queue_idle(&self) -> bool {
+        self.input_destination()
+            .is_none_or(|port| self.replies[&port].messages.is_empty())
+    }
+
+    pub(crate) fn post_input(&mut self, event: &[u8]) -> bool {
+        let Some(port) = self.input_destination() else {
+            return false;
+        };
+        let queue = &self.replies[&port];
+        if queue.messages.len() >= queue.queue_limit {
+            return false;
+        }
+        let mut message: Vec<_> = [
+            17u32 << 8,
+            (HEADER_SIZE + event.len()) as u32,
+            0,
+            port,
+            0,
+            123,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        message.extend(event);
+        self.enqueue_guest(port, message);
+        true
+    }
+
     pub(crate) fn new_thread_port(&mut self) -> Option<u32> {
         let port = self.allocate_name()?;
+        self.threads.insert(port);
         Some(self.issue_send(port))
     }
 
@@ -446,11 +521,16 @@ impl Mach {
     }
 
     pub(crate) fn release_thread_send(&mut self, port: u32) {
+        self.threads.remove(&port);
         self.deallocate_send(TASK_PORT, port);
     }
 
     pub(crate) fn has_semaphore(&self, port: u32) -> bool {
         self.semaphores.contains_key(&port)
+    }
+
+    pub(crate) fn has_send(&self, port: u32) -> bool {
+        self.send_rights.contains_key(&port)
     }
 
     pub(crate) fn semaphore_acquire(&mut self, port: u32) -> Option<bool> {
@@ -517,6 +597,9 @@ impl Mach {
         };
         if remaining == 0 {
             table.remove(&port);
+            if right == 0 {
+                self.iokit.release(port);
+            }
         } else {
             *rights = remaining;
         }
@@ -528,6 +611,7 @@ impl Mach {
         [address, options, send_size, capacity, name, timeout]: [u32; 6],
         memory: &mut Memory,
         vm: &mut Vm,
+        thread_state: impl Fn(u32) -> Option<State>,
     ) -> MessageResult {
         if options
             & !(SEND
@@ -554,7 +638,7 @@ impl Mach {
             if !memory.read_raw(address, &mut request) {
                 return MessageResult::Complete(SEND_INVALID_DATA);
             }
-            if let Err(error) = self.send(&request, memory, vm) {
+            if let Err(error) = self.send(&request, memory, vm, thread_state) {
                 return MessageResult::Complete(error);
             }
         }
@@ -645,13 +729,15 @@ impl Mach {
                 .filter(|deadline| *deadline <= Instant::now())
                 .map(|_| RECEIVE_TIMED_OUT);
         };
-        let Some(reply) = port.messages.front().map(|message| &message.bytes) else {
+        let Some(message) = port.messages.front() else {
             return deadline
                 .filter(|deadline| *deadline <= Instant::now())
                 .map(|_| RECEIVE_TIMED_OUT);
         };
+        let reply = &message.bytes;
+        let aligned = reply.len().next_multiple_of(4);
         let trailer_size = trailer_words * 4;
-        if (capacity as usize) < reply.len() + trailer_size {
+        if (capacity as usize) < aligned + trailer_size {
             let size = word(reply, 4).to_le_bytes();
             if options & RECEIVE_LARGE == 0 {
                 port.dequeue();
@@ -668,11 +754,17 @@ impl Mach {
         let mut trailer = [0u32; 17];
         trailer[1] = trailer_size as u32; // MACH_MSG_TRAILER_FORMAT_0.
         trailer[2] = port.sequence;
-        trailer[4] = 1; // Kernel security token.
+        if message.kernel {
+            trailer[4] = 1; // Kernel security token.
+        } else {
+            trailer[3..10].fill(501); // Effective, real and audit identities of the mobile guest.
+            trailer[10] = crate::process::PID;
+        }
         trailer[13] = port.context as u32;
         trailer[14] = (port.context >> 32) as u32;
-        let mut packet = Vec::with_capacity(reply.len() + trailer_size);
+        let mut packet = Vec::with_capacity(aligned + trailer_size);
         packet.extend(reply);
+        packet.resize(aligned, 0);
         packet.extend(
             trailer[..trailer_words]
                 .iter()
@@ -685,7 +777,13 @@ impl Mach {
         Some(0)
     }
 
-    fn send(&mut self, request: &[u8], memory: &mut Memory, vm: &mut Vm) -> Result<(), u32> {
+    fn send(
+        &mut self,
+        request: &[u8],
+        memory: &mut Memory,
+        vm: &mut Vm,
+        thread_state: impl Fn(u32) -> Option<State>,
+    ) -> Result<(), u32> {
         let destination = word(request, 8);
         if self.replies.contains_key(&destination) || self.send_once.contains_key(&destination) {
             return self.send_local(request, memory, vm);
@@ -694,12 +792,16 @@ impl Mach {
             return Err(SEND_INVALID_DEST);
         }
         let message_id = word(request, 20);
+        if self.iokit.is_oneway(destination, message_id) {
+            return self.backboard_oneway(destination, request);
+        }
         let route = (destination, message_id);
         let request_bits = word(request, 0);
         let expected_bits = if route == (TASK_PORT, SEMAPHORE_DESTROY)
             || route == (BOOTSTRAP_PORT, 403)
-            || destination == TASK_PORT && matches!(message_id, 3812 | 3826 | 4811)
+            || destination == TASK_PORT && matches!(message_id, 3812 | 3814 | 3826 | 4811 | 4813)
             || destination == NOTIFY_PORT && request_bits & 0x80000000 != 0
+            || self.iokit.expects_complex(destination, message_id)
         {
             0x80001513
         } else {
@@ -743,6 +845,13 @@ impl Mach {
             self.issue_send(IO_MASTER_PORT);
             reply_bits |= 0x80000000;
             append_port(&mut reply, IO_MASTER_PORT, 17);
+        } else if destination == IO_MASTER_PORT || self.iokit.owns(destination) {
+            let (complex, payload) =
+                self.iokit_request(destination, message_id, body, memory, vm)?;
+            if complex {
+                reply_bits |= 0x80000000;
+            }
+            reply.extend(payload);
         } else if message_id == 1000
             && matches!(destination, SYSTEM_CLOCK_PORT | CALENDAR_CLOCK_PORT)
         {
@@ -810,19 +919,57 @@ impl Mach {
                 }
                 Err(status) => reply.extend(status.to_le_bytes()),
             }
-        } else if route == (TASK_PORT, MACH_PORTS_LOOKUP) {
+        } else if destination == TASK_PORT && matches!(message_id, TASK_THREADS | MACH_PORTS_LOOKUP)
+        {
             if !body.is_empty() {
                 return Err(SEND_INVALID_DATA);
             }
             reply_bits |= 0x80000000;
-            // A direct launch inherits three empty registered ports.
-            let address = vm.allocate(memory, 12, 3).map_err(|_| SEND_TIMED_OUT)?;
+            let names: Vec<_> = if message_id == TASK_THREADS {
+                self.threads.iter().copied().collect()
+            } else {
+                vec![0; 3]
+            };
+            let count = names.len() as u32;
+            let address = if count == 0 {
+                0
+            } else {
+                vm.allocate(memory, count * 4, 3)
+                    .map_err(|_| SEND_TIMED_OUT)?
+            };
+            let words: Vec<_> = names.iter().flat_map(|name| name.to_le_bytes()).collect();
+            if !memory.write_raw(address, &words) {
+                return Err(SEND_INVALID_DATA);
+            }
+            for name in names.into_iter().filter(|&name| name != 0) {
+                self.issue_send(name);
+            }
             reply.extend(1u32.to_le_bytes());
             reply.extend(address.to_le_bytes());
-            reply.extend(3u32.to_le_bytes());
+            reply.extend(count.to_le_bytes());
             reply.extend([1, 1, 17, 2]);
             reply.extend(NDR);
-            reply.extend(3u32.to_le_bytes());
+            reply.extend(count.to_le_bytes());
+        } else if self.threads.contains(&destination) && matches!(message_id, 3601 | 3603) {
+            if body.len() != 16 {
+                return Err(SEND_INVALID_DATA);
+            }
+            reply.extend(NDR);
+            if let Some(state) = thread_state(destination)
+                .filter(|_| body[..8] == NDR && word(body, 8) == 1 && word(body, 12) >= 17)
+            {
+                reply.extend(0u32.to_le_bytes());
+                reply.extend(17u32.to_le_bytes());
+                reply.extend(
+                    state
+                        .r
+                        .into_iter()
+                        .chain([state.cpsr()])
+                        .flat_map(u32::to_le_bytes),
+                );
+            } else {
+                reply.extend(KERN_INVALID_ARGUMENT.to_le_bytes());
+            }
         } else if route == (TASK_PORT, TASK_GET_EXCEPTION_PORTS) {
             if body.len() != 12 {
                 return Err(SEND_INVALID_DATA);
@@ -834,6 +981,49 @@ impl Mach {
             }
             reply.extend(NDR);
             reply.extend(0u32.to_le_bytes());
+        } else if destination == TASK_PORT && matches!(message_id, 3814 | 4813) {
+            let wide = message_id == 4813;
+            let result = vm_remap(wide, body, memory, vm).ok_or(SEND_INVALID_DATA)?;
+            reply.extend(NDR);
+            match result {
+                Ok([address, protection, maximum]) => {
+                    reply.extend(0u32.to_le_bytes());
+                    if wide {
+                        reply.extend(u64::from(address).to_le_bytes());
+                    } else {
+                        reply.extend(address.to_le_bytes());
+                    }
+                    reply.extend(protection.to_le_bytes());
+                    reply.extend(maximum.to_le_bytes());
+                }
+                Err(code) => reply.extend(code.to_le_bytes()),
+            }
+        } else if route == (TASK_PORT, 3800) {
+            if body.len() != 20 {
+                return Err(SEND_INVALID_DATA);
+            }
+            let count = match word(body, 12) {
+                9 => 9u32,
+                10 => 8u32,
+                _ => 0,
+            };
+            if body[..8] != NDR || count == 0 || word(body, 16) < count {
+                reply.extend(NDR);
+                reply.extend(KERN_INVALID_ARGUMENT.to_le_bytes());
+            } else if let Some([first, length, protection, maximum]) =
+                vm.region(memory, word(body, 8))
+            {
+                reply_bits |= 0x80000000;
+                append_port(&mut reply, 0, 17);
+                reply.extend(NDR);
+                for value in [first, length, count, protection, maximum, 1, 0, 0] {
+                    reply.extend(value.to_le_bytes());
+                }
+                reply.resize(reply.len() + (count as usize - 5) * 4, 0);
+            } else {
+                reply.extend(NDR);
+                reply.extend(3u32.to_le_bytes()); // KERN_NO_SPACE.
+            }
         } else if route == (TASK_PORT, 3808) {
             if body.len() != 20 {
                 return Err(SEND_INVALID_DATA);
@@ -1079,6 +1269,47 @@ fn wide_word(low: u32, high: u32) -> u64 {
     u64::from(low) | (u64::from(high) << 32)
 }
 
+fn vm_remap(
+    wide: bool,
+    body: &[u8],
+    memory: &mut Memory,
+    vm: &mut Vm,
+) -> Option<Result<[u32; 3], u32>> {
+    if body.len() != if wide { 68 } else { 52 }
+        || word(body, 0) != 1
+        || body[14..16] != [19, 0]
+        || body[16..24] != NDR
+    {
+        return None;
+    }
+    let long = |offset| wide_word(word(body, offset), word(body, offset + 4));
+    let (request, flags, source, copy, inheritance) = if wide {
+        (
+            [long(24), long(32), long(40)],
+            word(body, 48),
+            long(52),
+            word(body, 60),
+            word(body, 64),
+        )
+    } else {
+        (
+            [
+                u64::from(word(body, 24)),
+                u64::from(word(body, 28)),
+                u64::from(word(body, 32)),
+            ],
+            word(body, 36),
+            u64::from(word(body, 40)),
+            word(body, 44),
+            word(body, 48),
+        )
+    };
+    if word(body, 4) != TASK_PORT || copy > 1 || inheritance > 2 {
+        return Some(Err(KERN_INVALID_ARGUMENT));
+    }
+    Some(vm.remap(memory, request, flags, source, copy != 0))
+}
+
 fn vm_map(id: u32, body: &[u8], memory: &mut Memory, vm: &mut Vm) -> Option<Result<u32, u32>> {
     let expected = match id {
         3812 => 60,
@@ -1124,6 +1355,37 @@ mod tests {
     use crate::events::{Outcome, Queue};
 
     #[test]
+    fn receive_distinguishes_guest_audit_identity_from_kernel_identity() {
+        let mut mach = Mach::new(true);
+        let port = mach.allocate_receive().unwrap();
+        let page = 0x1000;
+        let mut memory = Memory::new();
+        assert!(memory.map(page, 0x1000, 3));
+        let packet = [0u32, 24, 0, port, 0, 99]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>();
+        mach.enqueue_guest(port, packet.clone());
+        mach.enqueue(port, packet);
+        let request = Receive {
+            address: page,
+            capacity: 128,
+            name: port,
+            options: RECEIVE | (3 << 24),
+            deadline: None,
+        };
+        let mut data = [0; 76];
+        assert_eq!(mach.receive(request, &mut memory), Some(0));
+        assert!(memory.read_raw(page, &mut data));
+        assert_eq!(word(&data, 24 + 4 * 3), 501);
+        assert_eq!(word(&data, 24 + 4 * 10), crate::process::PID);
+        assert_eq!(mach.receive(request, &mut memory), Some(0));
+        assert!(memory.read_raw(page, &mut data));
+        assert_eq!(word(&data, 24 + 4 * 4), 1);
+        assert_eq!(word(&data, 24 + 4 * 10), 0);
+    }
+
+    #[test]
     fn releasing_a_receive_right_converts_remaining_sends_to_dead_names() {
         let mut mach = Mach::new(true);
         let port = mach.allocate_receive().unwrap();
@@ -1152,6 +1414,7 @@ mod tests {
             [message, RECEIVE, 0, 56, port, 0],
             &mut memory,
             &mut Vm::default(),
+            |_| None,
         );
         let MessageResult::Pending(wait) = result else {
             panic!("empty timer port should block")

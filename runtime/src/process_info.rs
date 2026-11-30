@@ -36,6 +36,15 @@ impl ProcessInfo {
         }
     }
 
+    pub(crate) fn process_name(&self) -> &[u8] {
+        let end = self
+            .name
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(self.name.len());
+        &self.name[..end]
+    }
+
     pub(crate) fn call(
         &mut self,
         memory: &mut Memory,

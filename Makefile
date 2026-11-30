@@ -31,7 +31,7 @@ rust-runtime-smoke: $(GUEST) build/workqueue-probe
 	cargo run --manifest-path runtime/Cargo.toml --release -- run $(GUEST)
 	cargo run --manifest-path runtime/Cargo.toml --release -- run build/workqueue-probe
 
-.PHONY: rust-firmware-entry-smoke rust-firmware-render-smoke rust-window-server-smoke
+.PHONY: rust-firmware-entry-smoke rust-firmware-render-smoke rust-window-server-smoke rust-settings-touch-smoke
 rust-firmware-entry-smoke:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
 	cargo build --locked --manifest-path runtime/Cargo.toml --release
@@ -55,6 +55,13 @@ rust-window-server-smoke:
 		/Applications/Preferences.app/Preferences -RegisterForSystemEvents YES
 	runtime/target/release/portquarry-runtime run-firmware --stop-at-window-server "$(FIRMWARE_ROOT)" \
 		/System/Library/CoreServices/SpringBoard.app/SpringBoard
+
+rust-settings-touch-smoke: build/check-frame
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
+	cargo build --locked --manifest-path runtime/Cargo.toml --release
+	runtime/target/release/portquarry-runtime run-firmware --capture-uikit-frame build/rust-prefs-tap.ppm \
+		--tap 118 363 "$(FIRMWARE_ROOT)" /Applications/Preferences.app/Preferences -RegisterForSystemEvents YES
+	build/check-frame --settings-tap build/rust-prefs-tap.ppm
 
 test-interpreter: cpu
 	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_second_core.py

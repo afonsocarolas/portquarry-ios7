@@ -1,0 +1,89 @@
+//! The run-loop observer for the verified iPhone3,1 iOS 6.0 cache.
+
+use pqcpu::{cpu::Cpu, native};
+
+pub(crate) const MAKE_KEY_AND_VISIBLE: u32 = 0x34e2a194;
+pub(crate) const INSTALL_RETURN: u32 = 0x2e;
+const OBSERVER_ENTRY: u32 = 0x48;
+pub(crate) const BITMAP_READY: u32 = 0xb2;
+
+pub(crate) fn install_compositor_routines(cpu: &mut Cpu) {
+    let routines = [
+        (0x314b972c, native::SPAN_NEAREST),
+        (0x314ba13c, native::SPAN_BILINEAR_OPAQUE),
+        (0x314bdddc, native::SPAN_SOURCE_OVER),
+        (0x314b9f9c, native::SPAN_NEAREST_OPAQUE),
+        (0x314b98c4, native::SPAN_BILINEAR),
+        (0x314b6990, native::SPAN_FILL),
+        (0x314b5398, native::TEXTURE_SPAN),
+        (0x314b5b30, native::MODULATE),
+        (0x314bc478, native::GRAY_BILINEAR),
+        (0x314b7762, native::EDGE_SETUP),
+        (0x314b781c, native::EDGE_STEP),
+        (0x314b6cee, native::SPAN_OFFSET),
+        (0x314b6d30, native::SPAN_OFFSET),
+        (0x314b7678, native::ROW_SETUP),
+        (0x314b780c, native::ROW_END),
+    ];
+    for (address, routine) in routines {
+        cpu.natives.insert(address, routine);
+        cpu.mark(address);
+    }
+}
+
+pub(crate) fn observer_code(stub: u32) -> Vec<u8> {
+    // CFRunLoopObserverCreate and CFRunLoopAddObserver install a callback in the main run loop.
+    let installer = [
+        0xb082u16, 0x4c0b, 0x9400, 0x2000, 0x9001, 0x2120, 0x2201, 0x2300, 0x4c08, 0x47a0, 0x4605,
+        0xb14d, 0x4c07, 0x47a0, 0x4629, 0x4a08, 0x6812, 0x4c06, 0x47a0, 0x4628, 0x4c06, 0x47a0,
+        0xb002, 0xbe01,
+    ];
+    let installer_literals = [
+        (stub + OBSERVER_ENTRY) | 1,
+        0x321a1bd1,
+        0x321a7abd,
+        0x321a1cad,
+        0x3997f3a4,
+        0x321962ad,
+    ];
+    let observer = [
+        // Find the key window and its CALayer.
+        0xb5f0u16, 0xb081, 0x481b, 0x491c, 0x4c1c, 0x47a0, 0x4604, 0xb37c, 0x491b, 0x4d1c, 0x47a8,
+        0xb358, 0x491d, 0x4d1e, 0x47a8, 0x4605, 0xb335,
+        // UIGraphicsBeginImageContextWithOptions at 320 × 480 points and scale 2.
+        0x481d, 0x491d, 0x2200, 0x4b1d, 0x4f1e, 0x47b8, 0x4f1e, 0x47b8, 0x4606, 0xb1d6,
+        // Render the key window and status bar layers into the guest's CGContext.
+        0x4628, 0x491d, 0x4632, 0x4f1d, 0x47b8, 0x4620, 0x4911, 0x4f11, 0x47b8, 0xb138, 0x4911,
+        0x4f11, 0x47b8, 0xb118, 0x4917, 0x4632, 0x4f17, 0x47b8,
+        // Expose the bitmap pointer in r5 and row stride in r7 before ending the image context.
+        0x4630, 0x4f16, 0x47b8, 0x4605, 0x4630, 0x4f15, 0x47b8, 0x4607, 0xbf00, 0x4f0f, 0x47b8,
+        0xb001, 0xbdf0,
+    ];
+    let observer_literals = [
+        0x39ee570cu32,
+        0x35202431,
+        0x34d8e605,
+        0x352020ea,
+        0x34e363e5,
+        0x35204de4,
+        0x34f5c61d,
+        0x3520471d,
+        0x34d90c25,
+        0x43a00000,
+        0x43f00000,
+        0x40000000,
+        0x34db4319,
+        0x34d96e39,
+        0x34db46c5,
+        0x3520dfc4,
+        0x314415e9,
+        0x32ccc1c1,
+        0x32ccc201,
+    ];
+    let mut code: Vec<_> = installer.into_iter().flat_map(u16::to_le_bytes).collect();
+    code.extend(installer_literals.into_iter().flat_map(u32::to_le_bytes));
+    debug_assert_eq!(code.len(), OBSERVER_ENTRY as usize);
+    code.extend(observer.into_iter().flat_map(u16::to_le_bytes));
+    code.extend(observer_literals.into_iter().flat_map(u32::to_le_bytes));
+    code
+}

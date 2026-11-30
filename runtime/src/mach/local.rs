@@ -142,7 +142,10 @@ impl Mach {
         {
             *slot = field.to_le_bytes();
         }
-        self.enqueue(destination, received);
+        if word(request, 20) == 33011 && bits == 0x1513 && request.len() == HEADER_SIZE {
+            self.seed_status_bar(destination, memory, vm);
+        }
+        self.enqueue_guest(destination, received);
         Ok(())
     }
 
@@ -327,7 +330,7 @@ mod tests {
             6,
             0x01000001,
         ]);
-        mach.send(&request, &mut memory, &mut vm).unwrap();
+        mach.send(&request, &mut memory, &mut vm, |_| None).unwrap();
         assert!(!memory.read_raw(address, &mut [0; 1]));
         let received = &mach.replies[&server].messages.front().unwrap().bytes;
         let reply = word(received, 8);
@@ -337,9 +340,10 @@ mod tests {
         assert!(memory.read_raw(word(received, 28), &mut data));
         assert_eq!(&data, b"pixels");
         let response = packet(&[COMPLEX | 0x1112, 28, reply, 0, 0, 40003, 0]);
-        mach.send(&response, &mut memory, &mut vm).unwrap();
+        mach.send(&response, &mut memory, &mut vm, |_| None)
+            .unwrap();
         assert_eq!(
-            mach.send(&response, &mut memory, &mut vm),
+            mach.send(&response, &mut memory, &mut vm, |_| None),
             Err(SEND_INVALID_DEST)
         );
         let received = &mach.replies[&client].messages.front().unwrap().bytes;
@@ -372,7 +376,7 @@ mod tests {
             0x01000001,
         ]);
         assert_eq!(
-            mach.send(&request, &mut memory, &mut vm),
+            mach.send(&request, &mut memory, &mut vm, |_| None),
             Err(INVALID_MEMORY)
         );
         assert!(memory.read_raw(address, &mut [0; 1]));

@@ -31,6 +31,7 @@ const FD_LIMIT: u32 = 256;
 const EMFILE: u32 = 24;
 const ENOTDIR: u32 = 20;
 const ENODEV: u32 = 19;
+const O_CLOEXEC: u32 = 0x01000000;
 
 type BsdResult = Result<u32, u32>;
 
@@ -39,6 +40,7 @@ pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
     queues: HashMap<u32, events::Queue>,
     shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
+    controls: HashMap<u32, DescriptorControl>,
     locks: Locks,
     pub(crate) shared: SharedMemory,
 }
@@ -48,14 +50,30 @@ struct Descriptor {
     directory: Option<Directory>,
 }
 
+struct DescriptorControl {
+    access: u32,
+    close_on_exec: bool,
+}
+
+impl DescriptorControl {
+    fn from_flags(flags: u32) -> Self {
+        Self {
+            access: flags & 0xf,
+            close_on_exec: flags & O_CLOEXEC != 0,
+        }
+    }
+}
+
 struct Directory {
     path: PathBuf,
     parent: PathBuf,
     is_data: bool,
+    mounts: Vec<DirectoryEntry>,
     entries: Option<Vec<DirectoryEntry>>,
     cursor: usize,
 }
 
+#[derive(Clone)]
 struct DirectoryEntry {
     name: Vec<u8>,
     inode: u64,
@@ -63,15 +81,41 @@ struct DirectoryEntry {
 }
 
 impl Files {
-    pub(crate) fn ioctl(&self, descriptor: u32) -> BsdResult {
-        if descriptor < 3
+    fn has_descriptor(&self, descriptor: u32) -> bool {
+        descriptor < 3
             || self.descriptors.contains_key(&descriptor)
             || self.queues.contains_key(&descriptor)
             || self.shared_descriptors.contains_key(&descriptor)
-        {
+    }
+
+    pub(crate) fn ioctl(&self, descriptor: u32) -> BsdResult {
+        if self.has_descriptor(descriptor) {
             return Err(25); // ENOTTY. None of these guest devices expose ioctl operations.
         }
         Err(EBADF)
+    }
+
+    pub(crate) fn fcntl(&mut self, descriptor: u32, command: u32, value: u32) -> BsdResult {
+        if !self.has_descriptor(descriptor) {
+            return Err(EBADF);
+        }
+        let control = self.controls.entry(descriptor).or_insert_with(|| {
+            DescriptorControl::from_flags(u32::from(matches!(descriptor, 1 | 2)))
+        });
+        match command {
+            1 => Ok(u32::from(control.close_on_exec)),
+            2 => {
+                control.close_on_exec = value & 1 != 0;
+                Ok(0)
+            }
+            3 => Ok(control.access),
+            4 => {
+                let mutable = 0x4 | 0x8 | 0x40; // O_NONBLOCK, O_APPEND, O_ASYNC.
+                control.access = (control.access & !mutable) | (value & mutable);
+                Ok(0)
+            }
+            _ => Err(ENOTSUP),
+        }
     }
 
     pub(crate) fn count(&self) -> u32 {
@@ -144,19 +188,28 @@ impl Files {
         let file = File::open(&path).map_err(errno)?;
         let info = file.metadata().map_err(errno)?;
         let directory = if info.is_dir() {
-            let root = firmware.ok_or(ENOENT)?.root();
-            let parent = path
-                .parent()
-                .filter(|parent| parent.starts_with(root))
-                .unwrap_or(&path)
-                .to_path_buf();
-            let is_data = path
-                .strip_prefix(root)
-                .is_ok_and(|relative| relative.starts_with("private/var"));
+            let firmware = firmware.ok_or(ENOENT)?;
+            let guest = firmware.guest_path_for(&path).map_err(errno)?;
+            let parent = firmware
+                .resolve(guest.parent().unwrap_or(&guest))
+                .map_err(errno)?;
+            let is_data = guest.starts_with("/private/var");
+            let mut mounts = Vec::new();
+            if guest == Path::new("/Applications") {
+                for (name, bundle) in firmware.applications() {
+                    let metadata = bundle.metadata().map_err(errno)?;
+                    mounts.push(DirectoryEntry {
+                        name: name.as_bytes().to_vec(),
+                        inode: metadata.ino(),
+                        kind: 4,
+                    });
+                }
+            }
             Some(Directory {
                 path,
                 parent,
                 is_data,
+                mounts,
                 entries: None,
                 cursor: 0,
             })
@@ -169,6 +222,8 @@ impl Files {
         };
         self.descriptors
             .insert(descriptor, Descriptor { file, directory });
+        self.controls
+            .insert(descriptor, DescriptorControl::from_flags(flags));
         Ok(descriptor)
     }
 
@@ -195,6 +250,7 @@ impl Files {
     }
 
     pub(crate) fn close(&mut self, descriptor: u32) -> BsdResult {
+        self.controls.remove(&descriptor);
         self.locks.close(descriptor);
         if self.queues.remove(&descriptor).is_some()
             || self.shared_descriptors.remove(&descriptor).is_some()
@@ -283,6 +339,8 @@ impl Files {
             .shared
             .open(path.into_os_string().into_encoded_bytes(), flags)?;
         self.shared_descriptors.insert(descriptor, object);
+        self.controls
+            .insert(descriptor, DescriptorControl::from_flags(flags));
         Ok(descriptor)
     }
 
@@ -462,6 +520,7 @@ impl Directory {
                 item.path().symlink_metadata()?,
             ));
         }
+        entries.extend_from_slice(&self.mounts);
         entries[2..].sort_unstable_by(|left, right| left.name.cmp(&right.name));
         Ok(entries)
     }
@@ -613,13 +672,12 @@ pub(crate) fn getattrlist(
     }
     .map_err(errno)?;
     let info = host.symlink_metadata().map_err(errno)?;
-    let root = firmware.root();
-    let name = Path::new("/").join(host.strip_prefix(root).map_err(|_| EINVAL)?);
+    let name = firmware.guest_path_for(&host).map_err(errno)?;
     let is_directory = info.is_dir();
     let parent = if common & 0x04000080 != 0 {
-        host.parent()
-            .filter(|parent| parent.starts_with(root))
-            .unwrap_or(root)
+        firmware
+            .resolve(name.parent().unwrap_or(&name))
+            .map_err(errno)?
             .metadata()
             .map_err(errno)?
             .ino()

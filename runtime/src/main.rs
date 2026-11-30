@@ -1,14 +1,25 @@
 use portquarry_runtime::macho::{FileType, Image};
-use portquarry_runtime::{Firmware, Process};
-use std::io::{self, Write};
+use portquarry_runtime::{Firmware, Process, TouchPhase};
+use std::fs::File;
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
-enum Startup {
+enum Startup<'a> {
     Normal,
     Entry(u32),
-    WindowServer { entry: u32, stop: bool },
+    WindowServer {
+        entry: u32,
+        stop: bool,
+    },
+    Frame {
+        entry: u32,
+        output: &'a Path,
+        uikit: bool,
+        tap: Option<(f32, f32)>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -27,6 +38,31 @@ fn command() -> io::Result<u8> {
         return Err(usage());
     };
     if command == "run-firmware" {
+        let (capture, args) = match args {
+            [flag, path, rest @ ..]
+                if flag == "--capture-frame" || flag == "--capture-uikit-frame" =>
+            {
+                (
+                    Some((Path::new(path), flag == "--capture-uikit-frame")),
+                    rest,
+                )
+            }
+            _ => (None, args),
+        };
+        let (tap, args) = match args {
+            [flag, x, y, rest @ ..]
+                if flag == "--tap" && capture.is_some_and(|(_, uikit)| uikit) =>
+            {
+                let coordinate = |value: &std::ffi::OsStr| {
+                    value
+                        .to_str()
+                        .and_then(|text| text.parse::<f32>().ok())
+                        .ok_or_else(usage)
+                };
+                (Some((coordinate(x)?, coordinate(y)?)), rest)
+            }
+            _ => (None, args),
+        };
         let (startup, args) = match args {
             [flag, rest @ ..]
                 if flag == "--stop-at-entry"
@@ -37,39 +73,64 @@ fn command() -> io::Result<u8> {
             }
             _ => (None, args),
         };
-        let (image_path, args) = match args {
-            [flag, image, rest @ ..] if flag == "--image" => (Some(Path::new(image)), rest),
-            _ => (None, args),
+        let (image_path, bundle, args) = match args {
+            [flag, image, rest @ ..] if flag == "--image" => (Some(Path::new(image)), None, rest),
+            [flag, bundle, rest @ ..] if flag == "--bundle" => {
+                (None, Some(Path::new(bundle)), rest)
+            }
+            _ => (None, None, args),
         };
         let [path, guest_args @ ..] = args else {
             return Err(usage());
         };
-        let [executable, ..] = guest_args else {
-            return Err(usage());
+        let mut firmware = Firmware::read(Path::new(path))?;
+        let installed;
+        let (executable, rest) = if let Some(bundle) = bundle {
+            installed = firmware.mount_application(bundle)?;
+            (installed.as_path(), guest_args)
+        } else {
+            let [executable, rest @ ..] = guest_args else {
+                return Err(usage());
+            };
+            (Path::new(executable), rest)
         };
-        let firmware = Firmware::read(Path::new(path))?;
         let image = match image_path {
             Some(image) => Image::read(image)?,
-            None => firmware.executable(Path::new(executable))?,
+            None => firmware.executable(executable)?,
         };
-        let startup = match startup {
-            Some(flag) => {
-                let entry = image
-                    .entry
-                    .ok_or_else(|| io::Error::other("no ARM executable entry"))?;
-                if flag == "--stop-at-entry" {
-                    Startup::Entry(entry)
-                } else {
-                    Startup::WindowServer {
-                        entry,
-                        stop: flag == "--stop-at-window-server",
+        let startup = if let Some((output, uikit)) = capture {
+            if startup.is_some() {
+                return Err(usage());
+            }
+            let entry = image
+                .entry
+                .ok_or_else(|| io::Error::other("no ARM executable entry"))?;
+            Startup::Frame {
+                entry,
+                output,
+                uikit,
+                tap,
+            }
+        } else {
+            match startup {
+                Some(flag) => {
+                    let entry = image
+                        .entry
+                        .ok_or_else(|| io::Error::other("no ARM executable entry"))?;
+                    if flag == "--stop-at-entry" {
+                        Startup::Entry(entry)
+                    } else {
+                        Startup::WindowServer {
+                            entry,
+                            stop: flag == "--stop-at-window-server",
+                        }
                     }
                 }
+                None => Startup::Normal,
             }
-            None => Startup::Normal,
         };
-        let argv: Vec<_> = guest_args
-            .iter()
+        let argv: Vec<_> = std::iter::once(executable.as_os_str())
+            .chain(rest.iter().map(|arg| arg.as_os_str()))
             .map(|value| value.as_encoded_bytes())
             .collect();
         return run(
@@ -116,10 +177,43 @@ fn command() -> io::Result<u8> {
     run(Process::load(&image, &argv, &[])?, Startup::Normal)
 }
 
-fn run(mut guest: Process, startup: Startup) -> io::Result<u8> {
+fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let trace = std::env::var_os("PQ_TRACE").is_some();
+    if let Startup::Frame {
+        entry,
+        output,
+        uikit,
+        tap,
+    } = startup
+    {
+        guest.start_ios6_window_server(entry, 120_000_000, &mut stdout, &mut stderr, trace)?;
+        let limit = 600_000_000;
+        let timeout = Duration::from_secs(45);
+        let mut frame = if uikit {
+            guest.run_to_uikit_frame(limit, timeout, &mut stdout, &mut stderr, trace)?
+        } else {
+            guest.run_to_display_frame(limit, timeout, &mut stdout, &mut stderr, trace)?
+        };
+        if let Some((x, y)) = tap {
+            if !guest.queue_touch(TouchPhase::Down, x, y)
+                || !guest.queue_touch(TouchPhase::Up, x, y)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "tap must be inside the guest's 320 × 480 point display",
+                ));
+            }
+            frame = guest.run_to_uikit_frame(limit, timeout, &mut stdout, &mut stderr, trace)?;
+        }
+        let mut file = BufWriter::new(File::create(output)?);
+        write!(file, "P6\n{} {}\n255\n", frame.width, frame.height)?;
+        file.write_all(&frame.rgb)?;
+        file.flush()?;
+        writeln!(stdout, "wrote iOS display frame to {}", output.display())?;
+        return Ok(0);
+    }
     if let Startup::WindowServer { entry, stop } = startup {
         guest.start_ios6_window_server(entry, 120_000_000, &mut stdout, &mut stderr, trace)?;
         if stop {
@@ -139,6 +233,6 @@ fn run(mut guest: Process, startup: Startup) -> io::Result<u8> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--stop-at-entry | --window-server | --stop-at-window-server] [--image MACH-O] ROOT /EXECUTABLE [ARG ...]",
+        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y]] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [STARTUP OPTION] --bundle APP ROOT [ARG ...]",
     )
 }

@@ -1,6 +1,7 @@
 use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOSYS, ENOTSUP, MAX_IO};
 use crate::events;
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
+use crate::input::{Input, TouchPhase};
 use crate::mach::{Mach, MessageResult};
 use crate::macho::{word, FileType, Image};
 use crate::process_info::ProcessInfo;
@@ -13,20 +14,73 @@ use pqcpu::{state_reg_write, REG_PC_INTERWORK};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const STACK_TOP: u32 = 0x2fd00000;
 const STACK_SIZE: u32 = 1024 * 1024;
 const STACK_BASE: u32 = STACK_TOP - STACK_SIZE;
 const MAX_SEGMENT_SIZE: u32 = 128 * 1024 * 1024;
-const PID: u32 = 42;
+pub(crate) const PID: u32 = 42;
 const THREAD_QUANTUM: u64 = 250_000;
 const UNMASKABLE_SIGNALS: u32 = (1 << (9 - 1)) | (1 << (17 - 1));
 const WINDOW_SERVER: &[u8] = b"com.apple.CARenderServer";
 
 enum Completion {
     Address,
+    Display,
     Exit(u8),
+}
+
+#[derive(Clone, Copy)]
+enum Boundary {
+    Exit,
+    Address(u32),
+    TimedAddress(u32, Instant),
+    Display(Instant),
+}
+
+impl Boundary {
+    fn deadline(self) -> Option<Instant> {
+        match self {
+            Self::Display(deadline) | Self::TimedAddress(_, deadline) => Some(deadline),
+            _ => None,
+        }
+    }
+}
+
+pub struct DisplayFrame {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+}
+
+impl DisplayFrame {
+    pub(crate) fn read_bgra(
+        memory: &Memory,
+        address: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> Option<Self> {
+        let row_length = width.checked_mul(4)?;
+        if width == 0 || height == 0 || stride < row_length {
+            return None;
+        }
+        let mut rgb = Vec::with_capacity(width.checked_mul(height)?.checked_mul(3)? as usize);
+        let mut row = vec![0; row_length as usize];
+        for y in 0..height {
+            if !memory.read_raw(address.checked_add(y.checked_mul(stride)?)?, &mut row) {
+                return None;
+            }
+            rgb.extend(
+                row.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|&[blue, green, red, _]| [red, green, blue]),
+            );
+        }
+        Some(Self { width, height, rgb })
+    }
 }
 
 pub struct Process {
@@ -38,6 +92,10 @@ pub struct Process {
     scheduler: Scheduler,
     vm: Vm,
     info: ProcessInfo,
+    signals: [[u32; 4]; 32],
+    window_server_started: bool,
+    uikit_observer: Option<u32>,
+    input: Input,
 }
 
 impl Process {
@@ -68,6 +126,8 @@ impl Process {
         }
         let header = image.header_address()?;
         let mut cpu = Cpu::new();
+        cpu.st.cpacr = 0x00f0_0000; // Enable the guest's VFP and NEON coprocessors.
+        cpu.st.fpexc = 0x4000_0000;
         map_image(&mut cpu.mem, image)?;
         let (entry, stack_header) = if let Some(dyld_path) = &image.interpreter {
             let firmware = firmware
@@ -98,6 +158,7 @@ impl Process {
         if let Some(firmware) = &firmware {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
             if standalone {
+                mach.enable_status_bar();
                 services.extend(
                     [
                         b"com.apple.CARenderServer".as_slice(),
@@ -131,6 +192,10 @@ impl Process {
             scheduler,
             vm: Vm::default(),
             info: ProcessInfo::new(PID, args[0]),
+            signals: [[0, 0, 0, 2]; 32], // Default handler, trampoline, mask, and SA_RESTART.
+            window_server_started: false,
+            uikit_observer: None,
+            input: Input::default(),
         })
     }
 
@@ -142,6 +207,10 @@ impl Process {
         self.files.shared.snapshot(name)
     }
 
+    pub fn queue_touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
+        self.input.touch(phase, x, y)
+    }
+
     pub fn run(
         &mut self,
         limit: u64,
@@ -150,7 +219,8 @@ impl Process {
         trace: bool,
         stop_at: Option<u32>,
     ) -> io::Result<u8> {
-        match self.run_until(limit, stdout, stderr, trace, stop_at)? {
+        let boundary = stop_at.map_or(Boundary::Exit, Boundary::Address);
+        match self.run_until(limit, stdout, stderr, trace, boundary)? {
             Completion::Address => {
                 writeln!(
                     stdout,
@@ -160,7 +230,136 @@ impl Process {
                 Ok(0)
             }
             Completion::Exit(status) => Ok(status),
+            Completion::Display => unreachable!(),
         }
+    }
+
+    pub fn run_to_display_frame(
+        &mut self,
+        instruction_limit: u64,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<DisplayFrame> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| io::Error::other("display timeout exceeds the host clock range"))?;
+        self.mach.capture_display();
+        match self.run_until(
+            instruction_limit,
+            stdout,
+            stderr,
+            trace,
+            Boundary::Display(deadline),
+        )? {
+            Completion::Display => {
+                let (width, height, rgb) = self
+                    .mach
+                    .take_display_frame()
+                    .ok_or_else(|| io::Error::other("guest display frame disappeared"))?;
+                Ok(DisplayFrame { width, height, rgb })
+            }
+            _ => Err(io::Error::other(
+                "guest exited before presenting its display",
+            )),
+        }
+    }
+
+    pub fn run_to_uikit_frame(
+        &mut self,
+        limit: u64,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<DisplayFrame> {
+        use crate::uikit::BITMAP_READY;
+        if !self.window_server_started {
+            return Err(io::Error::other(
+                "UIKit capture requires the verified iOS 6 QuartzCore cache",
+            ));
+        }
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| io::Error::other("capture timeout exceeds the host clock range"))?;
+        let start = self.cpu.executed;
+        let stub = if let Some(stub) = self.uikit_observer {
+            stub
+        } else {
+            let stub = self.install_uikit_observer(limit, deadline, stdout, stderr, trace)?;
+            self.uikit_observer = Some(stub);
+            stub
+        };
+        loop {
+            self.run_until(
+                limit.saturating_sub(self.cpu.executed - start),
+                stdout,
+                stderr,
+                trace,
+                Boundary::TimedAddress(stub + BITMAP_READY, deadline),
+            )?;
+            // The bitmap hook is a Thumb NOP. Resume at the following instruction to close the context.
+            self.cpu.st.r[15] += 2;
+            if self.input.drained(&self.mach) {
+                break;
+            }
+        }
+        let stride = self.cpu.st.r[7];
+        if stride != 640 * 4 || self.cpu.st.r[5] == 0 {
+            return Err(io::Error::other("UIKit returned an invalid window bitmap"));
+        }
+        DisplayFrame::read_bgra(&self.cpu.mem, self.cpu.st.r[5], 640, 960, stride)
+            .filter(|frame| frame.rgb.iter().any(|&byte| byte != 0))
+            .ok_or_else(|| io::Error::other("UIKit did not draw a visible window"))
+    }
+
+    fn install_uikit_observer(
+        &mut self,
+        limit: u64,
+        deadline: Instant,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<u32> {
+        use crate::uikit::{observer_code, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE};
+        let start = self.cpu.executed;
+        self.run_until(
+            limit,
+            stdout,
+            stderr,
+            trace,
+            Boundary::TimedAddress(MAKE_KEY_AND_VISIBLE, deadline),
+        )?;
+        let stub = self
+            .vm
+            .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
+            .map_err(shared_error)?;
+        if !self.cpu.mem.write_raw(stub, &observer_code(stub))
+            || !self.cpu.mem.protect(stub, u64::from(PAGE_SIZE), 5)
+        {
+            return Err(io::Error::other("cannot install the UIKit observer code"));
+        }
+        let saved = self.cpu.st;
+        state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(stub | 1));
+        self.run_until(
+            limit.saturating_sub(self.cpu.executed - start),
+            stdout,
+            stderr,
+            trace,
+            Boundary::TimedAddress(stub + INSTALL_RETURN, deadline),
+        )?;
+        let installed = self.cpu.st.r[5] != 0;
+        self.cpu.st = saved;
+        if !installed {
+            self.vm
+                .deallocate(&mut self.cpu.mem, stub, PAGE_SIZE)
+                .map_err(shared_error)?;
+            return Err(io::Error::other(
+                "UIKit did not install its run-loop observer",
+            ));
+        }
+        Ok(stub)
     }
 
     pub fn start_ios6_window_server(
@@ -182,11 +381,16 @@ impl Process {
             .reserve_service_port(b"PurpleWorkspacePort")
             .ok_or_else(|| io::Error::other("cannot allocate a workspace port"))?;
         self.mach
-            .reserve_service_port(b"com.apple.backboard.hid.services")
+            .install_backboard_hid()
             .ok_or_else(|| io::Error::other("cannot allocate a HID port"))?;
+        if self.info.process_name() == b"SpringBoard" {
+            self.mach
+                .install_backboard_display()
+                .ok_or_else(|| io::Error::other("cannot allocate a display service port"))?;
+        }
         let start = self.cpu.executed;
         if !matches!(
-            self.run_until(limit, stdout, stderr, trace, Some(entry))?,
+            self.run_until(limit, stdout, stderr, trace, Boundary::Address(entry))?,
             Completion::Address
         ) {
             return Err(io::Error::other(
@@ -198,6 +402,7 @@ impl Process {
                 "dyld did not map the iOS 6 window server at its expected address",
             ));
         }
+        crate::uikit::install_compositor_routines(&mut self.cpu);
         let address = self
             .vm
             .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
@@ -235,7 +440,7 @@ impl Process {
         let end = address + instructions.len() as u32 * 2;
         let remaining = limit - (self.cpu.executed - start);
         if !matches!(
-            self.run_until(remaining, stdout, stderr, trace, Some(end))?,
+            self.run_until(remaining, stdout, stderr, trace, Boundary::Address(end))?,
             Completion::Address
         ) || self.cpu.st.r[0] == 0
             || !self.mach.service_is_active(WINDOW_SERVER)
@@ -249,6 +454,7 @@ impl Process {
         self.vm
             .deallocate(&mut self.cpu.mem, address, PAGE_SIZE)
             .map_err(shared_error)?;
+        self.window_server_started = true;
         writeln!(
             stderr,
             "started the original iOS 6 QuartzCore window server"
@@ -261,13 +467,25 @@ impl Process {
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
         trace: bool,
-        stop_at: Option<u32>,
+        boundary: Boundary,
     ) -> io::Result<Completion> {
         let start = self.cpu.executed;
+        let deadline = boundary.deadline();
+        let stop_at = match boundary {
+            Boundary::Address(entry) | Boundary::TimedAddress(entry, _) => Some(entry),
+            _ => None,
+        };
         loop {
+            if matches!(boundary, Boundary::Display(_)) && self.mach.has_display_frame() {
+                return Ok(Completion::Display);
+            }
+            check_deadline(deadline)?;
             self.resume_waiters();
             let remaining = limit - (self.cpu.executed - start);
-            let quantum = if self.scheduler.has_runnable() || self.next_deadline().is_some() {
+            let quantum = if deadline.is_some()
+                || self.scheduler.has_runnable()
+                || self.next_deadline().is_some()
+            {
                 remaining.min(THREAD_QUANTUM)
             } else {
                 remaining
@@ -280,7 +498,7 @@ impl Process {
             }
             if stop == Stop::Count && quantum < remaining {
                 self.resume_waiters();
-                self.switch_thread(Action::Yield)?;
+                self.switch_thread(Action::Yield, deadline)?;
                 continue;
             }
             if stop != Stop::Svc {
@@ -354,6 +572,22 @@ impl Process {
                     } else {
                         (0, Action::Continue)
                     }
+                } else if number == -61 {
+                    match (registers[1], registers[2]) {
+                        (2, milliseconds) if milliseconds != 0 => (
+                            0,
+                            Action::SleepUntil(
+                                Instant::now() + Duration::from_millis(u64::from(milliseconds)),
+                            ),
+                        ),
+                        (0..=2, _) => {
+                            if self.mach.has_send(registers[0]) {
+                                self.scheduler.prefer_thread(registers[0]);
+                            }
+                            (0, Action::Yield)
+                        }
+                        _ => (crate::mach::KERN_INVALID_ARGUMENT, Action::Continue),
+                    }
                 } else if (-39..=-33).contains(&number) {
                     semaphore::mach_call(
                         &mut self.mach,
@@ -362,10 +596,12 @@ impl Process {
                         registers[..4].try_into().unwrap(),
                     )
                 } else if number == -31 {
+                    let running = self.cpu.st;
                     match self.mach.message(
                         registers[..6].try_into().unwrap(),
                         &mut self.cpu.mem,
                         &mut self.vm,
+                        |port| self.scheduler.thread_state(port, running),
                     ) {
                         MessageResult::Complete(status) => (status, Action::Continue),
                         MessageResult::Pending(wait) => (0, Action::WaitMach(wait)),
@@ -396,7 +632,7 @@ impl Process {
                         self.cpu.st.r[0]
                     )?;
                 }
-                if action != Action::Continue && !self.switch_thread(action)? {
+                if action != Action::Continue && !self.switch_thread(action, deadline)? {
                     return Err(io::Error::other("no runnable guest thread after Mach trap"));
                 }
                 continue;
@@ -406,6 +642,11 @@ impl Process {
             } else {
                 (number as u32, &registers[..7])
             };
+            if trace && matches!(number, 5 | 33 | 58 | 220 | 338 | 340 | 345 | 398) {
+                if let Ok(path) = bsd::guest_path(&self.cpu.mem, args[0]) {
+                    writeln!(stderr, "[guest] BSD {number} path={}", path.display())?;
+                }
+            }
             let mut action = Action::Continue;
             let result = match number {
                 1 if stop_at.is_some() => {
@@ -425,6 +666,7 @@ impl Process {
                 20 => Ok(PID),
                 24 | 25 | 43 | 47 => Ok(501), // Guest mobile user and group.
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
+                46 => self.sigaction(args[0], args[1], args[2]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
                 54 => self.files.ioctl(args[0]),
                 58 => bsd::readlink(
@@ -445,6 +687,7 @@ impl Process {
                         Err(EINVAL)
                     }
                 }
+                92 | 406 => self.files.fcntl(args[0], args[1], args[2]),
                 116 => self.gettimeofday(args[0], args[1]),
                 131 => self.files.flock(args[0], args[1]).map(|ticket| {
                     if let Some(ticket) = ticket {
@@ -452,6 +695,7 @@ impl Process {
                     }
                     0
                 }),
+                180 => Ok(0), // The virtual kernel has no kdebug trace buffer enabled.
                 194 => bsd::getrlimit(&mut self.cpu.mem, args[0], args[1], STACK_SIZE),
                 196 | 344 => self.files.getdirentries(
                     &mut self.cpu.mem,
@@ -516,6 +760,13 @@ impl Process {
                         }),
                     Err(_) => Err(EINVAL),
                 },
+                306..=308 => self
+                    .scheduler
+                    .psynch_rwlock(number, args[0], args[1], args[2], args[3])
+                    .map(|(result, next)| {
+                        action = next;
+                        result
+                    }),
                 327 => Ok(0), // Credential changes are not exposed to the guest.
                 334 | 423 => match args.try_into() {
                     Ok(args) => {
@@ -612,7 +863,7 @@ impl Process {
                     self.cpu.st.r[0], self.cpu.st.c
                 )?;
             }
-            if action != Action::Continue && !self.switch_thread(action)? {
+            if action != Action::Continue && !self.switch_thread(action, deadline)? {
                 if action == Action::Terminate && !self.scheduler.has_waiters() && stop_at.is_none()
                 {
                     return Ok(Completion::Exit(0));
@@ -622,7 +873,11 @@ impl Process {
         }
     }
 
-    fn switch_thread(&mut self, action: Action) -> io::Result<bool> {
+    fn switch_thread(
+        &mut self,
+        action: Action,
+        wall_deadline: Option<Instant>,
+    ) -> io::Result<bool> {
         let error = |error| {
             io::Error::other(format!(
                 "cannot schedule guest thread: Darwin errno {error}"
@@ -636,6 +891,7 @@ impl Process {
             return Ok(true);
         }
         loop {
+            check_deadline(wall_deadline)?;
             self.resume_waiters();
             if self
                 .scheduler
@@ -647,7 +903,8 @@ impl Process {
             let Some(deadline) = self.next_deadline() else {
                 return Ok(false);
             };
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            let wake = wall_deadline.map_or(deadline, |wall| wall.min(deadline));
+            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
         }
     }
 
@@ -656,11 +913,19 @@ impl Process {
             .earliest_deadline()
             .into_iter()
             .chain(self.mach.timer_deadline())
+            .chain(self.mach.display_deadline())
+            .chain(self.mach.status_bar_deadline())
+            .chain(self.input.deadline())
             .min()
     }
 
     fn resume_waiters(&mut self) {
         self.mach.expire_timers();
+        self.mach.refresh_display();
+        self.mach
+            .refresh_status_bar(&mut self.cpu.mem, &mut self.vm);
+        self.input.deliver(&mut self.mach);
+        self.scheduler.resume_sleeping();
         self.scheduler
             .resume_mach(&mut self.mach, &mut self.cpu.mem);
         self.scheduler.resume_semaphores(&self.mach);
@@ -719,6 +984,45 @@ impl Process {
                 Err(EFAULT)
             },
         )
+    }
+
+    fn sigaction(&mut self, signal: u32, input: u32, output: u32) -> Result<u32, u32> {
+        if !(1..32).contains(&signal) || UNMASKABLE_SIGNALS & (1 << (signal - 1)) != 0 {
+            return Err(EINVAL);
+        }
+        let old = &mut self.signals[signal as usize];
+        let new = if input == 0 {
+            None
+        } else {
+            let mut bytes = [0; 16];
+            if !self.cpu.mem.read_raw(input, &mut bytes) {
+                return Err(EFAULT);
+            }
+            Some([
+                word(&bytes, 0),
+                word(&bytes, 4),
+                word(&bytes, 8) & !UNMASKABLE_SIGNALS,
+                word(&bytes, 12),
+            ])
+        };
+        if output != 0 {
+            let mut bytes = [0; 12];
+            for (slot, value) in bytes
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip([old[0], old[2], old[3]])
+            {
+                *slot = value.to_le_bytes();
+            }
+            if !self.cpu.mem.write_raw(output, &bytes) {
+                return Err(EFAULT);
+            }
+        }
+        if let Some(new) = new {
+            *old = new;
+        }
+        Ok(0)
     }
 
     fn sigprocmask(&mut self, operation: u32, input: u32, output: u32) -> Result<u32, u32> {
@@ -816,6 +1120,16 @@ impl Process {
         };
         written.map(|written| written as u32).map_err(|_| EIO)
     }
+}
+
+fn check_deadline(deadline: Option<Instant>) -> io::Result<()> {
+    if deadline.is_some_and(|time| Instant::now() >= time) {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "guest did not present a display frame before the deadline",
+        ));
+    }
+    Ok(())
 }
 
 fn shared_error(errno: u32) -> io::Error {

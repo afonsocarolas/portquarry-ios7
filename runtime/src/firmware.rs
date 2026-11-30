@@ -17,16 +17,19 @@ pub(crate) const CAPABILITIES: &[u8] = b"GSCapabilities";
 
 pub struct Firmware {
     root: PathBuf,
+    bundles: Vec<MountedBundle>,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
     pub(crate) darwin: &'static [u8],
 }
 
-impl Firmware {
-    pub(crate) fn root(&self) -> &Path {
-        &self.root
-    }
+struct MountedBundle {
+    guest_root: PathBuf,
+    host_root: PathBuf,
+    identifier: String,
+}
 
+impl Firmware {
     pub fn read(root: &Path) -> io::Result<Self> {
         let root = root.canonicalize()?;
         let path = resolve(&root, Path::new(SYSTEM_VERSION), true)?;
@@ -47,6 +50,7 @@ impl Firmware {
             };
         Ok(Self {
             root,
+            bundles: Vec::new(),
             commpage,
             build,
             darwin,
@@ -55,6 +59,63 @@ impl Firmware {
 
     pub fn executable(&self, path: &Path) -> io::Result<Image> {
         Image::read(&self.resolve(path)?)
+    }
+
+    pub fn mount_application(&mut self, bundle: &Path) -> io::Result<PathBuf> {
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected an iOS .app bundle with an executable and bundle identifier",
+            )
+        };
+        let name = bundle
+            .file_name()
+            .filter(|_| bundle.extension() == Some(OsStr::new("app")))
+            .ok_or_else(invalid)?;
+        let host_root = bundle.canonicalize()?;
+        let info = plist::Value::from_file(resolve(&host_root, Path::new("/Info.plist"), true)?)
+            .map_err(io::Error::other)?;
+        let info = info.as_dictionary().ok_or_else(invalid)?;
+        let executable = info
+            .get("CFBundleExecutable")
+            .and_then(plist::Value::as_string)
+            .ok_or_else(invalid)?;
+        if Path::new(executable).file_name() != Some(OsStr::new(executable))
+            || !resolve(&host_root, &Path::new("/").join(executable), true)?.is_file()
+        {
+            return Err(invalid());
+        }
+        let identifier = info
+            .get("CFBundleIdentifier")
+            .and_then(plist::Value::as_string)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(invalid)?;
+        let guest_root = Path::new("/Applications").join(name);
+        if self
+            .resolve_link(&guest_root)
+            .is_ok_and(|path| path.symlink_metadata().is_ok())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "an application already occupies this guest bundle path",
+            ));
+        }
+        let program = guest_root.join(executable);
+        self.bundles.push(MountedBundle {
+            guest_root,
+            host_root,
+            identifier: identifier.to_owned(),
+        });
+        Ok(program)
+    }
+
+    pub(crate) fn applications(&self) -> impl Iterator<Item = (&OsStr, &Path)> {
+        self.bundles.iter().map(|bundle| {
+            (
+                bundle.guest_root.file_name().unwrap(),
+                bundle.host_root.as_path(),
+            )
+        })
     }
 
     pub(crate) fn board_capabilities(&self) -> io::Result<Vec<u8>> {
@@ -67,7 +128,11 @@ impl Firmware {
             .cloned()
             .ok_or_else(|| io::Error::other("invalid iPhone 4 board capabilities"))?;
         let root = Path::new("/Applications");
-        let mut identifiers = BTreeSet::new();
+        let mut identifiers: BTreeSet<_> = self
+            .bundles
+            .iter()
+            .map(|bundle| bundle.identifier.clone())
+            .collect();
         for item in self.resolve(root)?.read_dir()?.flatten() {
             let bundle = root.join(item.file_name());
             if bundle.extension() != Some(OsStr::new("app")) {
@@ -196,11 +261,31 @@ impl Firmware {
     }
 
     pub(crate) fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
-        resolve(&self.root, path, true)
+        self.resolve_path(path, true)
     }
 
     pub(crate) fn resolve_link(&self, path: &Path) -> io::Result<PathBuf> {
-        resolve(&self.root, path, false)
+        self.resolve_path(path, false)
+    }
+
+    fn resolve_path(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
+        for bundle in &self.bundles {
+            if let Ok(relative) = path.strip_prefix(&bundle.guest_root) {
+                return resolve(&bundle.host_root, &Path::new("/").join(relative), follow);
+            }
+        }
+        resolve(&self.root, path, follow)
+    }
+
+    pub(crate) fn guest_path_for(&self, host: &Path) -> io::Result<PathBuf> {
+        for bundle in &self.bundles {
+            if let Ok(relative) = host.strip_prefix(&bundle.host_root) {
+                return Ok(bundle.guest_root.join(relative));
+            }
+        }
+        host.strip_prefix(&self.root)
+            .map(|relative| Path::new("/").join(relative))
+            .map_err(|_| io::Error::other("path does not belong to a guest volume"))
     }
 
     pub(crate) fn shared_cache(&self) -> io::Result<SharedCache> {

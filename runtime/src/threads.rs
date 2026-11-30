@@ -19,6 +19,9 @@ const SEQUENCE_STEP: u32 = 0x100;
 const MUTEX_FIRST_FIT: u32 = 0x80;
 const MUTEX_GRANTED: u32 = 0x03;
 const MUTEX_PREPOST: u32 = 0x02;
+const RW_WRITER_PENDING: u32 = 0x04;
+const RW_OVERLAP: u32 = 0x40;
+const RW_SAVED_WAITERS: u32 = 0x1c;
 const CV_CLEARED: u32 = 0x01;
 const CV_PREPOSTED: u32 = 0x02;
 
@@ -35,9 +38,18 @@ pub(crate) enum Action {
     WaitSemaphore(SemaphoreWait),
     WaitEvents(EventWait),
     WaitMach(Receive),
+    SleepUntil(Instant),
     WaitLock(u64),
     WaitCondition(u32, ConditionWait),
-    WaitMutex { address: u32, generation: u32 },
+    WaitMutex {
+        address: u32,
+        generation: u32,
+    },
+    WaitRwlock {
+        address: u32,
+        generation: u32,
+        writer: bool,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -87,6 +99,68 @@ struct Condition {
     preposted: HashSet<u32>,
 }
 
+#[derive(Default)]
+struct Rwlock {
+    waiters: Vec<(u32, bool, Thread, State)>,
+    pending_release: Option<[u32; 3]>,
+    last_unlock: Option<u32>,
+    reader_generation: Option<u32>,
+}
+
+impl Rwlock {
+    fn grant(&mut self, release: [u32; 3], ready: &mut VecDeque<(Thread, State)>) -> u32 {
+        let [lock, unlock, sequence] = release;
+        let span = generation_distance(lock, unlock);
+        if span == 0 || span >= 0x8000_0000 {
+            return 0;
+        }
+        let eligible = self
+            .waiters
+            .iter()
+            .filter(|(generation, _, _, _)| {
+                (1..=span).contains(&generation_distance(*generation, unlock))
+            })
+            .count();
+        if eligible < (span / SEQUENCE_STEP) as usize {
+            if self
+                .pending_release
+                .is_none_or(|previous| generation_distance(sequence, previous[2]) < 0x8000_0000)
+            {
+                self.pending_release = Some(release);
+                return lock;
+            }
+            return 0;
+        }
+        self.pending_release = None;
+        self.last_unlock = Some(sequence & SEQUENCE_MASK);
+        self.waiters
+            .sort_by_key(|(generation, _, _, _)| generation_distance(*generation, unlock));
+        let first_writer = self.waiters.iter().position(|(_, writer, _, _)| *writer);
+        let granted = first_writer.unwrap_or(self.waiters.len()).max(1);
+        let mut result = granted as u32 * SEQUENCE_STEP;
+        self.reader_generation = if first_writer.is_none() {
+            Some(sequence.wrapping_add(result) & SEQUENCE_MASK)
+        } else {
+            None
+        };
+        if first_writer == Some(0) {
+            result |= MUTEX_GRANTED;
+        }
+        if self.waiters[granted..]
+            .iter()
+            .any(|(_, writer, _, _)| *writer)
+        {
+            result |= RW_WRITER_PENDING | 1;
+        }
+        for (_, _, thread, mut state) in self.waiters.drain(..granted) {
+            state.r[0] = result;
+            state.c = false;
+            ready.push_back((thread, state));
+        }
+        result
+    }
+}
+
 impl Condition {
     fn state(&self) -> u32 {
         if !self.preposted.is_empty() {
@@ -127,9 +201,11 @@ pub(crate) struct Scheduler {
     semaphores: VecDeque<(SemaphoreWait, Thread, State)>,
     events: VecDeque<(EventWait, Thread, State)>,
     mach_waits: VecDeque<(Receive, Thread, State)>,
+    sleeping: VecDeque<(Instant, Thread, State)>,
     file_locks: VecDeque<(u64, Thread, State)>,
     conditions: HashMap<u32, Condition>,
     mutexes: HashMap<u32, Mutex>,
+    rwlocks: HashMap<u32, Rwlock>,
     workqueue: Option<WorkQueue>,
 }
 
@@ -150,15 +226,92 @@ impl Scheduler {
             semaphores: VecDeque::new(),
             events: VecDeque::new(),
             mach_waits: VecDeque::new(),
+            sleeping: VecDeque::new(),
             file_locks: VecDeque::new(),
             conditions: HashMap::new(),
             mutexes: HashMap::new(),
+            rwlocks: HashMap::new(),
             workqueue: None,
         }
     }
 
     pub(crate) fn has_runnable(&self) -> bool {
         !self.ready.is_empty() || self.workqueue.as_ref().is_some_and(WorkQueue::can_dispatch)
+    }
+
+    pub(crate) fn prefer_thread(&mut self, port: u32) {
+        if let Some(index) = self
+            .ready
+            .iter()
+            .position(|(thread, _)| thread.port == port)
+        {
+            let thread = self.ready.remove(index).unwrap();
+            self.ready.push_front(thread);
+        }
+    }
+
+    pub(crate) fn resume_sleeping(&mut self) {
+        let now = Instant::now();
+        self.sleeping.retain(|(deadline, thread, state)| {
+            if *deadline > now {
+                return true;
+            }
+            self.ready.push_back((*thread, *state));
+            false
+        });
+    }
+
+    pub(crate) fn thread_state(&self, port: u32, running: State) -> Option<State> {
+        if port == self.current.port {
+            return Some(running);
+        }
+        self.ready
+            .iter()
+            .map(|(thread, state)| (thread, state))
+            .chain(
+                self.semaphores
+                    .iter()
+                    .map(|(_, thread, state)| (thread, state)),
+            )
+            .chain(self.events.iter().map(|(_, thread, state)| (thread, state)))
+            .chain(
+                self.mach_waits
+                    .iter()
+                    .map(|(_, thread, state)| (thread, state)),
+            )
+            .chain(
+                self.file_locks
+                    .iter()
+                    .map(|(_, thread, state)| (thread, state)),
+            )
+            .chain(self.conditions.values().flat_map(|condition| {
+                condition
+                    .waiters
+                    .iter()
+                    .map(|(_, thread, state)| (thread, state))
+            }))
+            .chain(self.mutexes.values().flat_map(|mutex| {
+                mutex
+                    .waiters
+                    .iter()
+                    .map(|(_, thread, state)| (thread, state))
+            }))
+            .chain(self.rwlocks.values().flat_map(|lock| {
+                lock.waiters
+                    .iter()
+                    .map(|(_, _, thread, state)| (thread, state))
+            }))
+            .chain(
+                self.workqueue
+                    .iter()
+                    .flat_map(|queue| queue.idle.iter().map(|(thread, state)| (thread, state))),
+            )
+            .chain(
+                self.sleeping
+                    .iter()
+                    .map(|(_, thread, state)| (thread, state)),
+            )
+            .find_map(|(thread, state)| (thread.port == port).then_some(*state))
     }
 
     pub(crate) fn earliest_deadline(&self) -> Option<Instant> {
@@ -177,6 +330,7 @@ impl Scheduler {
                     .iter()
                     .filter_map(|(wait, _, _)| wait.deadline)
             }))
+            .chain(self.sleeping.iter().map(|(deadline, _, _)| *deadline))
             .min()
     }
 
@@ -195,12 +349,14 @@ impl Scheduler {
         !self.semaphores.is_empty()
             || !self.events.is_empty()
             || !self.mach_waits.is_empty()
+            || !self.sleeping.is_empty()
             || !self.file_locks.is_empty()
             || self
                 .conditions
                 .values()
                 .any(|condition| !condition.waiters.is_empty())
             || self.mutexes.values().any(|mutex| !mutex.waiters.is_empty())
+            || self.rwlocks.values().any(|lock| !lock.waiters.is_empty())
     }
 
     pub(crate) fn resume_file_locks(&mut self, files: &mut Files) {
@@ -499,6 +655,49 @@ impl Scheduler {
         Ok(((count * SEQUENCE_STEP) | state, Action::Continue))
     }
 
+    pub(crate) fn psynch_rwlock(
+        &mut self,
+        number: u32,
+        address: u32,
+        generation: u32,
+        unlock: u32,
+        sequence: u32,
+    ) -> Result<(u32, Action), u32> {
+        if address == 0 || !address.is_multiple_of(4) || generation & 0x38 != 0 {
+            return Err(EINVAL);
+        }
+        let lock = self.rwlocks.entry(address).or_default();
+        if number == 308 {
+            let value = if lock
+                .last_unlock
+                .is_some_and(|last| generation_distance(unlock, last) >= 0x8000_0000)
+            {
+                0
+            } else {
+                lock.grant([generation, unlock, sequence], &mut self.ready)
+            };
+            return Ok((value, Action::Continue));
+        }
+        let writer = number == 307;
+        if !writer && generation & RW_WRITER_PENDING == 0 && sequence & RW_SAVED_WAITERS == 0 {
+            if let Some(reader) = lock
+                .reader_generation
+                .filter(|&reader| generation_distance(reader, sequence) < 0x8000_0000)
+            {
+                lock.reader_generation = Some(reader.wrapping_add(SEQUENCE_STEP) & SEQUENCE_MASK);
+                return Ok((SEQUENCE_STEP | RW_OVERLAP, Action::Continue));
+            }
+        }
+        Ok((
+            0,
+            Action::WaitRwlock {
+                address,
+                generation: generation & SEQUENCE_MASK,
+                writer,
+            },
+        ))
+    }
+
     pub(crate) fn open_workqueue(&mut self) -> Result<u32, u32> {
         if self
             .registration
@@ -597,6 +796,9 @@ impl Scheduler {
             Action::WaitSemaphore(wait) => self.semaphores.push_back((wait, self.current, cpu.st)),
             Action::WaitEvents(wait) => self.events.push_back((wait, self.current, cpu.st)),
             Action::WaitMach(wait) => self.mach_waits.push_back((wait, self.current, cpu.st)),
+            Action::SleepUntil(deadline) => {
+                self.sleeping.push_back((deadline, self.current, cpu.st))
+            }
             Action::WaitLock(ticket) => self.file_locks.push_back((ticket, self.current, cpu.st)),
             Action::WaitCondition(address, wait) => self
                 .conditions
@@ -612,6 +814,18 @@ impl Scheduler {
                 self.current,
                 cpu.st,
             )),
+            Action::WaitRwlock {
+                address,
+                generation,
+                writer,
+            } => {
+                let lock = self.rwlocks.entry(address).or_default();
+                lock.waiters
+                    .push((generation, writer, self.current, cpu.st));
+                if let Some(release) = lock.pending_release {
+                    lock.grant(release, &mut self.ready);
+                }
+            }
         }
         // Returning a worker can immediately make another pending job runnable.
         self.dispatch(cpu, vm, mach)
@@ -736,6 +950,37 @@ fn thread_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rwlock_releases_waiting_readers_before_the_next_writer() {
+        let cpu = Cpu::new();
+        let mut scheduler = Scheduler::new(cpu.st);
+        let address = 0x1000;
+        let first = scheduler.current;
+        let second = Thread { id: 2, ..first };
+        let lock = scheduler.rwlocks.entry(address).or_default();
+        lock.waiters
+            .extend([(0x100, false, first, cpu.st), (0x200, true, second, cpu.st)]);
+        assert!(matches!(
+            scheduler.psynch_rwlock(308, address, 0x200, 0, 0x100),
+            Ok((0x105, Action::Continue))
+        ));
+        let (thread, state) = scheduler.ready.pop_front().unwrap();
+        assert_eq!(thread.id, first.id);
+        assert_eq!(state.r[0], 0x105);
+        assert_eq!(scheduler.rwlocks[&address].waiters.len(), 1);
+        assert!(matches!(
+            scheduler.psynch_rwlock(308, address, 0x200, 0, 0x200),
+            Ok((0, Action::Continue))
+        ));
+        assert!(matches!(
+            scheduler.psynch_rwlock(308, address, 0x200, 0x100, 0x200),
+            Ok((0x103, Action::Continue))
+        ));
+        let (thread, state) = scheduler.ready.pop_front().unwrap();
+        assert_eq!(thread.id, second.id);
+        assert_eq!(state.r[0], 0x103);
+    }
 
     #[test]
     fn condition_signal_preserves_generation_and_wait_timeout() {
