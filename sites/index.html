@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PortQuarry — original iOS 6 inside an iOS app</title>
-<meta name="description" content="PortQuarry runs the original iOS 6 userland inside an ordinary iOS app, without JIT.">
+<title>PortQuarry · Original iOS 6 on iPhone and Android</title>
+<meta name="description" content="Run the original iOS 6 userland on iPhone, iPad, and Android. Download the iOS IPA or Android APK.">
 <style>
   :root {
     --linen: #44474f;
@@ -75,7 +75,16 @@
     margin: 0 0 26px; font-size: 18px; line-height: 1.5; color: #d9dde4;
     text-shadow: 0 -1px 0 rgba(0,0,0,.7); max-width: 34em;
   }
-  .buttons { display: flex; flex-wrap: wrap; gap: 12px; }
+  .downloads { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 480px; }
+  .download {
+    padding: 14px; border: 1px solid #6a7483; border-radius: 12px;
+    background: rgba(16, 21, 30, .56); color: #f0f3f9;
+  }
+  .download h3 { margin: 0 0 5px; font-size: 17px; }
+  .download .requirements { display: block; min-height: 34px; margin-bottom: 8px; font-size: 13px; line-height: 1.3; color: #d5dce7; }
+  .download .glossy { display: block; padding: 0 8px; font-size: 15px; text-align: center; }
+  .download .steps { display: block; margin-top: 10px; font-size: 13px; color: #e2e8f2; }
+  @media (max-width: 365px) { .downloads { grid-template-columns: 1fr; } }
   .glossy {
     display: inline-block; padding: 0 22px; height: 46px;
     font: bold 18px/44px var(--font); color: #fff; text-decoration: none;
@@ -85,11 +94,8 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 1px 3px rgba(0,0,0,.6);
   }
   .glossy:active { filter: brightness(.82); }
-  .glossy.grey {
-    border-color: #22252b;
-    background: linear-gradient(#8e939d 0%, #5e636e 50%, #484d58 50%, #555b67 100%);
-  }
-  .fine { margin-top: 14px; font-size: 13px; color: #aab0bb; text-shadow: 0 -1px 0 rgba(0,0,0,.6); }
+  .fine { margin-top: 14px; font-size: 13px; color: #e0e4ec; text-shadow: 0 -1px 0 rgba(0,0,0,.6); }
+  .group-header[id] { scroll-margin-top: 58px; }
 
   /* A period handset drawn in CSS around a real frame from the guest */
   .phone {
@@ -244,7 +250,7 @@
     .hero { grid-template-columns: 1fr; gap: 34px; padding-top: 30px; text-align: center; }
     .hero h2 { font-size: 34px; }
     .hero p { margin-left: auto; margin-right: auto; }
-    .buttons { justify-content: center; }
+    .downloads { margin-inline: auto; }
     .figures { grid-template-columns: repeat(2, 1fr); }
     .figure:nth-child(3) { border-left: 0; }
     .figure:nth-child(n+3) { border-top: 1px solid var(--cell-line); }
@@ -264,21 +270,32 @@
 <section class="hero">
   <div>
     <h2>
-      <span data-lang="en">The original iOS 6, running inside an app.</span>
-      <span data-lang="zh">原版 iOS 6，运行在一个应用里。</span>
+      <span data-lang="en">The original iOS 6 on iPhone and Android.</span>
+      <span data-lang="zh">在 iPhone 和 Android 上运行原版 iOS 6。</span>
     </h2>
-    <p data-lang="en">PortQuarry runs the unmodified iOS 6.0 userland — dyld, UIKit, CoreAnimation, Settings, Photos — on a modern iPhone or iPad. An ARMv7 interpreter executes the code, a small kernel layer answers its system calls, and nothing is compiled at run time.</p>
-    <p data-lang="zh">PortQuarry 在现代 iPhone 和 iPad 上运行未经修改的 iOS 6.0 用户态程序：dyld、UIKit、CoreAnimation、「设置」、「照片」。ARMv7 解释器执行代码，一个小型内核层应答系统调用，运行时不生成任何机器码。</p>
-    <div class="buttons">
-      <a class="glossy" href="https://github.com/atomsprout/portquarry/releases">
-        <span data-lang="en">Download</span><span data-lang="zh">下载</span>
-      </a>
-      <a class="glossy grey" href="https://github.com/atomsprout/portquarry">
-        <span data-lang="en">Source</span><span data-lang="zh">源码</span>
-      </a>
+    <p data-lang="en">Slide to unlock, open the original Settings or Photos app, and play BuzzBee. PortQuarry runs iPhone 4 firmware through a Rust ARMv7 interpreter.</p>
+    <p data-lang="zh">滑动解锁，打开原版「设置」或「照片」，再玩一局 BuzzBee。PortQuarry 用 Rust ARMv7 解释器运行 iPhone 4 固件。</p>
+    <div class="downloads">
+      <div class="download">
+        <h3>iPhone <span data-lang="en">and</span><span data-lang="zh">和</span> iPad</h3>
+        <span class="requirements" data-lang="en">iOS 17+ · Sign and sideload</span>
+        <span class="requirements" data-lang="zh">iOS 17+ · 签名后侧载</span>
+        <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/download/v0.2.0/PortQuarry-0.2.0-iOS-arm64-unsigned.ipa">
+          <span data-lang="en">Download IPA</span><span data-lang="zh">下载 IPA</span></a>
+        <a class="steps" href="#install-ios"><span data-lang="en">iOS installation steps</span><span data-lang="zh">iOS 安装步骤</span></a>
+      </div>
+      <div class="download">
+        <h3>Android</h3>
+        <span class="requirements" data-lang="en">Android 7+ · arm64</span>
+        <span class="requirements" data-lang="zh">Android 7+ · arm64</span>
+        <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/download/v0.2.0/PortQuarry-0.2.0-Android-arm64.apk">
+          <span data-lang="en">Download APK</span><span data-lang="zh">下载 APK</span></a>
+        <a class="steps" href="#install-android"><span data-lang="en">Android installation steps</span><span data-lang="zh">Android 安装步骤</span></a>
+      </div>
     </div>
-    <div class="fine" data-lang="en">iOS 17 or later on arm64 · unsigned build</div>
-    <div class="fine" data-lang="zh">arm64 设备上的 iOS 17 及以上 · 未签名构建</div>
+    <div class="fine">
+      <a href="https://github.com/atomsprout/portquarry/releases/tag/v0.2.0"><span data-lang="en">Release notes and checksums</span><span data-lang="zh">发布说明与校验值</span></a>
+    </div>
   </div>
 
   <div>
@@ -323,25 +340,25 @@
     <div class="group-header"><span data-lang="en">Measured</span><span data-lang="zh">实测</span></div>
     <div class="group figures">
       <div class="figure"><b>60 fps</b>
-        <span data-lang="en">Flappy Bird on an iPhone 14</span><span data-lang="zh">iPhone 14 上的 Flappy Bird</span></div>
+        <span data-lang="en">BuzzBee on an iPhone 14</span><span data-lang="zh">iPhone 14 上的 BuzzBee</span></div>
       <div class="figure"><b>0</b>
         <span data-lang="en">mismatches in 91.6 million blocks checked against Unicorn</span>
         <span data-lang="zh">与 Unicorn 对拍 9163 万个代码块的不一致数</span></div>
-      <div class="figure"><b>0.2 s</b>
-        <span data-lang="en">to bring back the saved Home screen on an iPhone 14, instead of an 18 s start</span>
-        <span data-lang="zh">iPhone 14 上恢复保存的主屏，从头启动要 18 秒</span></div>
+      <div class="figure"><b>Pixel 6</b>
+        <span data-lang="en">Verified Home screen swipes, Settings and BuzzBee on Android</span>
+        <span data-lang="zh">Android 真机验证了主屏翻页、设置和 BuzzBee</span></div>
       <div class="figure"><b>0</b>
         <span data-lang="en">lines of JIT</span><span data-lang="zh">行 JIT 代码</span></div>
     </div>
-    <div class="group-footer" data-lang="en">Figures are from 28 November 2026, on firmware 10A403 for the iPhone 4.</div>
-    <div class="group-footer" data-lang="zh">数据测于 2026 年 11 月 28 日，固件为 iPhone 4 的 10A403。</div>
+    <div class="group-footer" data-lang="en">Device checks used iPhone 4 firmware build 10A403.</div>
+    <div class="group-footer" data-lang="zh">真机测试使用 iPhone 4 固件 10A403。</div>
 
     <div class="group-header"><span data-lang="en">What runs</span><span data-lang="zh">能运行什么</span></div>
     <ul class="group">
       <li class="cell"><div class="icon i-grey">⚙</div>
         <div class="text"><div class="title"><span data-lang="en">Settings</span><span data-lang="zh">设置</span></div>
-          <div class="sub" data-lang="en">Launches, draws and responds to touch on a real iPhone.</div>
-          <div class="sub" data-lang="zh">在实体 iPhone 上启动、绘制并响应触摸。</div></div>
+          <div class="sub" data-lang="en">Opens from the Home screen and responds to touch on iPhone 14 and Pixel 6.</div>
+          <div class="sub" data-lang="zh">在 iPhone 14 和 Pixel 6 上都可从主屏打开并响应触摸。</div></div>
         <div class="switch on"><span>ON</span></div></li>
       <li class="cell"><div class="icon i-orange">✿</div>
         <div class="text"><div class="title"><span data-lang="en">Photos</span><span data-lang="zh">照片</span></div>
@@ -375,12 +392,12 @@
         <div class="switch on"><span>ON</span></div></li>
     </ul>
 
-    <div class="group-header"><span data-lang="en">Install on an iPhone</span><span data-lang="zh">装到 iPhone 上</span></div>
+    <div class="group-header" id="install-ios"><span data-lang="en">Install on iPhone or iPad</span><span data-lang="zh">装到 iPhone 或 iPad 上</span></div>
     <ul class="group">
       <li class="cell"><div class="icon i-blue">1</div>
         <div class="text"><div class="title"><span data-lang="en">Download the .ipa</span><span data-lang="zh">下载 .ipa</span></div>
-          <div class="sub" data-lang="en">It is unsigned, because it is not on the App Store. You sign it with your own Apple ID; a free one works.</div>
-          <div class="sub" data-lang="zh">它没有签名，因为不在 App Store 上架。用你自己的 Apple ID 给它签名，免费账号就可以。</div></div></li>
+          <div class="sub" data-lang="en">Use the iOS download above and sign the IPA with your Apple ID. A free account works.</div>
+          <div class="sub" data-lang="zh">下载页面上方的 iOS IPA，用自己的 Apple ID 签名。免费账号也可以。</div></div></li>
       <li class="cell"><div class="icon i-green">2</div>
         <div class="text"><div class="title"><span data-lang="en">Sideload it</span><span data-lang="zh">侧载安装</span></div>
           <div class="sub" data-lang="en">Drag it into <a href="https://sideloadly.io">Sideloadly</a> on a Mac or PC, or open it in <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a>. Developers can build and run from Xcode.</div>
@@ -402,8 +419,26 @@
           <div class="sub" data-lang="en">Swipe left to the second Home page and tap the bee; tap the screen to fly through the gaps. Your own decrypted iOS 6 games go under the gear button → Your apps → Add App.</div>
           <div class="sub" data-lang="zh">在主屏向左滑到第二页，点蜜蜂图标，点屏幕让蜜蜂从空隙里飞过去。自己的未加密 iOS 6 游戏在右上角齿轮 → Your apps → Add App 里添加。</div></div></li>
     </ul>
-    <div class="group-footer" data-lang="en">There is no Mac app; PortQuarry is for iPhone and iPad. A free Apple ID signs for seven days at a time. AltStore source: <code>atomsprout.com/portquarry/altstore.json</code>. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">Full instructions</a></div>
-    <div class="group-footer" data-lang="zh">没有 Mac 版，PortQuarry 只支持 iPhone 和 iPad。免费 Apple ID 每次签名有效 7 天。AltStore 安装源：<code>atomsprout.com/portquarry/altstore.json</code>。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">完整步骤</a></div>
+    <div class="group-footer" data-lang="en">A free Apple ID signs for seven days at a time. <a href="https://atomsprout.com/portquarry/altstore.json">AltStore source</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">Full iOS instructions</a></div>
+    <div class="group-footer" data-lang="zh">免费 Apple ID 每次签名有效 7 天。<a href="https://atomsprout.com/portquarry/altstore.json">AltStore 安装源</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">完整 iOS 步骤</a></div>
+
+    <div class="group-header" id="install-android"><span data-lang="en">Install on Android</span><span data-lang="zh">装到 Android 手机上</span></div>
+    <ul class="group">
+      <li class="cell"><div class="icon i-blue">1</div>
+        <div class="text"><div class="title"><span data-lang="en">Open the APK</span><span data-lang="zh">打开 APK 安装</span></div>
+          <div class="sub" data-lang="en">Download the signed APK above. If prompted, allow the browser or file manager to install it.</div>
+          <div class="sub" data-lang="zh">下载上方已签名的 APK。若系统提示授权，请允许浏览器或文件管理器安装。</div></div></li>
+      <li class="cell"><div class="icon i-green">2</div>
+        <div class="text"><div class="title"><span data-lang="en">Import iOS 6.0 firmware</span><span data-lang="zh">导入 iOS 6.0 固件</span></div>
+          <div class="sub" data-lang="en">Tap Import firmware and choose the iPhone 4 GSM build 10A403 IPSW. Enter its root filesystem key when asked. PortQuarry firmware archives also work.</div>
+          <div class="sub" data-lang="zh">点 Import firmware，选择 iPhone 4 GSM 的 10A403 IPSW，并按提示输入根文件系统密钥。也可以导入 PortQuarry 固件归档。</div></div></li>
+      <li class="cell"><div class="icon i-teal">3</div>
+        <div class="text"><div class="title"><span data-lang="en">Slide to unlock</span><span data-lang="zh">滑动解锁</span></div>
+          <div class="sub" data-lang="en">Open apps from the Home screen and use the round button to go back. The gear opens PortQuarry Settings.</div>
+          <div class="sub" data-lang="zh">点主屏图标打开应用，用圆形 Home 键返回。右上角的齿轮打开 PortQuarry 设置。</div></div></li>
+    </ul>
+    <div class="group-footer" data-lang="en"><a href="https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw">Download the IPSW from Apple</a> · <a href="https://theapplewiki.com/wiki/Keys:Sundance_10A403_%28iPhone3,1%29">Firmware key reference</a></div>
+    <div class="group-footer" data-lang="zh"><a href="https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw">从 Apple 下载 IPSW</a> · <a href="https://theapplewiki.com/wiki/Keys:Sundance_10A403_%28iPhone3,1%29">固件密钥资料</a></div>
 
     <div class="group-header"><span data-lang="en">Feedback</span><span data-lang="zh">反馈</span></div>
     <ul class="group">
@@ -440,31 +475,25 @@
     <div class="group-header"><span data-lang="en">Try it</span><span data-lang="zh">试一试</span></div>
     <div class="pad">
       <div class="pad-top"><span data-lang="en">Notes</span><span data-lang="zh">备忘录</span></div>
-<pre data-lang="en"><span class="note"># Build the interpreter and run the tests</span>
-make cpu-test test-interpreter
+<pre data-lang="en"><span class="note"># Test the Rust interpreter</span>
+make cpu-test
 
-<span class="note"># Original Settings on the interpreter, on a development Mac</span>
-PYTHONPATH="$PWD/cpu/python" make settings-first-frame \
+<span class="note"># Check touch in the original Settings on a Mac</span>
+make rust-settings-touch-smoke \
   FIRMWARE_ROOT=/path/to/10A403/mount
 
-<span class="note"># The iOS app, in the Simulator</span>
-make ios-simulator IOS_SIMULATOR=booted
-
-<span class="note"># The unsigned iOS .ipa</span>
-make release
+<span class="note"># Build an unsigned iOS IPA and a test-signed Android APK</span>
+make ios-ipa android-apk
 </pre>
-<pre data-lang="zh"><span class="note"># 构建解释器并运行测试</span>
-make cpu-test test-interpreter
+<pre data-lang="zh"><span class="note"># 测试 Rust 解释器</span>
+make cpu-test
 
-<span class="note"># 在开发用的 Mac 上用解释器运行原版「设置」</span>
-PYTHONPATH="$PWD/cpu/python" make settings-first-frame \
+<span class="note"># 在 Mac 上验证原版「设置」的触摸</span>
+make rust-settings-touch-smoke \
   FIRMWARE_ROOT=/path/to/10A403/mount
 
-<span class="note"># 在模拟器里运行 iOS 应用</span>
-make ios-simulator IOS_SIMULATOR=booted
-
-<span class="note"># 未签名的 iOS .ipa</span>
-make release
+<span class="note"># 构建未签名 IPA 和测试签名 APK</span>
+make ios-ipa android-apk
 </pre>
     </div>
 
@@ -505,6 +534,7 @@ make release
     root.classList.toggle('zh', chinese);
     root.lang = chinese ? 'zh-Hans' : 'en';
     language.textContent = chinese ? 'English' : '中文';
+    language.setAttribute('aria-label', chinese ? '切换语言' : 'Switch language');
     describe();
   }
   language.addEventListener('click', function () { setLanguage(!root.classList.contains('zh')); });

@@ -31,7 +31,7 @@ make release             # 构建同版 IPA 和签名 APK
 make release-with-ios6   # 构建内置 iOS 6 固件归档的 IPA，约 748 MB
 ```
 
-`make release` 同时构建 `build/dist/PortQuarry-<版本>-Android-arm64.apk`。运行前设置 `ANDROID_RELEASE_KEYSTORE`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_STORE_PASSWORD`。密钥密码与 keystore 密码不同时，另设 `ANDROID_RELEASE_KEY_PASSWORD`。Android 构建环境见 [README](../README.md#构建-android-开发版)。
+`make release` 同时构建 `build/dist/PortQuarry-<版本>-Android-arm64.apk`。运行前设置 `ANDROID_RELEASE_KEYSTORE`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_STORE_PASSWORD`。密钥密码与 keystore 密码不同时，另设 `ANDROID_RELEASE_KEY_PASSWORD`。Android 构建环境见 [简体中文 README](../README.zh-CN.md#从源码构建)。
 
 `make ios-ipa` 和 `make ios-simulator` 默认构建纯 Rust 运行时。原版主屏第二页可以打开导入的应用和 BuzzBee。应用列表变化后会刷新原版 LaunchServices 缓存。旧兼容构建仍可用于迁移期间的回归对照，通过 `make ios-ipa PQ_IOS_NATIVE_ONLY=0` 或 `make ios-simulator PQ_IOS_NATIVE_ONLY=0` 构建。
 
