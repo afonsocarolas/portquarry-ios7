@@ -80,7 +80,7 @@
     padding: 14px; border: 1px solid #6a7483; border-radius: 12px;
     background: rgba(16, 21, 30, .56); color: #f0f3f9;
   }
-  .download h3 { margin: 0 0 5px; font-size: 17px; }
+  .download h3 { margin: 0 0 5px; font-size: 17px; line-height: 1.25; }
   .download .requirements { display: block; min-height: 34px; margin-bottom: 8px; font-size: 13px; line-height: 1.3; color: #d5dce7; }
   .download .glossy {
     display: flex; align-items: center; justify-content: center; height: auto; min-height: 46px;
@@ -97,7 +97,17 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.45), 0 1px 3px rgba(0,0,0,.6);
   }
   .glossy:active { filter: brightness(.82); }
-  .fine { margin-top: 14px; font-size: 13px; color: #e0e4ec; text-shadow: 0 -1px 0 rgba(0,0,0,.6); }
+  .hero-links {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px;
+    margin-top: 14px; font-size: 13px; color: #e0e4ec; text-shadow: 0 -1px 0 rgba(0,0,0,.6);
+  }
+  .star-link {
+    display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 5px 13px;
+    border: 1px solid #858d9a; border-radius: 9px; background: linear-gradient(#475160, #252c36);
+    color: white; font-size: 14px; font-weight: bold; text-decoration: none;
+  }
+  .star-link:active { background: #252c36; }
+  .star-icon { font-size: 17px; color: #ffda82; }
   .download[id], .group-header[id] { scroll-margin-top: 58px; }
 
   /* A period handset drawn in CSS around a real frame from the guest */
@@ -254,6 +264,7 @@
     .hero h2 { font-size: 34px; }
     .hero p { margin-left: auto; margin-right: auto; }
     .downloads { margin-inline: auto; }
+    .hero-links { justify-content: center; }
     .figures { grid-template-columns: repeat(2, 1fr); }
     .figure:nth-child(3) { border-left: 0; }
     .figure:nth-child(n+3) { border-top: 1px solid var(--cell-line); }
@@ -283,21 +294,22 @@
         <h3>iPhone <span data-lang="en">and</span><span data-lang="zh">和</span> iPad</h3>
         <span class="requirements" data-lang="en">iOS or iPadOS 17+ · Sign and sideload</span>
         <span class="requirements" data-lang="zh">iOS 或 iPadOS 17+ · 签名后侧载</span>
-        <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-iOS-arm64-unsigned.ipa">
-          <span data-lang="en">Download IPA</span><span data-lang="zh">下载 IPA</span></a>
+        <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/latest">
+          <span data-lang="en">Get IPA</span><span data-lang="zh">获取 IPA</span></a>
         <a class="steps" href="#install-ios"><span data-lang="en">iOS setup</span><span data-lang="zh">iOS 安装步骤</span></a>
       </div>
       <div class="download" id="download-android">
         <h3>Android</h3>
         <span class="requirements" data-lang="en">Android 7+ · arm64</span>
         <span class="requirements" data-lang="zh">Android 7+ · arm64</span>
-        <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-Android-arm64.apk">
-          <span data-lang="en">Download APK</span><span data-lang="zh">下载 APK</span></a>
+        <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/latest">
+          <span data-lang="en">Get APK</span><span data-lang="zh">获取 APK</span></a>
         <a class="steps" href="#install-android"><span data-lang="en">Android setup</span><span data-lang="zh">Android 安装步骤</span></a>
       </div>
     </div>
-    <div class="fine">
-      <a href="https://github.com/atomsprout/portquarry/releases/tag/v0.2.5"><span data-lang="en">Release notes and checksums</span><span data-lang="zh">发布说明与校验值</span></a>
+    <div class="hero-links">
+      <a class="star-link" href="https://github.com/atomsprout/portquarry"><span class="star-icon" aria-hidden="true">★</span><span data-lang="en">Star on GitHub</span><span data-lang="zh">去 GitHub 点 Star</span></a>
+      <a href="https://github.com/atomsprout/portquarry/releases/latest"><span data-lang="en">Release notes and checksums</span><span data-lang="zh">发布说明与校验值</span></a>
     </div>
   </div>
 
@@ -397,8 +409,8 @@
     <ul class="group">
       <li class="cell"><div class="icon i-blue">1</div>
         <div class="text"><div class="title"><span data-lang="en">Download the .ipa</span><span data-lang="zh">下载 .ipa</span></div>
-          <div class="sub" data-lang="en"><a href="#download-ios">Get the iOS IPA</a> and sign it with your Apple ID. A free account works.</div>
-          <div class="sub" data-lang="zh"><a href="#download-ios">获取 iOS IPA</a>，用自己的 Apple ID 签名。免费账号也可以。</div></div></li>
+          <div class="sub" data-lang="en"><a href="#download-ios">Get the iOS IPA</a> from the Assets section of the latest release. Sign it with your Apple ID. A free account works.</div>
+          <div class="sub" data-lang="zh">打开<a href="#download-ios">获取 iOS IPA</a>入口，从最新版本的 Assets 下载 IPA，再用自己的 Apple ID 签名。免费账号也可以。</div></div></li>
       <li class="cell"><div class="icon i-green">2</div>
         <div class="text"><div class="title"><span data-lang="en">Sideload it</span><span data-lang="zh">侧载安装</span></div>
           <div class="sub" data-lang="en">Drag it into <a href="https://sideloadly.io">Sideloadly</a> on a Mac or PC, or open it in <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a>. Developers can build and run from Xcode.</div>
@@ -427,8 +439,8 @@
     <ul class="group">
       <li class="cell"><div class="icon i-blue">1</div>
         <div class="text"><div class="title"><span data-lang="en">Open the APK</span><span data-lang="zh">打开 APK 安装</span></div>
-          <div class="sub" data-lang="en"><a href="#download-android">Get the signed APK</a>. If prompted, allow the browser or file manager to install it.</div>
-          <div class="sub" data-lang="zh"><a href="#download-android">获取已签名的 APK</a>。若系统提示授权，请允许浏览器或文件管理器安装。</div></div></li>
+          <div class="sub" data-lang="en"><a href="#download-android">Get the signed APK</a> from the Assets section of the latest release. If prompted, allow the browser or file manager to install it.</div>
+          <div class="sub" data-lang="zh">打开<a href="#download-android">获取 APK</a>入口，从最新版本的 Assets 下载已签名的 APK。若系统提示授权，请允许浏览器或文件管理器安装。</div></div></li>
       <li class="cell"><div class="icon i-green">2</div>
         <div class="text"><div class="title"><span data-lang="en">Import iOS 6.0 firmware</span><span data-lang="zh">导入 iOS 6.0 固件</span></div>
           <div class="sub" data-lang="en">Tap Download iOS 6.0 to get the firmware from Apple. Copy Link and Open in Browser use the same download. To import a file already on your phone, tap Choose File and select the iPhone 4 GSM (10A403) IPSW or a PortQuarry firmware archive.</div>
