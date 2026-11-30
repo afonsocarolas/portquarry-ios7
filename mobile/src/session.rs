@@ -362,10 +362,23 @@ impl GuestSession {
         let output = if let Some(app) = self.foreground.as_mut() {
             // SpringBoard's deactivation reply can arrive before its animation has run.
             // Keep advancing that transition behind a shortcut opened during the handoff.
-            if app.keep_workspace_running || (!app.shortcut && app.startup_remaining.is_none()) {
+            let workspace_slice = timeout.min(Duration::from_millis(2));
+            if app.keep_workspace_running && self.settling_home {
+                // Capture the first usable desktop frame even while the shortcut covers it.
+                // By the time the user closes the shortcut SpringBoard may be idle.
+                match self.process.run_to_display_frame(HOME_BUDGET, workspace_slice, stdout, stderr, false) {
+                    Ok(frame) if !self.process.uikit_blocks_interaction() => {
+                        self.home_frame = Some(frame);
+                        self.settling_home = false;
+                    }
+                    Ok(_) => (),
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+                    Err(error) => return Err(error),
+                }
+            } else if app.keep_workspace_running || (!app.shortcut && app.startup_remaining.is_none()) {
                 self.process.advance_workspace(
                     HOME_BUDGET,
-                    timeout.min(Duration::from_millis(2)),
+                    workspace_slice,
                     stdout,
                     stderr,
                 )?;
