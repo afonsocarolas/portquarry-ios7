@@ -561,7 +561,7 @@ impl Process {
             self.uikit_observer = Some(stub);
             stub
         };
-        let bitmap_ready = if self.photo_session.is_some() {
+        let bitmap_ready = if self.capture_all_windows() {
             ALL_WINDOWS_BITMAP_READY
         } else {
             BITMAP_READY
@@ -599,14 +599,22 @@ impl Process {
         stderr: &mut dyn Write,
         trace: bool,
     ) -> io::Result<u32> {
-        use crate::uikit::{observer_code, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE};
+        use crate::uikit::{observer_code, APPLICATION_MAIN, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE};
         let start = self.cpu.executed;
+        let all_windows = self.capture_all_windows();
+        let entry = if all_windows && self.photo_session.is_none() {
+            // Storyboard and nib-based apps can show their first window without calling
+            // makeKeyAndVisible themselves. Install on the main thread before UIKit starts.
+            APPLICATION_MAIN
+        } else {
+            MAKE_KEY_AND_VISIBLE
+        };
         self.run_until(
             limit,
             stdout,
             stderr,
             trace,
-            Boundary::TimedAddress(MAKE_KEY_AND_VISIBLE, deadline),
+            Boundary::TimedAddress(entry, deadline),
         )?;
         let stub = self
             .vm
@@ -615,7 +623,7 @@ impl Process {
         if !self
             .cpu
             .mem
-            .write_raw(stub, &observer_code(stub, self.photo_session.is_some()))
+            .write_raw(stub, &observer_code(stub, all_windows))
             || !self.cpu.mem.protect(stub, u64::from(PAGE_SIZE), 5)
         {
             return Err(io::Error::other("cannot install the UIKit observer code"));
@@ -640,6 +648,10 @@ impl Process {
             ));
         }
         Ok(stub)
+    }
+
+    fn capture_all_windows(&self) -> bool {
+        !matches!(self.info.process_name(), b"Preferences" | b"SpringBoard")
     }
 
     pub fn start_ios6_window_server(

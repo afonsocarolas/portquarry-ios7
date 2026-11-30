@@ -3,6 +3,7 @@
 use pqcpu::{cpu::Cpu, native};
 
 pub(crate) const MAKE_KEY_AND_VISIBLE: u32 = 0x34e2a194;
+pub(crate) const APPLICATION_MAIN: u32 = 0x34de0ea0;
 pub(crate) const INSTALL_RETURN: u32 = 0x2e;
 const OBSERVER_ENTRY: u32 = 0x48;
 pub(crate) const BITMAP_READY: u32 = 0xb2;
