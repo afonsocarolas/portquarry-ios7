@@ -1,9 +1,12 @@
+use crate::events::{self, EventWait};
 use crate::Firmware;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::{self, Read};
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -14,18 +17,79 @@ pub(crate) const EFAULT: u32 = 14;
 pub(crate) const EINVAL: u32 = 22;
 pub(crate) const EIO: u32 = 5;
 pub(crate) const ENOENT: u32 = 2;
+pub(crate) const ENOMEM: u32 = 12;
+pub(crate) const ENOTSUP: u32 = 45;
+pub(crate) const ENOSYS: u32 = 78;
+pub(crate) const ETIMEDOUT: u32 = 60;
 pub(crate) const MAX_IO: u32 = 1024 * 1024;
 const FD_LIMIT: u32 = 256;
 const EMFILE: u32 = 24;
+const ENOTDIR: u32 = 20;
 
 type BsdResult = Result<u32, u32>;
 
 #[derive(Default)]
 pub(crate) struct Files {
-    descriptors: HashMap<u32, File>,
+    descriptors: HashMap<u32, Descriptor>,
+    queues: HashMap<u32, events::Queue>,
+}
+
+struct Descriptor {
+    file: File,
+    directory: Option<Directory>,
+}
+
+struct Directory {
+    path: PathBuf,
+    parent: PathBuf,
+    is_data: bool,
+    entries: Option<Vec<DirectoryEntry>>,
+    cursor: usize,
+}
+
+struct DirectoryEntry {
+    name: Vec<u8>,
+    inode: u64,
+    kind: u8,
 }
 
 impl Files {
+    pub(crate) fn count(&self) -> u32 {
+        3 + self.descriptors.len() as u32 + self.queues.len() as u32
+    }
+
+    fn free_descriptor(&self) -> BsdResult {
+        (3..FD_LIMIT)
+            .find(|fd| !self.descriptors.contains_key(fd) && !self.queues.contains_key(fd))
+            .ok_or(EMFILE)
+    }
+
+    pub(crate) fn kqueue(&mut self) -> BsdResult {
+        let descriptor = self.free_descriptor()?;
+        self.queues.insert(descriptor, events::Queue::default());
+        Ok(descriptor)
+    }
+
+    pub(crate) fn kevent(
+        &mut self,
+        memory: &mut Memory,
+        descriptor: u32,
+        args: [u32; 5],
+        wide: bool,
+    ) -> Result<events::Outcome, u32> {
+        self.queues
+            .get_mut(&descriptor)
+            .ok_or(EBADF)?
+            .submit(descriptor, memory, args, wide)
+    }
+
+    pub(crate) fn poll_queue(&mut self, memory: &mut Memory, wait: &EventWait) -> BsdResult {
+        self.queues
+            .get_mut(&wait.descriptor)
+            .ok_or(EBADF)?
+            .poll(memory, wait.output, wait.count)
+    }
+
     pub(crate) fn open(
         &mut self,
         memory: &Memory,
@@ -34,9 +98,7 @@ impl Files {
         flags: u32,
     ) -> BsdResult {
         let name = guest_path(memory, pointer)?;
-        let descriptor = (3..FD_LIMIT)
-            .find(|fd| !self.descriptors.contains_key(fd))
-            .ok_or(EMFILE)?;
+        let descriptor = self.free_descriptor()?;
         let path = match name.as_os_str().as_bytes() {
             b"/dev/random" | b"/dev/urandom" => PathBuf::from("/dev/urandom"),
             b"/dev/null" => name,
@@ -45,8 +107,34 @@ impl Files {
         if flags & 0xe0b != 0 {
             return Err(30); // EROFS, until a guest writable data volume is attached.
         }
-        let file = File::open(path).map_err(errno)?;
-        self.descriptors.insert(descriptor, file);
+        let file = File::open(&path).map_err(errno)?;
+        let info = file.metadata().map_err(errno)?;
+        let directory = if info.is_dir() {
+            let root = firmware.ok_or(ENOENT)?.root();
+            let parent = path
+                .parent()
+                .filter(|parent| parent.starts_with(root))
+                .unwrap_or(&path)
+                .to_path_buf();
+            let is_data = path
+                .strip_prefix(root)
+                .is_ok_and(|relative| relative.starts_with("private/var"));
+            Some(Directory {
+                path,
+                parent,
+                is_data,
+                entries: None,
+                cursor: 0,
+            })
+        } else {
+            const O_DIRECTORY: u32 = 0x100000;
+            if flags & O_DIRECTORY != 0 {
+                return Err(ENOTDIR);
+            }
+            None
+        };
+        self.descriptors
+            .insert(descriptor, Descriptor { file, directory });
         Ok(descriptor)
     }
 
@@ -57,9 +145,12 @@ impl Files {
         pointer: u32,
         count: u32,
     ) -> BsdResult {
-        let file = self.descriptors.get_mut(&descriptor).ok_or(EBADF)?;
+        let descriptor = self.descriptors.get_mut(&descriptor).ok_or(EBADF)?;
+        if descriptor.directory.is_some() {
+            return Err(21); // EISDIR.
+        }
         let mut bytes = vec![0; count.min(MAX_IO) as usize];
-        let count = file.read(&mut bytes).map_err(errno)?;
+        let count = descriptor.file.read(&mut bytes).map_err(errno)?;
         if !memory.write_raw(pointer, &bytes[..count]) {
             return Err(EFAULT);
         }
@@ -67,7 +158,120 @@ impl Files {
     }
 
     pub(crate) fn close(&mut self, descriptor: u32) -> BsdResult {
+        if self.queues.remove(&descriptor).is_some() {
+            return Ok(0);
+        }
         self.descriptors.remove(&descriptor).map(|_| 0).ok_or(EBADF)
+    }
+
+    pub(crate) fn stat64(&self, memory: &mut Memory, descriptor: u32, address: u32) -> BsdResult {
+        let info = if descriptor < 3 {
+            Path::new("/dev/null").metadata()
+        } else {
+            self.descriptors
+                .get(&descriptor)
+                .ok_or(EBADF)?
+                .file
+                .metadata()
+        }
+        .map_err(errno)?;
+        write_stat64(memory, address, &info)
+    }
+
+    pub(crate) fn statfs64(&self, memory: &mut Memory, descriptor: u32, address: u32) -> BsdResult {
+        let descriptor = self.descriptors.get(&descriptor).ok_or(EBADF)?;
+        let info = descriptor.file.metadata().map_err(errno)?;
+        if !info.is_file() && !info.is_dir() {
+            return Err(EBADF);
+        }
+        let is_data = descriptor
+            .directory
+            .as_ref()
+            .is_some_and(|directory| directory.is_data);
+        write_statfs64(memory, address, &descriptor.file, is_data)
+    }
+
+    pub(crate) fn getdirentries(
+        &mut self,
+        memory: &mut Memory,
+        [descriptor, address, capacity, offset]: [u32; 4],
+        wide: bool,
+    ) -> BsdResult {
+        let file = self.descriptors.get_mut(&descriptor).ok_or(EBADF)?;
+        let directory = file.directory.as_mut().ok_or(ENOTDIR)?;
+        directory.read(memory, address, capacity.min(MAX_IO) as usize, offset, wide)
+    }
+}
+
+impl Directory {
+    fn read(
+        &mut self,
+        memory: &mut Memory,
+        address: u32,
+        capacity: usize,
+        offset: u32,
+        wide: bool,
+    ) -> BsdResult {
+        if self.entries.is_none() {
+            let entries = self.all_entries().map_err(errno)?;
+            self.entries = Some(entries);
+        }
+        let entries = self.entries.as_ref().unwrap();
+        let header_size = if wide { 21 } else { 8 };
+        let mut cursor = self.cursor;
+        let mut output = Vec::new();
+        for entry in &entries[self.cursor..] {
+            let size = (header_size + entry.name.len() + 1).next_multiple_of(4);
+            if output.len() + size > capacity {
+                if output.is_empty() {
+                    return Err(EINVAL);
+                }
+                break;
+            }
+            if wide {
+                output.extend(entry.inode.to_le_bytes());
+                output.extend((cursor as u64 + 1).to_le_bytes());
+                output.extend((size as u16).to_le_bytes());
+                output.extend((entry.name.len() as u16).to_le_bytes());
+                output.push(entry.kind);
+            } else {
+                output.extend((entry.inode as u32).to_le_bytes());
+                output.extend((size as u16).to_le_bytes());
+                output.extend([entry.kind, entry.name.len() as u8]);
+            }
+            output.extend(&entry.name);
+            output.resize(output.len() + size - header_size - entry.name.len(), 0);
+            cursor += 1;
+        }
+        let position = self.cursor as u64;
+        if !memory.write_raw(address, &output)
+            || !memory.write_raw(offset, &position.to_le_bytes()[..if wide { 8 } else { 4 }])
+        {
+            return Err(EFAULT);
+        }
+        self.cursor = cursor;
+        Ok(output.len() as u32)
+    }
+
+    fn all_entries(&self) -> io::Result<Vec<DirectoryEntry>> {
+        let entry = |name: Vec<u8>, metadata: std::fs::Metadata| DirectoryEntry {
+            name,
+            inode: metadata.ino(),
+            kind: ((metadata.mode() >> 12) & 0xf) as u8,
+        };
+        let mut entries = vec![
+            entry(b".".to_vec(), self.path.metadata()?),
+            entry(b"..".to_vec(), self.parent.metadata()?),
+        ];
+        for item in self.path.read_dir()? {
+            let item = item?;
+            entries.push(entry(
+                item.file_name().as_bytes().to_vec(),
+                item.path().symlink_metadata()?,
+            ));
+        }
+        entries[2..].sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        Ok(entries)
     }
 }
 
@@ -101,15 +305,84 @@ pub(crate) fn errno(error: io::Error) -> u32 {
     }
 }
 
+pub(crate) fn get_audit_address(memory: &mut Memory, address: u32, length: u32) -> BsdResult {
+    let mut record = [0; 48];
+    if (length as usize) < record.len() {
+        return Err(EINVAL);
+    }
+    record[0..4].copy_from_slice(&u32::MAX.to_le_bytes()); // AU_DEFAUDITID.
+    record[16..20].copy_from_slice(&4u32.to_le_bytes()); // AU_IPv4.
+    if !memory.write_raw(address, &record) {
+        return Err(EFAULT);
+    }
+    Ok(0)
+}
+
+pub(crate) fn getrlimit(
+    memory: &mut Memory,
+    resource: u32,
+    address: u32,
+    stack_size: u32,
+) -> BsdResult {
+    let limit = match resource & !0x1000 {
+        3 => stack_size,
+        8 => FD_LIMIT,
+        _ => return Err(EINVAL),
+    };
+    let mut record = [0; 16];
+    record[..8].copy_from_slice(&u64::from(limit).to_le_bytes());
+    record[8..].copy_from_slice(&u64::from(limit).to_le_bytes());
+    if !memory.write_raw(address, &record) {
+        return Err(EFAULT);
+    }
+    Ok(0)
+}
+
 pub(crate) fn stat64(
     memory: &mut Memory,
     firmware: Option<&Firmware>,
     path: u32,
     output: u32,
+    follow_final: bool,
 ) -> BsdResult {
     let name = guest_path(memory, path)?;
+    let firmware = firmware.ok_or(ENOENT)?;
+    let info = if follow_final {
+        firmware.resolve(&name).and_then(std::fs::metadata)
+    } else {
+        firmware
+            .resolve_link(&name)
+            .and_then(std::fs::symlink_metadata)
+    }
+    .map_err(errno)?;
+    write_stat64(memory, output, &info)
+}
+
+pub(crate) fn access(
+    memory: &Memory,
+    firmware: Option<&Firmware>,
+    pointer: u32,
+    mode: u32,
+) -> BsdResult {
+    if mode & !7 != 0 {
+        return Err(EINVAL);
+    }
+    let name = guest_path(memory, pointer)?;
+    if name.as_os_str().is_empty() {
+        return Err(ENOENT);
+    }
     let path = firmware.ok_or(ENOENT)?.resolve(&name).map_err(errno)?;
-    let info = path.metadata().map_err(errno)?;
+    if mode & 2 != 0 {
+        return Err(30); // EROFS. Writes are confined to the data volume once attached.
+    }
+    let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
+    if unsafe { libc::access(path.as_ptr(), mode as i32) } != 0 {
+        return Err(errno(io::Error::last_os_error()));
+    }
+    Ok(0)
+}
+
+fn write_stat64(memory: &mut Memory, output: u32, info: &std::fs::Metadata) -> BsdResult {
     let mut bytes = [0; 108];
     bytes[0..4].copy_from_slice(&(info.dev() as u32).to_le_bytes());
     bytes[4..6].copy_from_slice(&(info.mode() as u16).to_le_bytes());
@@ -140,6 +413,72 @@ pub(crate) fn stat64(
     bytes[76..80].copy_from_slice(&(info.blksize() as u32).to_le_bytes());
     // The read-only firmware view does not expose host file flags or inode generations.
     if !memory.write_raw(output, &bytes) {
+        return Err(EFAULT);
+    }
+    Ok(0)
+}
+
+pub(crate) fn statfs64(
+    memory: &mut Memory,
+    firmware: Option<&Firmware>,
+    pointer: u32,
+    address: u32,
+) -> BsdResult {
+    let name = guest_path(memory, pointer)?;
+    let path = firmware.ok_or(ENOENT)?.resolve(&name).map_err(errno)?;
+    let file = File::open(path).map_err(errno)?;
+    write_statfs64(
+        memory,
+        address,
+        &file,
+        name.starts_with("/private/var") || name.starts_with("/var"),
+    )
+}
+
+fn write_statfs64(memory: &mut Memory, address: u32, file: &File, is_data: bool) -> BsdResult {
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // The platform fills a native record; the guest receives the fixed ARM Darwin layout below.
+    if unsafe { libc::fstatvfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return Err(errno(io::Error::last_os_error()));
+    }
+    let stat = unsafe { stat.assume_init() };
+    let mut bytes = [0; 2168];
+    let block_size = if stat.f_frsize == 0 {
+        stat.f_bsize
+    } else {
+        stat.f_frsize
+    };
+    bytes[0..4].copy_from_slice(&(block_size as u32).to_le_bytes());
+    bytes[4..8].copy_from_slice(&(stat.f_bsize as u32).to_le_bytes());
+    for (slot, value) in bytes[8..48].as_chunks_mut::<8>().0.iter_mut().zip([
+        stat.f_blocks as u64,
+        stat.f_bfree as u64,
+        stat.f_bavail as u64,
+        stat.f_files as u64,
+        stat.f_ffree as u64,
+    ]) {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+    let volume = if is_data { 2u32 } else { 1 };
+    let flags = if is_data { 0x1000u32 } else { 0x1001 };
+    for (slot, value) in bytes[48..72]
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip([volume, 17, 0, 17, flags, 0])
+    {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+    bytes[72..75].copy_from_slice(b"hfs");
+    let mounted: &[u8] = if is_data { b"/private/var" } else { b"/" };
+    bytes[88..88 + mounted.len()].copy_from_slice(mounted);
+    let device = if is_data {
+        b"/dev/disk0s2"
+    } else {
+        b"/dev/disk0s1"
+    };
+    bytes[1112..1112 + device.len()].copy_from_slice(device);
+    if !memory.write_raw(address, &bytes) {
         return Err(EFAULT);
     }
     Ok(0)

@@ -26,9 +26,27 @@ cpu-test:
 	cd cpu && cargo test --release
 
 .PHONY: rust-runtime-smoke
-rust-runtime-smoke: $(GUEST)
+rust-runtime-smoke: $(GUEST) build/workqueue-probe
 	cargo test --manifest-path runtime/Cargo.toml --release
 	cargo run --manifest-path runtime/Cargo.toml --release -- run $(GUEST)
+	cargo run --manifest-path runtime/Cargo.toml --release -- run build/workqueue-probe
+
+.PHONY: rust-firmware-entry-smoke rust-firmware-render-smoke
+rust-firmware-entry-smoke:
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
+	cargo build --locked --manifest-path runtime/Cargo.toml --release
+	@set -e; for guest in /sbin/launchd /usr/libexec/backboardd \
+		/Applications/Preferences.app/Preferences /System/Library/CoreServices/SpringBoard.app/SpringBoard; do \
+		printf '%s\n' "$$guest"; \
+		runtime/target/release/portquarry-runtime run-firmware --stop-at-entry "$(FIRMWARE_ROOT)" "$$guest"; \
+	done
+
+rust-firmware-render-smoke: build/graphics-probe build/check-frame
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
+	cargo build --locked --manifest-path runtime/Cargo.toml --release
+	runtime/target/release/portquarry-runtime run-firmware --image $< "$(FIRMWARE_ROOT)" \
+		/usr/bin/graphics-probe > build/rust-coregraphics.ppm
+	build/check-frame build/rust-coregraphics.ppm
 
 test-interpreter: cpu
 	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_second_core.py
@@ -182,15 +200,18 @@ app-first-frame: check-app-input | build
 	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
 		--frame "$(APP_FRAME)" --app "$(APP)" --stop-on-frame $(NETWORK_FLAG)
 
-render: build/graphics-probe
+render: build/graphics-probe build/check-frame
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	@set -e; frame=$$(mktemp build/coregraphics.XXXXXX); \
 		trap 'rm -f "$$frame" "$$frame.png"' EXIT; \
 		$(PYTHON) --trace --limit 120000000 --root "$(FIRMWARE_ROOT)" \
 			--argv0 /usr/bin/graphics-probe --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" $< > "$$frame"; \
-		uv run python tests/check_frame.py "$$frame"; \
+		build/check-frame "$$frame"; \
 		sips -s format png "$$frame" -o "$$frame.png"; \
 		mv "$$frame.png" build/coregraphics.png
+
+build/check-frame: tests/check_frame.rs | build
+	rustc --edition=2021 -O $< -o $@
 
 build/graphics-probe: build/graphics.o build/graphics-traps.o guest/link/CoreGraphics.tbd guest/link/libSystem.B.tbd
 	xcrun ld -arch armv7 -ios_version_min 5.0 -bind_at_load -e _start $^ -o $@

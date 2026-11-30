@@ -1,8 +1,10 @@
 use crate::macho::{word, Image};
 use pqcpu::mem::{Memory, PAGE_SIZE};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::ptr::NonNull;
 
@@ -17,9 +19,13 @@ pub struct Firmware {
 }
 
 impl Firmware {
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn read(root: &Path) -> io::Result<Self> {
         let root = root.canonicalize()?;
-        let path = resolve(&root, Path::new(SYSTEM_VERSION))?;
+        let path = resolve(&root, Path::new(SYSTEM_VERSION), true)?;
         let plist = plist::Value::from_file(path).map_err(io::Error::other)?;
         let values = plist
             .as_dictionary()
@@ -47,8 +53,76 @@ impl Firmware {
         Image::read(&self.resolve(path)?)
     }
 
+    pub(crate) fn bootstrap(&self, program: &[u8]) -> (Vec<Vec<u8>>, Option<Vec<u8>>) {
+        let program_path = Path::new(OsStr::from_bytes(program));
+        let mut services = Vec::new();
+        if let Ok(folder) = self.resolve(Path::new("/System/Library/LaunchDaemons")) {
+            if let Ok(files) = folder.read_dir() {
+                for file in files
+                    .flatten()
+                    .filter(|file| file.path().extension() == Some(OsStr::new("plist")))
+                {
+                    let Some(job) = file
+                        .path()
+                        .canonicalize()
+                        .ok()
+                        .filter(|path| path.starts_with(&self.root))
+                        .and_then(|path| plist::Value::from_file(path).ok())
+                    else {
+                        continue;
+                    };
+                    let Some(job) = job.as_dictionary() else {
+                        continue;
+                    };
+                    let executable = job
+                        .get("Program")
+                        .and_then(plist::Value::as_string)
+                        .or_else(|| {
+                            job.get("ProgramArguments")?
+                                .as_array()?
+                                .first()?
+                                .as_string()
+                        });
+                    if executable.is_some_and(|executable| executable.as_bytes() == program) {
+                        if let Some(names) = job
+                            .get("MachServices")
+                            .and_then(plist::Value::as_dictionary)
+                        {
+                            services.extend(names.keys().map(|name| name.as_bytes().to_vec()));
+                        }
+                    }
+                }
+            }
+        }
+        let owned_prefix = if program_path.file_name() == Some(OsStr::new("SpringBoard")) {
+            None
+        } else {
+            program_path
+                .parent()
+                .and_then(|parent| self.resolve(&parent.join("Info.plist")).ok())
+                .and_then(|path| plist::Value::from_file(path).ok())
+                .and_then(|info| {
+                    let identifier = info
+                        .as_dictionary()?
+                        .get("CFBundleIdentifier")?
+                        .as_string()?;
+                    if identifier.bytes().filter(|&byte| byte == b'.').count() < 2 {
+                        return None;
+                    }
+                    let mut prefix = identifier.as_bytes().to_vec();
+                    prefix.push(b'.');
+                    Some(prefix)
+                })
+        };
+        (services, owned_prefix)
+    }
+
     pub(crate) fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
-        resolve(&self.root, path)
+        resolve(&self.root, path, true)
+    }
+
+    pub(crate) fn resolve_link(&self, path: &Path) -> io::Result<PathBuf> {
+        resolve(&self.root, path, false)
     }
 
     pub(crate) fn shared_cache(&self) -> io::Result<SharedCache> {
@@ -56,7 +130,7 @@ impl Firmware {
     }
 }
 
-fn resolve(root: &Path, path: &Path) -> io::Result<PathBuf> {
+fn resolve(root: &Path, path: &Path, follow_final: bool) -> io::Result<PathBuf> {
     let Ok(relative) = path.strip_prefix("/") else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -72,7 +146,15 @@ fn resolve(root: &Path, path: &Path) -> io::Result<PathBuf> {
             "guest parent traversal",
         ));
     }
-    let resolved = root.join(relative).canonicalize()?;
+    let host = root.join(relative);
+    let resolved = if !follow_final && host != root {
+        match (host.parent(), host.file_name()) {
+            (Some(parent), Some(name)) => parent.canonicalize()?.join(name),
+            _ => host.canonicalize()?,
+        }
+    } else {
+        host.canonicalize()?
+    };
     if !resolved.starts_with(root) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

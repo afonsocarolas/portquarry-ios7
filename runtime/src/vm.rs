@@ -1,0 +1,345 @@
+//! The guest's 32-bit address space. These addresses are independent of the host page size.
+
+use crate::bsd::{EINVAL, ENOMEM};
+use pqcpu::mem::{Memory, PAGE_SIZE};
+use std::collections::BTreeMap;
+
+const START: u32 = 0x50000000;
+const END: u32 = 0x70000000;
+const PAGE: u64 = PAGE_SIZE as u64;
+pub(crate) const MEMORY_SIZE: u32 = 512 * 1024 * 1024;
+
+pub(crate) struct Vm {
+    next: u32,
+    maximum: BTreeMap<u32, u32>,
+}
+
+impl Default for Vm {
+    fn default() -> Self {
+        Self {
+            next: START,
+            maximum: BTreeMap::new(),
+        }
+    }
+}
+
+impl Vm {
+    pub(crate) fn allocate(
+        &mut self,
+        memory: &mut Memory,
+        size: u32,
+        protection: u32,
+    ) -> Result<u32, u32> {
+        self.allocate_aligned(memory, size, protection, 0, PAGE)
+    }
+
+    fn allocate_aligned(
+        &mut self,
+        memory: &mut Memory,
+        size: u32,
+        protection: u32,
+        minimum: u64,
+        alignment: u64,
+    ) -> Result<u32, u32> {
+        let length = u64::from(size).next_multiple_of(PAGE);
+        if length == 0 {
+            return Err(EINVAL);
+        }
+        let align = |address: u64| {
+            address
+                .checked_add(alignment - 1)
+                .map(|address| address & !(alignment - 1))
+                .ok_or(ENOMEM)
+        };
+        let mut start = align(u64::from(self.next).max(minimum))?;
+        if start >= u64::from(END) {
+            return Err(ENOMEM);
+        }
+        for (first, last, _) in memory.regions() {
+            if start > u64::from(last) {
+                continue;
+            }
+            if start + length <= u64::from(first) {
+                break;
+            }
+            start = align(u64::from(last) + 1)?;
+        }
+        if start + length > u64::from(END) || !memory.map(start as u32, length, protection) {
+            return Err(ENOMEM);
+        }
+        self.next = (start + length) as u32;
+        Ok(start as u32)
+    }
+
+    pub(crate) fn mach_map(
+        &mut self,
+        memory: &mut Memory,
+        [address, size, mask]: [u64; 3],
+        [flags, protection, maximum]: [u32; 3],
+    ) -> Result<u32, u32> {
+        let flags = flags & 0x00ffffff;
+        if size == 0
+            || mask & mask.wrapping_add(1) != 0
+            || flags & !1 != 0
+            || maximum & !7 != 0
+            || protection & !maximum != 0
+        {
+            return Err(4); // KERN_INVALID_ARGUMENT.
+        }
+        if size > u64::from(MEMORY_SIZE) {
+            return Err(3); // KERN_NO_SPACE.
+        }
+        let length = size.next_multiple_of(PAGE);
+        let mapped = if flags & 1 != 0 {
+            let alignment = mask.checked_add(1).ok_or(3u32)?.max(PAGE);
+            self.allocate_aligned(memory, size as u32, protection, address, alignment)
+                .map_err(|_| 3u32)?
+        } else {
+            let start = address & !(PAGE - 1);
+            if start < PAGE || start > (1u64 << 32) - length || start & mask != 0 {
+                return Err(1); // KERN_INVALID_ADDRESS.
+            }
+            if !memory.map(start as u32, length, protection) {
+                return Err(3);
+            }
+            start as u32
+        };
+        if maximum != 7 {
+            let start = u64::from(mapped);
+            for page in (start..start + length).step_by(PAGE_SIZE as usize) {
+                self.maximum.insert(page as u32, maximum);
+            }
+        }
+        Ok(mapped)
+    }
+
+    pub(crate) fn map_anonymous(
+        &mut self,
+        memory: &mut Memory,
+        address: u32,
+        size: u32,
+        protection: u32,
+        fixed: bool,
+    ) -> Result<u32, u32> {
+        if protection & !7 != 0 || size == 0 {
+            return Err(EINVAL);
+        }
+        if !fixed {
+            return self.allocate(memory, size, protection);
+        }
+        let end = checked_end(address, size)?;
+        if address < START || end > u64::from(END) {
+            return Err(EINVAL);
+        }
+        let length = end - u64::from(address);
+        if !is_mapped(memory, address, length) {
+            return Err(ENOMEM);
+        }
+        self.deallocate(memory, address, size)?;
+        if !memory.map(address, length, protection) {
+            return Err(ENOMEM);
+        }
+        Ok(address)
+    }
+
+    pub(crate) fn deallocate(
+        &mut self,
+        memory: &mut Memory,
+        address: u32,
+        size: u32,
+    ) -> Result<u32, u32> {
+        if size == 0 {
+            return Err(EINVAL);
+        }
+        let end = checked_end(address, size)?;
+        self.deallocate_range(memory, address, end)?;
+        Ok(0)
+    }
+
+    fn deallocate_range(&mut self, memory: &mut Memory, address: u32, end: u64) -> Result<(), u32> {
+        for (first, last, _) in memory.regions() {
+            let first = first.max(address);
+            let stop = (u64::from(last) + 1).min(end);
+            if u64::from(first) < stop {
+                if !memory.unmap(first, stop - u64::from(first)) {
+                    return Err(EINVAL);
+                }
+                if first < END && stop > u64::from(START) {
+                    self.next = self.next.min(first.max(START));
+                }
+            }
+        }
+        self.maximum
+            .retain(|&page, _| page < address || u64::from(page) >= end);
+        Ok(())
+    }
+
+    pub(crate) fn protect(
+        &mut self,
+        memory: &mut Memory,
+        address: u32,
+        size: u32,
+        protection: u32,
+    ) -> Result<u32, u32> {
+        if protection & !7 != 0 {
+            return Err(EINVAL);
+        }
+        checked_end(address, size)?;
+        match self.mach_protect(
+            memory,
+            u64::from(address),
+            u64::from(size),
+            false,
+            protection,
+        ) {
+            0 => Ok(0),
+            1 => Err(ENOMEM),
+            2 => Err(13), // EACCES
+            _ => Err(EINVAL),
+        }
+    }
+
+    pub(crate) fn mach_allocate(
+        &mut self,
+        memory: &mut Memory,
+        pointer: u32,
+        length: u64,
+        raw_flags: u32,
+        wide: bool,
+    ) -> u32 {
+        let flags = raw_flags & 0x00ffffff;
+        if flags & !0x11 != 0 {
+            return 4; // KERN_INVALID_ARGUMENT
+        }
+        if length > u64::from(MEMORY_SIZE) {
+            return 3; // KERN_NO_SPACE
+        }
+        let mut raw = [0; 8];
+        let width = if wide { 8 } else { 4 };
+        if !memory.read_raw(pointer, &mut raw[..width]) {
+            return 1; // KERN_INVALID_ADDRESS
+        }
+        let address = if length == 0 {
+            0
+        } else if flags & 1 != 0 {
+            match self.allocate(memory, length as u32, 3) {
+                Ok(address) => address,
+                Err(_) => return 3,
+            }
+        } else {
+            let requested = u64::from_le_bytes(raw);
+            let Some((start, end)) = mach_range(requested, length) else {
+                return 1;
+            };
+            if start < PAGE_SIZE {
+                return 1;
+            }
+            if !memory.map(start, end - u64::from(start), 3) {
+                return 3;
+            }
+            start
+        };
+        memory.write_raw(pointer, &u64::from(address).to_le_bytes()[..width]);
+        0
+    }
+
+    pub(crate) fn mach_deallocate(
+        &mut self,
+        memory: &mut Memory,
+        address: u64,
+        length: u64,
+    ) -> u32 {
+        let Some((start, end)) = mach_range(address, length) else {
+            return 4;
+        };
+        if length != 0 && self.deallocate_range(memory, start, end).is_err() {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn mach_protect(
+        &mut self,
+        memory: &mut Memory,
+        address: u64,
+        length: u64,
+        maximum: bool,
+        protection: u32,
+    ) -> u32 {
+        let Some((start, end)) = mach_range(address, length) else {
+            return 4;
+        };
+        if protection & !7 != 0 {
+            return 4;
+        }
+        if length == 0 {
+            return 0;
+        }
+        if !is_mapped(memory, start, end - u64::from(start)) {
+            return 1;
+        }
+        if self
+            .maximum
+            .range(start..)
+            .take_while(|(page, _)| u64::from(**page) < end)
+            .any(|(_, allowed)| protection & !allowed != 0)
+        {
+            return 2; // KERN_PROTECTION_FAILURE
+        }
+        if !maximum {
+            return if memory.protect(start, end - u64::from(start), protection) {
+                0
+            } else {
+                1
+            };
+        }
+        for (low, last, current) in memory.regions() {
+            let low = low.max(start);
+            let high = (u64::from(last) + 1).min(end);
+            if u64::from(low) < high
+                && !memory.protect(low, high - u64::from(low), current & protection)
+            {
+                return 1;
+            }
+        }
+        for address in (u64::from(start)..end).step_by(PAGE_SIZE as usize) {
+            self.maximum.insert(address as u32, protection);
+        }
+        0
+    }
+}
+
+fn mach_range(address: u64, length: u64) -> Option<(u32, u64)> {
+    let end = address.checked_add(length)?;
+    if end > 1 << 32 || address >= 1 << 32 {
+        return None;
+    }
+    Some(((address & !(PAGE - 1)) as u32, end.next_multiple_of(PAGE)))
+}
+
+fn checked_end(address: u32, size: u32) -> Result<u64, u32> {
+    let end = u64::from(address) + u64::from(size).next_multiple_of(PAGE);
+    if !address.is_multiple_of(PAGE_SIZE) || end > 1 << 32 {
+        return Err(EINVAL);
+    }
+    Ok(end)
+}
+
+fn is_mapped(memory: &Memory, address: u32, length: u64) -> bool {
+    let mut next = u64::from(address);
+    let end = next + length;
+    for (first, last, _) in memory.regions() {
+        if u64::from(last) < next {
+            continue;
+        }
+        if u64::from(first) > next {
+            break;
+        }
+        next = u64::from(last) + 1;
+        if next >= end {
+            return true;
+        }
+    }
+    false
+}
