@@ -17,9 +17,14 @@ esac
 cd "$REPO/ios"
 DERIVED=../build/ios-derived-device
 xcodegen generate >/dev/null
+if [ -n "$IOS_MARKETING_VERSION" ]; then
+    set -- "MARKETING_VERSION=$IOS_MARKETING_VERSION"
+else
+    set --
+fi
 xcodebuild -project PortQuarry.xcodeproj -scheme PortQuarry -sdk iphoneos -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" \
-    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PQ_BUNDLED_FIRMWARE="$FIRMWARE" build > ../build/ios-device-build.log 2>&1 \
+    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PQ_BUNDLED_FIRMWARE="$FIRMWARE" "$@" build > ../build/ios-device-build.log 2>&1 \
     || { grep -E 'error' ../build/ios-device-build.log | head -20; exit 1; }
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT

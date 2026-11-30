@@ -1,7 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+output=${1:-}
+if [[ -n "$output" && "$output" != /* ]]; then
+    output="$PWD/$output"
+fi
 cd "$(dirname "$0")/.."
+version=${2:-0.2.0-dev}
+version_code=${3:-20000}
+release=false
+if [[ -n "$output" ]]; then
+    release=true
+    : "${ANDROID_RELEASE_KEYSTORE:?Set ANDROID_RELEASE_KEYSTORE to the APK signing keystore}"
+    : "${ANDROID_RELEASE_KEY_ALIAS:?Set ANDROID_RELEASE_KEY_ALIAS to the signing key alias}"
+    : "${ANDROID_RELEASE_STORE_PASSWORD:?Set ANDROID_RELEASE_STORE_PASSWORD}"
+    if [[ ! -r "$ANDROID_RELEASE_KEYSTORE" ]]; then
+        printf 'Cannot read Android release keystore: %s\n' "$ANDROID_RELEASE_KEYSTORE" >&2
+        exit 1
+    fi
+else
+    output="$PWD/build/dist/verification/PortQuarry-$version-Android-arm64.apk"
+fi
 sdk=${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}
 tools="$sdk/build-tools/${ANDROID_BUILD_TOOLS_VERSION:-36.0.0}"
 platform="$sdk/platforms/android-36/android.jar"
@@ -18,7 +37,6 @@ if [[ ! -x "$linker" || ! -x "$tools/aapt2" || ! -f "$platform" ]]; then
 fi
 
 work="$PWD/build/android"
-output="$PWD/build/dist/verification/PortQuarry-0.2.0-dev-Android-arm64.apk"
 mkdir -p "$work" "$(dirname "$output")"
 stage=$(mktemp -d "$work/apk.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
@@ -42,18 +60,30 @@ fi
 javac --release 8 -classpath "$platform" -d "$stage/classes" android/src/dev/portquarry/android/*.java
 jar cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/d8" --release --min-api 24 --lib "$platform" --output "$stage/package" "$stage/classes.jar"
-"$tools/aapt2" link --debug-mode -I "$platform" --manifest android/AndroidManifest.xml \
-    --version-name 0.2.0-dev --version-code 20000 -o "$stage/base.apk"
+set -- -I "$platform" --manifest android/AndroidManifest.xml \
+    --version-name "$version" --version-code "$version_code" -o "$stage/base.apk"
+if [[ "$release" == false ]]; then
+    set -- --debug-mode "$@"
+fi
+"$tools/aapt2" link "$@"
 (cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/libportquarry_mobile.so assets/BuzzBee.ipa)
 "$tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
 
-key="$work/test.jks"
-if [[ ! -e "$key" ]]; then
-    keytool -genkeypair -keystore "$key" -alias portquarry-local -keyalg RSA -keysize 2048 \
-        -validity 3650 -dname 'CN=PortQuarry local testing' -storepass android -keypass android
+if [[ "$release" == true ]]; then
+    sign_options=(--ks "$ANDROID_RELEASE_KEYSTORE" --ks-key-alias "$ANDROID_RELEASE_KEY_ALIAS"
+        --ks-pass env:ANDROID_RELEASE_STORE_PASSWORD)
+    if [[ -n "${ANDROID_RELEASE_KEY_PASSWORD:-}" ]]; then
+        sign_options+=(--key-pass env:ANDROID_RELEASE_KEY_PASSWORD)
+    fi
+else
+    key="$work/test.jks"
+    if [[ ! -e "$key" ]]; then
+        keytool -genkeypair -keystore "$key" -alias portquarry-local -keyalg RSA -keysize 2048 \
+            -validity 3650 -dname 'CN=PortQuarry local testing' -storepass android -keypass android
+    fi
+    sign_options=(--ks "$key" --ks-key-alias portquarry-local --ks-pass pass:android --key-pass pass:android)
 fi
-"$tools/apksigner" sign --ks "$key" --ks-key-alias portquarry-local --ks-pass pass:android \
-    --key-pass pass:android --out "$stage/signed.apk" "$stage/aligned.apk"
+"$tools/apksigner" sign "${sign_options[@]}" --out "$stage/signed.apk" "$stage/aligned.apk"
 "$tools/apksigner" verify "$stage/signed.apk"
 "$tools/zipalign" -c -P 16 4 "$stage/signed.apk"
 mv "$stage/signed.apk" "$output"

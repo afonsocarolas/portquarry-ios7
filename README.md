@@ -107,7 +107,8 @@ iOS 应用右上角的齿轮（设置页）里有 `Report a Problem…`：它在
 make cpu-test test-interpreter     # 解释器单元测试，并在解释器上重跑 make test
 make ios-simulator IOS_SIMULATOR=<UDID> \
   IOS_ENVIRONMENT='PQ_FIRMWARE_ROOT=/path/to/10A403/mount PQ_AUTORUN=settings'
-make release                       # 构建未签名的 iOS IPA
+make ios-ipa                       # 构建未签名的 iOS IPA
+make release                       # 构建同版 IPA 和签名 APK
 ```
 
 解释器在原版「设置」启动全程与 Unicorn 逐块对拍，约 9183 万个代码块没有不一致；同一场景下总耗时约 7 秒，Unicorn 约 24 秒。iOS 应用已在一台实体 iPhone 14 和模拟器上验收。构建方式、固件导入和已知边界见 [iOS 应用](docs/ios-app.md)，安装步骤见 [在 iPhone 上安装](docs/ios-sideload.md)。

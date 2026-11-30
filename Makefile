@@ -10,13 +10,15 @@ SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
-PACKAGE_VERSION ?= 0.1.0
+PACKAGE_VERSION ?= 0.2.0
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 
 # The ARMv7 interpreter in cpu/ replaces Unicorn wherever its Python front end comes first on the path.
 INTERPRETER_PATH = $(CURDIR)/cpu/python$(if $(PYTHONPATH),:$(PYTHONPATH))
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
+ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
+ANDROID_VERSION_CODE ?= 20001
 
 .PHONY: cpu cpu-test test-interpreter ios-python ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -80,7 +82,7 @@ ios-device-check:
 	ios/scripts/device-check.sh "$(IOS_DEVICE)" build/ios-device-check
 
 ios-ipa: ios-python
-	ios/scripts/build-ipa.sh "$(IOS_PACKAGE)"
+	IOS_MARKETING_VERSION="$(PACKAGE_VERSION)" ios/scripts/build-ipa.sh "$(IOS_PACKAGE)"
 
 # The package with bundled firmware is for people who hold that firmware; do not publish it openly.
 IOS_FIRMWARE_ARCHIVE ?= artifacts/firmware/ios6/ios6-root.tar.zst
@@ -89,11 +91,15 @@ IOS_PACKAGE_WITH_IOS6 ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsi
 .PHONY: ios-ipa-with-ios6
 ios-ipa-with-ios6: ios-python
 	@test -f "$(IOS_FIRMWARE_ARCHIVE)" || { echo "Pack the firmware first with the pack-ios-firmware Rust tool. See docs/ios-app.md." >&2; exit 2; }
-	ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
+	IOS_MARKETING_VERSION="$(PACKAGE_VERSION)" ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
 
-# A release is one unsigned iOS package.
-release: ios-ipa
-	@ls -1 "$(IOS_PACKAGE)"
+# Release packages use the same version on both platforms.
+.PHONY: android-release-apk
+android-release-apk:
+	bash android/build-apk.sh "$(ANDROID_PACKAGE)" "$(PACKAGE_VERSION)" "$(ANDROID_VERSION_CODE)"
+
+release: ios-ipa android-release-apk
+	@ls -1 "$(IOS_PACKAGE)" "$(ANDROID_PACKAGE)"
 
 # The same package with the iOS 6 firmware inside, for people who hold that firmware.
 .PHONY: release-with-ios6
