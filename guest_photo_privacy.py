@@ -1,5 +1,6 @@
 """Serve signed iOS 6 photo and address book preflights in the isolated guest."""
 import hashlib
+import plistlib
 import struct
 
 from guest_installation import XPC_DICTIONARY, XPC_MAGIC, XPC_OBJECT_HEADER, XPC_VERSION
@@ -61,6 +62,57 @@ def guest_privacy_service(path, image):
     return None
 
 
+def signed_entitlements(image):
+    """The entitlements in a 32-bit Mach-O's code signature, or an empty dictionary."""
+    if image[:4] != b'\xce\xfa\xed\xfe' or len(image) < 28:
+        return {}
+    count, = struct.unpack_from('<I', image, 16)
+    offset = 28
+    for _ in range(min(count, 512)):
+        if offset + 8 > len(image):
+            break
+        command, size = struct.unpack_from('<2I', image, offset)
+        if command == 0x1d and offset + 16 <= len(image):  # LC_CODE_SIGNATURE
+            start, length = struct.unpack_from('<2I', image, offset + 8)
+            blob = image[start:start + length]
+            if len(blob) < 12:
+                return {}
+            _, _, entries = struct.unpack_from('>3I', blob)
+            for index in range(min(entries, 64)):
+                if 12 + 8 * index + 8 > len(blob):
+                    break
+                _, place = struct.unpack_from('>2I', blob, 12 + 8 * index)
+                if place + 8 > len(blob):
+                    continue
+                magic, size = struct.unpack_from('>2I', blob, place)
+                if magic == 0xfade7171:  # embedded entitlements
+                    try:
+                        entitlements = plistlib.loads(blob[place + 8:place + size])
+                    except (ValueError, plistlib.InvalidFileException):
+                        return {}
+                    return entitlements if isinstance(entitlements, dict) else {}
+        if size < 8:
+            break
+        offset += size
+    return {}
+
+
+# Programs of the firmware itself; an imported app must not grant itself Apple's private entitlements.
+FIRMWARE_PROGRAMS = (b'/Applications/', b'/System/', b'/usr/')
+
+
+def entitled_services(path, image):
+    """The privacy services a firmware program may use without asking, as on the device: Apple's own
+    apps carry com.apple.private.tcc.allow in their signature (Maps: the address book and photos)."""
+    if not path.startswith(FIRMWARE_PROGRAMS):
+        return frozenset()
+    allowed = signed_entitlements(image).get('com.apple.private.tcc.allow', ())
+    if not isinstance(allowed, list):
+        return frozenset()
+    return frozenset(service.encode('ascii') for service in allowed
+                     if isinstance(service, str) and service.startswith('kTCCService') and service.isascii())
+
+
 def photos_database_write_result(request, address, pid, cstring):
     result, actor, operation, filter_type, argument, options = SANDBOX_CHECK.unpack(request)
     # The original ARM32 _sandbox_check places its 64-bit result right after the request.
@@ -112,16 +164,18 @@ def read_preflight(message):
 
 
 class GuestPhotoPrivacy:
-    def __init__(self, port, *, service=PHOTOS_SERVICE, database_writer=False):
+    def __init__(self, port, *, service=PHOTOS_SERVICE, database_writer=False, services=None):
         self.port = port
         self.channels = {}
-        self.database_writer = database_writer and service == PHOTOS_SERVICE
-        self.preflight = {**PHOTO_PREFLIGHT, b'service': service}
+        self.services = frozenset(services) if services else frozenset((service,))
+        self.database_writer = database_writer and PHOTOS_SERVICE in self.services
 
     def reply(self, message, trace):
-        allowed = read_preflight(message) == self.preflight
+        request = read_preflight(message)
+        service = request.get(b'service')
+        allowed = service in self.services and {**request, b'service': None} == {**PHOTO_PREFLIGHT, b'service': None}
         if allowed:
-            trace(f'TCC authorized the stock guest preflight for {self.preflight[b"service"].decode()}')
+            trace(f'TCC authorized the stock guest preflight for {service.decode()}')
         result = b'result\0\0' + struct.pack('<2I', XPC_BOOL, int(allowed))
         header = XPC_OBJECT_HEADER.pack(XPC_MAGIC, XPC_VERSION, XPC_DICTIONARY, len(result) + 4, 1)
         return header + result

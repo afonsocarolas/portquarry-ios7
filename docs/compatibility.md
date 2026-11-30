@@ -24,7 +24,7 @@
 | 语音备忘录 | 点录音 | 弹出「没有可用的麦克风」 | Mac |
 | 音乐、视频 | 打开 | 「无内容」页 | Mac |
 | Passbook、Game Center | 打开 | 介绍页和登录页 | Mac |
-| 地图 | 打开 | 界面可用，没有地图：Apple 已不再提供这一版的地图数据 | Mac |
+| 地图 | 打开，点各处按钮 | 界面可用，没有地图：Apple 已不再提供这一版的地图数据。以前点到用通讯录的按钮会闪退，因为通讯录的隐私授权只给了几个列出来的应用；现在固件里的应用按自己签名里的权限得到授权（见下） | Mac |
 | iTunes、App Store | 打开 | 空白页：对应的商店服务已不可用 | Mac |
 | 日历、提醒事项 | 打开，尝试添加 | 能显示，添加不了：依赖的日历守护进程（calaccessd）没有运行 | Mac |
 | 相机 | 打开、取景、按快门 | 光圈打开，取景器显示宿主的画面，快门把一张 JPEG 存进相机胶卷并登记到图库。iPhone 上允许相机权限后，取景器显示后置摄像头的实时画面，快门存下当前这一帧。录像、闪光灯、切换摄像头、变焦没有接 | Mac（彩条画面）；iPhone 14（真实摄像头，取景和拍照） |
@@ -32,6 +32,18 @@
 | Nike + iPod | 打开 | 不能启动：安装固件时没有保留它依赖的框架；真实设备上它默认隐藏 | Mac |
 
 没有试过的不写「可用」：例如邮件收发、时钟闹钟、Safari 的书签和多标签都没有测。
+
+## 系统调用和隐私授权
+
+2026-11-29 在 Mac 上把 25 个用户能打开的系统应用各打开 40 秒，点导航栏、屏幕中间、标签栏的五个位置并滑动一次：全部运行到时限，没有一个退出，也没有用到内核层不认识的调用。
+
+| 以前 | 现在 |
+| --- | --- |
+| 应用发出内核层不认识的系统调用（BSD 调用、Mach 陷阱、`proc_info`、工作队列操作、`mmap` 标志），整个应用就停下，手机上看起来就是卡死。备忘录点「完成」保存时问的 `getrusage` 就是这样 | 像不支持这个调用的内核那样返回错误（BSD 调用是 `ENOSYS`，Mach 陷阱是 `KERN_FAILURE`），应用自己处理；日志里每种调用写一行 `[kernel] … unsupported …` |
+| 固件的 `libsystem_kernel` 能发出的 218 种 BSD 调用里，126 种没有实现 | 补上了应用可能用到的：`getrusage`、`poll`、`pathconf`／`fpathconf`、`fdatasync`、`futimes`、`writev_nocancel`、`getppid`、`getpgrp`、`sigaltstack`、`sigpending`、`getitimer`／`setitimer`、`getdtablesize`、`setrlimit`、`mlock` 等；`fork`、`execve`、`posix_spawn` 像沙盒里的应用一样被拒绝，`wait4` 没有子进程可等。Mach 陷阱补上 `mach_wait_until`、`clock_sleep`、`mach_msg_overwrite` 和四种信号量操作 |
+| 通讯录、照片、日历、提醒事项的隐私授权只给几个写死的应用 | 固件里的程序按自己代码签名里的 `com.apple.private.tcc.allow` 得到授权，和真机一样；导入的应用不能这样给自己授权 |
+
+`tests/check_kernel_calls.py` 和 `tests/check_guest_photo_privacy.py`（都在 `make test` 里）检查这些行为；`make notes-smoke` 检查备忘录能保存。
 
 ## 游戏
 

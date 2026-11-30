@@ -11,8 +11,9 @@ from emulate import Emulator, MACH_SEND, MACH_SEND_INVALID_DATA, MSG_HEADER
 from guest_installation import XPC_CONNECT, XPC_MESSAGE
 from guest_photo_privacy import (
     ADDRESS_BOOK_EXECUTABLES, ADDRESS_BOOK_SERVICE, PHOTOS_EXECUTABLES, PHOTOS_SERVICE,
-    GuestPhotoPrivacy, guest_privacy_service,
+    GuestPhotoPrivacy, entitled_services, guest_privacy_service,
 )
+import plistlib  # noqa: E402
 
 
 REQUEST = bytes.fromhex(
@@ -68,6 +69,34 @@ for request, response in ((bytes(contacts_request), APPROVED), (REQUEST, DENIED)
     _, reply, _ = port.messages.popleft()
     assert reply[MSG_HEADER.size:] == response
 print('PASS: stock AddressBook preflight cannot authorize Photos or an unknown request')
+
+
+def signed_image(entitlements):
+    """A minimal 32-bit Mach-O whose code signature holds only `entitlements`."""
+    plist = plistlib.dumps(entitlements)
+    blob_entitlements = struct.pack('>2I', 0xfade7171, 8 + len(plist)) + plist
+    superblob = struct.pack('>3I', 0xfade0cc0, 20 + len(blob_entitlements), 1) + struct.pack('>2I', 5, 20)
+    signature = superblob + blob_entitlements
+    header = struct.pack('<7I', 0xfeedface, 12, 9, 2, 1, 16, 0)
+    command = struct.pack('<4I', 0x1d, 16, 44, len(signature))
+    return header + command + signature
+
+
+maps = signed_image({'com.apple.private.tcc.allow': ['kTCCServiceAddressBook', 'kTCCServicePhotos'],
+                     'platform-application': True})
+assert entitled_services(b'/Applications/Maps.app/Maps\0', maps) == {ADDRESS_BOOK_SERVICE, PHOTOS_SERVICE}
+# An imported app cannot grant itself Apple's private entitlement, and broken signatures grant nothing.
+assert entitled_services(b'/private/var/mobile/Applications/X/Game.app/Game\0', maps) == frozenset()
+assert entitled_services(b'/Applications/Maps.app/Maps\0', maps[:60]) == frozenset()
+assert entitled_services(b'/Applications/Maps.app/Maps\0', signed_image({'com.apple.private.tcc.allow': 'x'})) == frozenset()
+runtime.photo_privacy = GuestPhotoPrivacy(service, services={ADDRESS_BOOK_SERVICE, PHOTOS_SERVICE})
+runtime.photo_privacy.channels = known_channels
+for request, response in ((bytes(contacts_request), APPROVED), (REQUEST, APPROVED),
+                          (REQUEST.replace(b'Photos', b'Camera'), DENIED)):
+    assert send(0x1513, channel, reply_port, XPC_MESSAGE, request) == 0
+    _, reply, _ = port.messages.popleft()
+    assert reply[MSG_HEADER.size:] == response
+print('PASS: firmware apps get exactly the privacy services their signed entitlements allow, imported apps none')
 
 cpu = runtime.cpu
 cpu.mem_map(0x1000, 0x1000, UC_PROT_ALL)

@@ -71,7 +71,7 @@ from guest_power import (
 )
 from guest_openal import GuestOpenAL
 from guest_photo_privacy import (ADDRESS_BOOK_APPLICATIONS, ADDRESS_BOOK_SERVICE, ASSETSD_PROCESS, CAMERA_PROCESS, PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, SANDBOX_CHECK, TCC_SERVICE, XPC_REPLY,
-                                 GuestPhotoPrivacy, guest_privacy_service, photos_database_write_result)
+                                 GuestPhotoPrivacy, entitled_services, guest_privacy_service, photos_database_write_result)
 from guest_render import prepare_ios6_renderer, verify_ios6_cache
 from guest_second_core import FIRST_CORE_QUANTUM, RENDER_SERVER_THREAD, second_core_for
 from guest_status_bar import STATUS_BAR_GET_DATA, STATUS_BAR_POST_DATA, STATUS_BAR_SERVICE
@@ -337,6 +337,13 @@ class DescriptorWait:
     deadline: float | None
 
 
+@dataclass
+class PollWait(DescriptorWait):
+    """poll(): the same readiness as select, reported per entry of the guest's pollfd array."""
+    address: int = 0
+    entries: tuple = ()
+
+
 class Emulator:
     def __init__(self, *, root=None, trace=False, stop_at_entry=False, stop_on_receive=None,
                  frame_path=None, stop_on_frame=False, stop_on_notify=None, input_fd=None,
@@ -490,6 +497,16 @@ class Emulator:
     def log(self, message):
         if self.trace:
             print(f'[guest] {message}', file=sys.stderr, flush=True)
+
+    def unsupported(self, what, error):
+        """A request the kernel layer does not handle fails with `error` instead of stopping the app,
+        as a real kernel fails what it does not support. Reported once per kind of request."""
+        reported = self.__dict__.setdefault('reported_unsupported', set())
+        if what not in reported:
+            reported.add(what)
+            name = os.fsdecode(getattr(self, 'process_name', b'') or b'guest')
+            print(f'[kernel] {name}: unsupported {what} at {self.location(self.trap_pc)}; it fails', file=sys.stderr, flush=True)
+        return error
 
     def handle_notification(self, name):
         if self.on_notification is not None:
@@ -708,14 +725,20 @@ class Emulator:
         self.load_bootstrap_services(argv[0])
         self.load_device_info()
         self.photo_privacy = None
-        service = guest_privacy_service(self.process_path, main.data) if self.firmware == IOS6 else None
-        if service is None and self.firmware == IOS6 and self.process_path in ADDRESS_BOOK_APPLICATIONS:
+        services = set()
+        if self.firmware == IOS6:
+            service = guest_privacy_service(self.process_path, main.data)
+            if service is not None:
+                services.add(service)
             try:
-                if main.path.resolve() == self.guest_path(os.fsdecode(self.process_path[:-1])).resolve():
-                    service = ADDRESS_BOOK_SERVICE
+                firmware_file = main.path.resolve() == self.guest_path(os.fsdecode(self.process_path[:-1])).resolve()
             except OSError:
-                pass
-        if service is not None:
+                firmware_file = False
+            if firmware_file:
+                if self.process_path in ADDRESS_BOOK_APPLICATIONS:
+                    services.add(ADDRESS_BOOK_SERVICE)
+                services |= entitled_services(self.process_path, main.data)
+        if services:
             database_writer = False
             if (self.process_path == ASSETSD_PROCESS
                     or (self.process_path in (PHOTOS_PROCESS, SETTINGS_PHOTOS_PROCESS, CAMERA_PROCESS)
@@ -726,7 +749,7 @@ class Emulator:
                     database_writer = main.path.resolve() == self.guest_path(program).resolve()
                 except OSError:
                     pass
-            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port(), service=service, database_writer=database_writer)
+            self.photo_privacy = GuestPhotoPrivacy(self.allocate_port(), services=services, database_writer=database_writer)
             self.bootstrap_services[TCC_SERVICE] = self.photo_privacy.port
         for application in self.installed_apps:
             if self.installation is None:
@@ -1260,7 +1283,7 @@ class Emulator:
                 self.cpu.cpr_write(15, 0, 13, 0, 3, 0, False, args[0])
                 self.log(f'ARM set_cthread_self(0x{args[0]:08x})')
             else:
-                raise ValueError(f'{self.location(self.trap_pc)}: unsupported ARM platform call {args[3]}')
+                self.unsupported(f'ARM platform call {args[3]}', 0)
             result = 0
         elif syscall < 0:
             result = self.mach(syscall, args)
@@ -1308,13 +1331,13 @@ class Emulator:
                 self.cpu.mem_write(address, bytes(data))
                 self.log(f'BSD read(fd={fd}, len={count}) -> {len(data)}')
                 return len(data), False
-            case 4 | 121 | 397:  # write / writev / write_nocancel
+            case 4 | 121 | 397 | 412:  # write / writev / write_nocancel / writev_nocancel
                 fd, address, count = args[:3]
                 file = self.files.get(fd)
                 if file is None or not self.file_status[fd] & 3 or isinstance(file, (EventQueue, GuestDirectory)):
                     return errno.EBADF, True
                 try:
-                    if syscall == 121:
+                    if syscall in (121, 412):
                         if not 1 <= count <= 1024:
                             return errno.EINVAL, True
                         vectors = tuple(struct.iter_unpack('<2I', self.cpu.mem_read(address, count * 8)))
@@ -1570,7 +1593,7 @@ class Emulator:
                 return self.fcntl(*args[:3])
             case 93 | 407:  # select / select_nocancel
                 return self.select_descriptors(*args[:5])
-            case 95 | 408:  # fsync
+            case 95 | 408 | 187:  # fsync / fsync_nocancel / fdatasync
                 fd = args[0]
                 file = self.files.get(fd)
                 if file is None or isinstance(file, (EventQueue, LocalSocket, NetworkSocket, RandomDevice, SharedDescriptor)):
@@ -1657,6 +1680,62 @@ class Emulator:
                     return errno.EFAULT, True
                 self.log(f'BSD getrusage({"self" if who == 0 else "children"})')
                 return 0, False
+            case 2 | 59 | 66 | 244:  # fork, execve, vfork, posix_spawn: a sandboxed app may not start processes
+                return errno.EPERM, True
+            case 7 | 173 | 400 | 416:  # wait4, waitid and their nocancel forms: an app has no children
+                return errno.ECHILD, True
+            case 36:  # sync: every write already reached the host
+                return 0, False
+            case 39:  # getppid: apps are children of launchd
+                return 1, False
+            case 81:  # getpgrp
+                return self.pid, False
+            case 151:  # getpgid
+                return (self.pid, False) if args[0] in (0, self.pid) else (errno.ESRCH, True)
+            case 82:  # setpgid
+                return 0, False
+            case 147:  # setsid: an app already leads its own session
+                return errno.EPERM, True
+            case 52:  # sigpending: no signal waits behind a blocked mask
+                if args[0]:
+                    self.cpu.mem_write(args[0], bytes(4))
+                return 0, False
+            case 53:  # sigaltstack: signals run on the thread's own stack
+                if args[1]:
+                    self.cpu.mem_write(args[1], struct.pack('<3I', 0, 0, 4))  # SS_DISABLE
+                return 0, False
+            case 83 | 86:  # setitimer / getitimer: no interval timer is ever armed
+                which, old = (args[0], args[2]) if syscall == 83 else (args[0], args[1])
+                if which > 2:
+                    return errno.EINVAL, True
+                if old:
+                    self.cpu.mem_write(old, bytes(16))
+                if syscall == 83 and args[1] and any(self.cpu.mem_read(args[1], 16)):
+                    self.unsupported('interval timer signals (setitimer)', 0)
+                return 0, False
+            case 89:  # getdtablesize
+                return FD_LIMIT, False
+            case 195 | 203 | 204:  # setrlimit, mlock, munlock
+                return 0, False
+            case 23 | 181 | 182 | 183:  # setuid, setgid, setegid, seteuid: only to mobile itself
+                return (0, False) if args[0] == 501 else (errno.EPERM, True)
+            case 126 | 127:  # setreuid / setregid
+                return (0, False) if all(value in (501, 0xffffffff) for value in args[:2]) else (errno.EPERM, True)
+            case 79:  # getgroups: mobile is in its own group only
+                size, groups = args[:2]
+                if size:
+                    self.cpu.mem_write(groups, struct.pack('<I', 501))
+                return 1, False
+            case 34 | 191:  # chflags, pathconf
+                name = self.cstring(args[0])
+                self.filesystem.access(name, 0)
+                return (0, False) if syscall == 34 else self.path_limit(args[1])
+            case 35 | 123 | 139 | 192:  # fchflags, fchown, futimes, fpathconf
+                if args[0] not in self.files:
+                    return errno.EBADF, True
+                return self.path_limit(args[1]) if syscall == 192 else (0, False)
+            case 230 | 417:  # poll / poll_nocancel
+                return self.poll_entries(*args[:3])
             case 120 | 411:  # readv
                 fd, address, count = args[:3]
                 file = self.network_descriptor(fd)
@@ -1767,7 +1846,7 @@ class Emulator:
                 # MAP_JIT is used for anonymous buffers in the emulated CPU's address space.
                 anonymous = flags in (0x1001, 0x1002, 0x1012, 0x1802)
                 if not size or protection & ~UC_PROT_ALL or not (anonymous or flags in (1, 2, 0x12)):
-                    raise ValueError(f'{self.location(self.trap_pc)}: unsupported mmap flags or address 0x{flags:x}, 0x{start:x}')
+                    return self.unsupported(f'mmap flags 0x{flags:x}', errno.EINVAL), True
                 fixed = bool(flags & 0x10)  # MAP_FIXED
                 if fixed:
                     end = (start + size + PAGE - 1) & -PAGE
@@ -1919,7 +1998,7 @@ class Emulator:
                     self.log(f'BSD proc_info(thread={self.thread.tid}, name={self.thread.name!r})')
                     return 0, False
                 if call != 2 or flavor not in (3, 11, 13):
-                    raise ValueError(f'{self.location(self.trap_pc)}: unsupported proc_info call {call}, flavor {flavor}')
+                    return self.unsupported(f'proc_info call {call}, flavor {flavor}', errno.ENOTSUP), True
                 if pid != self.pid:
                     return errno.ESRCH, True
                 if flavor == 11:  # PROC_PIDPATHINFO
@@ -2065,7 +2144,7 @@ class Emulator:
                     self.thread.returned = True
                     self.cpu.emu_stop()
                     return 0, False
-                raise ValueError(f'{self.location(self.trap_pc)}: unsupported work queue operation {action}')
+                return self.unsupported(f'work queue operation {action}', errno.EINVAL), True
             case 372:  # thread_selfid (64-bit result)
                 self.cpu.reg_write(UC_ARM_REG_R1, 0)
                 return self.thread.tid, False
@@ -2096,8 +2175,7 @@ class Emulator:
             case 435:  # pid_hibernate requires the kernel's process freezer.
                 self.log('BSD pid_hibernate() -> ENOTSUP')
                 return errno.ENOTSUP, True
-        registers = ', '.join(f'0x{value:x}' for value in args[:4])
-        raise ValueError(f'{self.location(self.trap_pc)}: unsupported BSD syscall {syscall} ({registers})')
+        return self.unsupported(f'BSD syscall {syscall}', errno.ENOSYS), True
 
     def free_fd(self):
         return next((number for number in range(FD_LIMIT) if number not in self.files), None)
@@ -2164,7 +2242,61 @@ class Emulator:
         self.cpu.emu_stop()
         return 0, False
 
+    @staticmethod
+    def path_limit(name):
+        """pathconf values of the iOS data volume (case-sensitive HFS+)."""
+        limits = {1: 32767, 2: 1024, 3: 1024, 4: 255, 5: 1024, 6: 512, 7: 200112, 8: 200112, 9: 0xff,
+                  10: 255, 11: 1, 12: 1, 18: 64}
+        return (limits[name], False) if name in limits else (errno.EINVAL, True)
+
+    def poll_entries(self, address, count, milliseconds):
+        if count > FD_LIMIT:
+            return errno.EINVAL, True
+        entries = tuple(struct.iter_unpack('<ihh', self.cpu.mem_read(address, count * 8))) if count else ()
+        entries = tuple((fd, events & 0xffff) for fd, events, _ in entries)
+        readers = tuple(fd for fd, events in entries if fd >= 0 and events & 0xc3)  # POLLIN, PRI, RDNORM, RDBAND
+        writers = tuple(fd for fd, events in entries if fd >= 0 and events & 0x104)  # POLLOUT, WRBAND
+        deadline = None if milliseconds == 0xffffffff else guest_clock.monotonic() + milliseconds / 1000
+        wait = PollWait(((0, readers), (0, writers), (0, ())), 0, deadline, address, entries)
+        value = self.poll_descriptors(wait, guest_clock.monotonic())
+        if value is not None:
+            return value, False
+        self.thread.selection = wait
+        self.selection_waiters.append(self.thread)
+        self.log(f'BSD poll(count={count}) blocked thread {self.thread.tid}')
+        self.cpu.emu_stop()
+        return 0, False
+
+    def descriptor_ready(self, file, direction):
+        if isinstance(file, NetworkSocket):
+            return file.ready(direction)
+        if direction == 2:
+            return False
+        if isinstance(file, EventQueue):
+            return direction == 0 and file.pending_count()
+        if isinstance(file, LocalSocket):
+            return file.service is not None and (direction == 1 or file.read_shutdown or bool(file.service.responses))
+        return True
+
     def poll_descriptors(self, wait, now):
+        if isinstance(wait, PollWait):
+            results = []
+            for fd, events in wait.entries:
+                file = self.files.get(fd) if fd >= 0 else None
+                if fd < 0:
+                    revents = 0
+                elif file is None:
+                    revents = 0x20  # POLLNVAL
+                else:
+                    revents = ((events & 0xc3) if self.descriptor_ready(file, 0) else 0) | \
+                              ((events & 0x104) if self.descriptor_ready(file, 1) else 0)
+                results.append(revents)
+            count = sum(1 for revents in results if revents)
+            if count or (wait.deadline is not None and now >= wait.deadline):
+                for index, revents in enumerate(results):
+                    self.cpu.mem_write(wait.address + index * 8 + 6, struct.pack('<H', revents))
+                return count
+            return None
         masks = []
         for direction, (_, descriptors) in enumerate(wait.sets):
             mask = 0
@@ -3856,6 +3988,59 @@ class Emulator:
             return self.thread_switch(*args[:3])
         if trap in (-33, -36):
             return self.semaphore_trap(trap, args[0])
+        if trap == -32:  # mach_msg_overwrite_trap: a separate receive buffer is not supported
+            if args[7] not in (0, args[0]):
+                return self.unsupported('mach_msg_overwrite with its own receive buffer', 0x10004008)
+            return self.mach_msg(*args[:6])
+        if trap == -34:  # semaphore_signal_all
+            semaphore = self.semaphores.get(args[0])
+            if semaphore is None:
+                return 4
+            while semaphore.waiters:
+                self.resume_semaphore(semaphore.waiters.popleft())
+            return 0
+        if trap == -35:  # semaphore_signal_thread: a given thread, or any when none is given
+            port, thread_port = args[:2]
+            semaphore = self.semaphores.get(port)
+            if semaphore is None:
+                return 4
+            if not thread_port:
+                return self.semaphore_trap(-33, port)
+            waiter = next((thread for thread in semaphore.waiters if thread.port == thread_port), None)
+            if waiter is None:
+                return 24  # KERN_NOT_WAITING
+            semaphore.waiters.remove(waiter)
+            self.resume_semaphore(waiter)
+            return 0
+        if trap in (-37, -39):  # semaphore_wait_signal / semaphore_timedwait_signal: signal, then wait
+            wait_port, signal_port = args[:2]
+            if wait_port not in self.semaphores or signal_port not in self.semaphores:
+                return 4
+            self.semaphore_trap(-33, signal_port)
+            if trap == -37:
+                return self.semaphore_trap(-36, wait_port)
+            seconds, nanos = args[2:4]
+            if nanos >= 1_000_000_000:
+                return KERN_INVALID_VALUE
+            deadline = guest_clock.monotonic() + seconds + nanos / 1_000_000_000 if seconds or nanos else None
+            return self.semaphore_trap(-38, wait_port, deadline=deadline)
+        if trap in (-90, -62):  # mach_wait_until / clock_sleep_trap
+            if trap == -90:
+                deadline = (args[0] | args[1] << 32) / 1_000_000_000
+            else:
+                _, kind, seconds, nanos, wakeup = args[:5]
+                if nanos >= 1_000_000_000 or kind not in (0, 1):
+                    return KERN_INVALID_VALUE
+                deadline = seconds + nanos / 1_000_000_000 + (guest_clock.monotonic() if kind == 0 else 0)
+                if wakeup:
+                    whole = int(deadline)
+                    self.cpu.mem_write(wakeup, struct.pack('<2I', whole, int((deadline - whole) * 1_000_000_000)))
+            if deadline > guest_clock.monotonic():
+                self.thread.switch_deadline = deadline
+                self.sleeping.append(self.thread)
+                self.thread.yielded = True
+                self.cpu.emu_stop()
+            return 0
         if trap == -38:  # semaphore_timedwait
             port, seconds, nanos = args[:3]
             if nanos >= 1_000_000_000:
@@ -3868,8 +4053,7 @@ class Emulator:
             if seconds or nanos:
                 deadline = guest_clock.monotonic() + seconds + nanos / 1_000_000_000
             return self.semaphore_trap(trap, port, deadline=deadline)
-        registers = ', '.join(f'0x{value:x}' for value in args[:4])
-        raise ValueError(f'{self.location(self.trap_pc)}: unsupported Mach trap {trap} ({registers})')
+        return self.unsupported(f'Mach trap {trap}', 5)  # KERN_FAILURE
 
     def deallocate_memory(self, address, length):
         low = address & -PAGE
