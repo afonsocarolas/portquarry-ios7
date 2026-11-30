@@ -1125,6 +1125,45 @@ pub(crate) fn chmod(
         .map_err(errno)
 }
 
+pub(crate) fn utimes(
+    memory: &Memory,
+    firmware: Option<&Firmware>,
+    name: u32,
+    time_pointer: u32,
+) -> BsdResult {
+    let path = guest_path(memory, name)?;
+    let host = firmware
+        .ok_or(ENOENT)?
+        .writable(&path, true)
+        .map_err(errno)?;
+    let path = CString::new(host.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
+    let mut times = [libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    }; 2];
+    let times = if time_pointer == 0 {
+        std::ptr::null()
+    } else {
+        let mut bytes = [0; 16];
+        if !memory.read_raw(time_pointer, &mut bytes) {
+            return Err(EFAULT);
+        }
+        for (time, raw) in times.iter_mut().zip(bytes.as_chunks::<8>().0) {
+            let fraction = word(raw, 4);
+            if fraction >= 1_000_000 {
+                return Err(EINVAL);
+            }
+            time.tv_sec = (word(raw, 0) as i32).into();
+            time.tv_nsec = (fraction * 1000).into();
+        }
+        times.as_ptr()
+    };
+    if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times, 0) } != 0 {
+        return Err(errno(io::Error::last_os_error()));
+    }
+    Ok(0)
+}
+
 pub(crate) fn chown(
     memory: &Memory,
     firmware: Option<&Firmware>,

@@ -530,6 +530,76 @@ impl Mach {
         Some(message.bytes)
     }
 
+    pub(crate) fn connect_guest_xpc(
+        &mut self,
+        name: &[u8],
+        memory: &mut Memory,
+        vm: &mut Vm,
+    ) -> Result<Option<u32>, u32> {
+        let Some(&listener) = self
+            .services
+            .get(name)
+            .filter(|port| self.replies.contains_key(port))
+        else {
+            return Ok(None);
+        };
+        let request = self.allocate_receive().ok_or(KERN_RESOURCE_SHORTAGE)?;
+        let Some(events) = self.allocate_receive() else {
+            self.destroy_port(request, false);
+            return Err(KERN_RESOURCE_SHORTAGE);
+        };
+        self.issue_send(listener);
+        self.issue_send(request);
+        let packet: Vec<_> = [
+            0x80000013,
+            52,
+            listener,
+            0,
+            0,
+            xpc::CONNECT,
+            2,
+            request,
+            0,
+            16 << 16,
+            events,
+            0,
+            20 << 16,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        if let Err(error) = self.send_local(&packet, memory, vm) {
+            self.destroy_port(request, false);
+            self.destroy_port(events, false);
+            return Err(error);
+        }
+        Ok(Some(request))
+    }
+
+    pub(crate) fn send_guest_xpc_plist(
+        &mut self,
+        receiver: u32,
+        value: &plist::Value,
+        memory: &mut Memory,
+        vm: &mut Vm,
+    ) -> Result<(), u32> {
+        let encoded = plist15::encode(value).map_err(|_| SEND_INVALID_DATA)?;
+        let body = installation::xpc_message(&encoded)?;
+        let mut packet: Vec<_> = [
+            0x13,
+            (HEADER_SIZE + body.len()) as u32,
+            receiver,
+            0,
+            0,
+            xpc::MESSAGE,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        packet.extend(body);
+        self.send_local(&packet, memory, vm)
+    }
+
     pub(crate) fn uses_ios6_input(&self) -> bool {
         self.wide_context
     }

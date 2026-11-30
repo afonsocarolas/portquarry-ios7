@@ -1,5 +1,4 @@
 use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOSYS, ENOTSUP, MAX_IO};
-use crate::events;
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
 use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
@@ -10,6 +9,7 @@ use crate::semaphore;
 use crate::threads::{Action, Scheduler};
 use crate::vm::Vm;
 use crate::workspace_snapshot::WorkspaceSnapshot;
+use crate::{checkpoint, events};
 use pqcpu::cpu::{Cpu, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
@@ -35,10 +35,11 @@ enum Completion {
     Display,
     Exit(u8),
     ServiceReply(Vec<u8>),
+    PhotoDeviceCache,
 }
 
 #[derive(Clone, Copy)]
-enum Boundary {
+enum Boundary<'a> {
     Exit,
     Address(u32),
     TimedAddress(u32, Instant),
@@ -48,13 +49,19 @@ enum Boundary {
         message: u32,
         deadline: Instant,
     },
+    PhotoDeviceCache {
+        path: &'a Path,
+        deadline: Instant,
+    },
 }
 
-impl Boundary {
+impl Boundary<'_> {
     fn deadline(self) -> Option<Instant> {
         match self {
             Self::Display(deadline) | Self::TimedAddress(_, deadline) => Some(deadline),
-            Self::ServiceReply { deadline, .. } => Some(deadline),
+            Self::ServiceReply { deadline, .. } | Self::PhotoDeviceCache { deadline, .. } => {
+                Some(deadline)
+            }
             _ => None,
         }
     }
@@ -208,6 +215,7 @@ impl Process {
         if let Some(firmware) = &firmware {
             if firmware.commpage == 0xffff1000
                 && (args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+                    || args[0] == checkpoint::EXECUTABLE.as_bytes()
                     || standalone)
             {
                 files
@@ -353,7 +361,9 @@ impl Process {
                 Ok(0)
             }
             Completion::Exit(status) => Ok(status),
-            Completion::Display | Completion::ServiceReply(_) => unreachable!(),
+            Completion::Display | Completion::ServiceReply(_) | Completion::PhotoDeviceCache => {
+                unreachable!()
+            }
         }
     }
 
@@ -387,6 +397,28 @@ impl Process {
 
     pub(crate) fn read_service_memory(&self, address: u32, output: &mut [u8]) -> bool {
         self.cpu.mem.read_raw(address, output)
+    }
+
+    pub(crate) fn generate_photo_device_cache(
+        &mut self,
+        path: &Path,
+        trace: bool,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(35);
+        let completion = self.run_until(
+            1_500_000_000,
+            &mut io::sink(),
+            &mut io::stderr(),
+            trace,
+            Boundary::PhotoDeviceCache { path, deadline },
+        )?;
+        if matches!(completion, Completion::PhotoDeviceCache) {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "checkpointd stopped before writing the photo device cache",
+            ))
+        }
     }
 
     pub(crate) fn into_firmware(mut self) -> Option<Firmware> {
@@ -640,7 +672,7 @@ impl Process {
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
         trace: bool,
-        boundary: Boundary,
+        boundary: Boundary<'_>,
     ) -> io::Result<Completion> {
         let start = self.cpu.executed;
         let deadline = boundary.deadline();
@@ -649,6 +681,8 @@ impl Process {
             _ => None,
         };
         let mut service_reply = None;
+        let mut checkpoint_request = None;
+        let mut checkpoint_generating = false;
         loop {
             if matches!(boundary, Boundary::Display(_))
                 && (self.gles.has_frame() || self.mach.has_display_frame())
@@ -674,6 +708,34 @@ impl Process {
                     service_reply.and_then(|receiver| self.mach.take_service_reply(receiver))
                 {
                     return Ok(Completion::ServiceReply(reply));
+                }
+            }
+            if let Boundary::PhotoDeviceCache { path, .. } = boundary {
+                if checkpoint_generating {
+                    if checkpoint::cache_ready(path) {
+                        return Ok(Completion::PhotoDeviceCache);
+                    }
+                } else if let Some(request) = checkpoint_request {
+                    let command = plist::Value::Dictionary(
+                        [("command".to_owned(), plist::Value::Integer(0.into()))]
+                            .into_iter()
+                            .collect(),
+                    );
+                    self.mach
+                        .send_guest_xpc_plist(request, &command, &mut self.cpu.mem, &mut self.vm)
+                        .map_err(|status| {
+                            io::Error::other(format!(
+                                "checkpointd rejected its cache request: {status:#x}"
+                            ))
+                        })?;
+                    checkpoint_generating = true;
+                } else {
+                    checkpoint_request = self
+                        .mach
+                        .connect_guest_xpc(checkpoint::SERVICE, &mut self.cpu.mem, &mut self.vm)
+                        .map_err(|status| {
+                            io::Error::other(format!("cannot connect to checkpointd: {status:#x}"))
+                        })?;
                 }
             }
             check_deadline(deadline)?;
@@ -1003,6 +1065,7 @@ impl Process {
                     .files
                     .mkdir(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 137 => bsd::rmdir(&self.cpu.mem, self.firmware.as_ref(), args[0]),
+                138 => bsd::utimes(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 142 => bsd::gethostuuid(&mut self.cpu.mem, args[0], args[1]),
                 153 | 154 | 414 | 415 => self.files.positioned_io(
                     &mut self.cpu.mem,
@@ -1194,6 +1257,11 @@ impl Process {
                     Ok(self.scheduler.current.id)
                 }
                 381 => bsd::guest_path(&self.cpu.mem, args[0]).and(Err(ENOSYS)),
+                410 if self.info.process_name() == b"checkpointd" => {
+                    self.scheduler.current.signal_mask = args[0] & !UNMASKABLE_SIGNALS;
+                    action = Action::Yield;
+                    Err(4) // EINTR. The daemon's Mach worker generates the cache.
+                }
                 428 => Ok(0),        // The guest has no audit session.
                 435 => Err(ENOTSUP), // pid_hibernate requires a system process freezer.
                 441 => self.files.guarded_open(

@@ -1,4 +1,5 @@
 mod bsd;
+mod checkpoint;
 mod data_volume;
 mod events;
 mod file_lock;
@@ -22,6 +23,7 @@ mod vm;
 mod workspace_snapshot;
 mod xattr;
 
+pub use checkpoint::prepare_photo_device;
 pub use firmware::Firmware;
 pub use input::TouchPhase;
 pub use launch_services::prepare_launch_services;

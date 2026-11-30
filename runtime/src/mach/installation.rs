@@ -276,7 +276,7 @@ fn xpc_data(message: &[u8]) -> Result<&[u8], u32> {
     Ok(&message[XPC_HEADER_SIZE..XPC_HEADER_SIZE + size])
 }
 
-fn xpc_message(value: &[u8]) -> Result<Vec<u8>, u32> {
+pub(super) fn xpc_message(value: &[u8]) -> Result<Vec<u8>, u32> {
     if !(1..=MAX_XPC_PLIST_SIZE).contains(&value.len()) {
         return Err(SEND_INVALID_DATA);
     }
