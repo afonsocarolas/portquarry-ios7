@@ -72,26 +72,28 @@ test-interpreter: cpu
 ios-python:
 	ios/scripts/fetch-python.sh
 
+IOS_RUNTIME_PREREQUISITES = $(if $(filter 1,$(PQ_IOS_NATIVE_ONLY)),,ios-python)
+
 # IOS_ENVIRONMENT passes PQ_NAME=value pairs to the app, e.g. PQ_FIRMWARE_ROOT and PQ_AUTORUN.
-ios-simulator: ios-python
-	ios/scripts/run-simulator.sh "$(IOS_SIMULATOR)" $(IOS_ENVIRONMENT)
+ios-simulator: $(IOS_RUNTIME_PREREQUISITES)
+	PQ_IOS_NATIVE_ONLY="$(PQ_IOS_NATIVE_ONLY)" ios/scripts/run-simulator.sh "$(IOS_SIMULATOR)" $(IOS_ENVIRONMENT)
 
 # Scripted scenarios on a connected device that has the app and a firmware installed.
 ios-device-check:
 	@test -n "$(IOS_DEVICE)" || { echo "Set IOS_DEVICE to the device UDID" >&2; exit 2; }
 	ios/scripts/device-check.sh "$(IOS_DEVICE)" build/ios-device-check
 
-ios-ipa: ios-python
-	IOS_MARKETING_VERSION="$(PACKAGE_VERSION)" ios/scripts/build-ipa.sh "$(IOS_PACKAGE)"
+ios-ipa: $(IOS_RUNTIME_PREREQUISITES)
+	PQ_IOS_NATIVE_ONLY="$(PQ_IOS_NATIVE_ONLY)" IOS_MARKETING_VERSION="$(PACKAGE_VERSION)" ios/scripts/build-ipa.sh "$(IOS_PACKAGE)"
 
 # The package with bundled firmware is for people who hold that firmware; do not publish it openly.
 IOS_FIRMWARE_ARCHIVE ?= artifacts/firmware/ios6/ios6-root.tar.zst
 IOS_PACKAGE_WITH_IOS6 ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned-with-ios6.ipa
 
 .PHONY: ios-ipa-with-ios6
-ios-ipa-with-ios6: ios-python
+ios-ipa-with-ios6: $(IOS_RUNTIME_PREREQUISITES)
 	@test -f "$(IOS_FIRMWARE_ARCHIVE)" || { echo "Pack the firmware first with the pack-ios-firmware Rust tool. See docs/ios-app.md." >&2; exit 2; }
-	IOS_MARKETING_VERSION="$(PACKAGE_VERSION)" ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
+	PQ_IOS_NATIVE_ONLY="$(PQ_IOS_NATIVE_ONLY)" IOS_MARKETING_VERSION="$(PACKAGE_VERSION)" ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
 
 # Release packages use the same version on both platforms.
 .PHONY: android-release-apk

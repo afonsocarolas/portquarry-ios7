@@ -27,7 +27,13 @@ final class GuestSession: ObservableObject {
     private var started = false
     private var legacyStarted = false
     private var rustGuest: RustGuest?
-    private var nativeRuntime: Bool { ProcessInfo.processInfo.environment["PQ_NATIVE_RUNTIME"] == "1" }
+    private var nativeRuntime: Bool {
+#if PORTQUARRY_NATIVE_ONLY
+        true
+#else
+        ProcessInfo.processInfo.environment["PQ_NATIVE_RUNTIME"] == "1"
+#endif
+    }
     private let frameLock = NSLock()
     private var pendingFrame: CGImage?
     private var frameScheduled = false
@@ -110,6 +116,7 @@ final class GuestSession: ObservableObject {
         phase = .idle
     }
 
+#if !PORTQUARRY_NATIVE_ONLY
     private func startLegacyRuntime() {
         guard !legacyStarted else { return }
         legacyStarted = true
@@ -137,6 +144,7 @@ final class GuestSession: ObservableObject {
         thread.qualityOfService = .userInteractive
         thread.start()
     }
+#endif
 
     var diagnosticsDirectory: URL { documents.appendingPathComponent("Diagnostics", isDirectory: true) }
 
@@ -290,10 +298,14 @@ final class GuestSession: ObservableObject {
     }
 
     private func send(_ command: [String: Any]) {
+#if PORTQUARRY_NATIVE_ONLY
+        phase = .failed("This application requires the legacy guest runtime.")
+#else
         guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
         data.append(0x0a)
         startLegacyRuntime()
         commandPipe.fileHandleForWriting.write(data)
+#endif
     }
 
     /// The original lock screen and Home screen; apps open from their icons.
@@ -480,7 +492,9 @@ final class GuestSession: ObservableObject {
             rustGuest.stop()
             return
         }
+#if !PORTQUARRY_NATIVE_ONLY
         if legacyStarted { pq_python_interrupt() }
+#endif
     }
 
     private var pendingStart: (() -> Void)?

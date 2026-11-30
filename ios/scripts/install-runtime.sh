@@ -1,9 +1,10 @@
 #!/bin/sh
-# Xcode build phase: put the interpreter, the Python standard library and the
-# PortQuarry sources into the app bundle.
+# Xcode build phase: install bundled games and the resources for the selected runtime.
 set -e
 
 REPO="$PROJECT_DIR/.."
+
+if [ "$PQ_IOS_NATIVE_ONLY" != "1" ]; then
 PYTHON_XCFRAMEWORK="../build/ios-python/support/Python.xcframework"
 
 if [ ! -d "$PROJECT_DIR/$PYTHON_XCFRAMEWORK" ]; then
@@ -66,6 +67,7 @@ mkdir -p "$APP"
 rsync -a --delete --include='*.py' --exclude='*' "$REPO/" "$APP/"
 rsync -a --delete --exclude='__pycache__' "$REPO/cpu/python/unicorn" "$APP/"
 cp "$PROJECT_DIR/python/"*.py "$APP/"
+fi
 
 # PortQuarry's license and the licenses of the third-party software above (CPython and its libraries).
 cp "$REPO/LICENSE" "$REPO/THIRD-PARTY-NOTICES.txt" "$CODESIGNING_FOLDER_PATH/"

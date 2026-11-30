@@ -34,6 +34,8 @@ make release-with-ios6   # 构建内置 iOS 6 固件归档的 IPA，约 748 MB
 
 `make release` 同时构建 `build/dist/PortQuarry-<版本>-Android-arm64.apk`。运行前设置 `ANDROID_RELEASE_KEYSTORE`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_STORE_PASSWORD`。密钥密码与 keystore 密码不同时，另设 `ANDROID_RELEASE_KEY_PASSWORD`。Android 构建环境见 [README](../README.md#构建-android-开发版)。
 
+`make ios-ipa PQ_IOS_NATIVE_ONLY=1` 构建原生测试版。这个 IPA 省去 CPython 框架、标准库、Python 代码和旧版 `pqcpu.framework`，内置应用和 BuzzBee 使用静态链接的 Rust 运行时。第三方应用导入仍沿用兼容构建。`make ios-simulator PQ_IOS_NATIVE_ONLY=1` 可安装对应的模拟器版本。
+
 `make ios-ipa` 生成未签名的 arm64 包，安装前需要用自己的签名身份重新签名。工程不含任何团队和描述文件。本机已有覆盖目标设备的开发描述文件（例如团队的通配符描述文件）和对应证书时，可以直接签名安装，不会在开发者账号上新建任何内容：
 
 ```sh
@@ -42,7 +44,7 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 也可以在 Xcode 中打开 `ios/PortQuarry.xcodeproj`（由 `xcodegen generate` 生成），为目标选择开发团队后运行到设备，或把 IPA 交给侧载工具签名。
 
-构建阶段脚本 `ios/scripts/install-runtime.sh` 为当前平台编译解释器并装成 `pqcpu.framework`，安装 Python 标准库和扩展模块，再把仓库顶层的 Python 源码、`cpu/python/unicorn` 和 `ios/python/ios_main.py` 复制到应用包的 `app/` 目录。
+构建阶段脚本 `ios/scripts/install-runtime.sh` 会打包内置游戏和许可证。兼容构建还会生成 `pqcpu.framework`，安装 Python 标准库和扩展模块，并把仓库顶层的 Python 源码、`cpu/python/unicorn` 和 `ios/python/ios_main.py` 复制到应用包的 `app/` 目录。
 
 ## 内置固件的包
 

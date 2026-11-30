@@ -13,7 +13,9 @@ BUNDLE_ID="${3:-dev.portquarry.ios}"
 "$REPO/ios/scripts/build-ipa.sh" "$REPO/build/dist/PortQuarry-device-unsigned.ipa" "$PQ_BUNDLED_FIRMWARE" >/dev/null
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-cp -R "$REPO/build/ios-derived-device/Build/Products/Release-iphoneos/PortQuarry.app" "$WORK/"
+DERIVED=ios-derived-device
+[ "$PQ_IOS_NATIVE_ONLY" != "1" ] || DERIVED=ios-derived-device-native
+cp -R "$REPO/build/$DERIVED/Build/Products/Release-iphoneos/PortQuarry.app" "$WORK/"
 APP="$WORK/PortQuarry.app"
 security cms -D -i "$PROFILE" > "$WORK/profile.plist"
 TEAM=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$WORK/profile.plist")
@@ -35,6 +37,7 @@ done
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Info.plist"
 cp "$PROFILE" "$APP/embedded.mobileprovision"
 for framework in "$APP"/Frameworks/*.framework; do
+    [ -d "$framework" ] || continue
     /usr/bin/codesign --force --sign "$IDENTITY" --timestamp=none "$framework" 2>/dev/null
 done
 /usr/bin/codesign --force --sign "$IDENTITY" --timestamp=none --entitlements "$WORK/entitlements.plist" "$APP"
