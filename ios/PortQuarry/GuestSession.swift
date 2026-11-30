@@ -25,6 +25,7 @@ final class GuestSession: ObservableObject {
     private var commandPipe = Pipe()
     private var inputPipe = Pipe()
     private var started = false
+    private var rustGuest: RustGuest?
     private let frameLock = NSLock()
     private var pendingFrame: CGImage?
     private var frameScheduled = false
@@ -176,6 +177,9 @@ final class GuestSession: ObservableObject {
     /// Plays scripted input such as "wait:8;tap:87,366;home", for automated checks.
     func runScript(_ script: String) {
         DispatchQueue.global(qos: .userInitiated).async {
+            let touch = { (phase: String, x: Int, y: Int) in
+                DispatchQueue.main.sync { self.touch(phase, x: x, y: y) }
+            }
             for step in script.split(separator: ";") {
                 let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
                 switch parts.first {
@@ -184,24 +188,24 @@ final class GuestSession: ObservableObject {
                 case "tap":
                     let point = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
                     guard point.count == 2 else { continue }
-                    self.touch("down", x: point[0], y: point[1])
+                    touch("down", point[0], point[1])
                     Thread.sleep(forTimeInterval: 0.15)
-                    self.touch("up", x: point[0], y: point[1])
+                    touch("up", point[0], point[1])
                 case "swipe":
                     // swipe:x1,y1,x2,y2 drags in a straight line, as when sliding to unlock.
                     let values = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
                     guard values.count == 4 else { continue }
-                    self.touch("down", x: values[0], y: values[1])
+                    touch("down", values[0], values[1])
                     Thread.sleep(forTimeInterval: 0.16)
                     // A finger reports where it is 60 times a second; the drag takes as long as it always did.
                     let began = Date()
                     for step in 1...106 {
-                        self.touch("move", x: values[0] + (values[2] - values[0]) * step / 106,
-                                   y: values[1] + (values[3] - values[1]) * step / 106)
+                        touch("move", values[0] + (values[2] - values[0]) * step / 106,
+                              values[1] + (values[3] - values[1]) * step / 106)
                         Thread.sleep(until: began.addingTimeInterval(Double(step) / 60))
                     }
                     Thread.sleep(forTimeInterval: 0.6)
-                    self.touch("up", x: values[2], y: values[3])
+                    touch("up", values[2], values[3])
                 case "away":
                     // As when the app goes to the background and comes back: away, then back.
                     DispatchQueue.main.sync { self.putAway(after: 0) }
@@ -292,6 +296,22 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = false
+        if ProcessInfo.processInfo.environment["PQ_NATIVE_SETTINGS"] == "1" {
+            let guest = RustGuest { [weak self] pixels, width, height in
+                self?.receiveFrame(pixels, width: width, height: height, stride: width * 4)
+            }
+            rustGuest = guest
+            phase = .running("Settings")
+            guest.start(firmware: firmware, executable: "/Applications/Preferences.app/Preferences") { [weak self] error in
+                guard let self else { return }
+                self.rustGuest = nil
+                let start = self.pendingStart
+                self.pendingStart = nil
+                self.phase = error.map(Phase.failed) ?? .idle
+                start?()
+            }
+            return
+        }
         send(["action": "run", "title": "Settings", "firmware": firmware.path, "network": network,
               "data_dir": dataDirectory.path])
     }
@@ -368,6 +388,10 @@ final class GuestSession: ObservableObject {
     }
 
     func stop() {
+        if let rustGuest {
+            rustGuest.stop()
+            return
+        }
         pq_python_interrupt()
     }
 
@@ -385,6 +409,10 @@ final class GuestSession: ObservableObject {
     }
 
     func touch(_ phase: String, x: Int, y: Int) {
+        if let rustGuest {
+            rustGuest.touch(phase, x: x, y: y)
+            return
+        }
         inputPipe.fileHandleForWriting.write("touch \(phase) \(x) \(y)\n".data(using: .utf8)!)
     }
 

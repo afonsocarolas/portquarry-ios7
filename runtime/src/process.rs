@@ -821,6 +821,13 @@ impl Process {
                         result
                     }),
                 327 => Ok(0), // Credential changes are not exposed to the guest.
+                328 if args[1] == 6 => {
+                    if matches!(boundary, Boundary::Exit) {
+                        return Ok(Completion::Exit(134));
+                    }
+                    return Err(io::Error::other("the guest aborted with SIGABRT"));
+                }
+                331 => Ok(0), // There are no asynchronous signals delivered to guest threads.
                 334 | 423 => match args.try_into() {
                     Ok(args) => {
                         semaphore::bsd_call(&mut self.mach, &mut self.scheduler, args).map(|next| {

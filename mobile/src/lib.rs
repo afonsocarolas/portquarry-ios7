@@ -1,3 +1,5 @@
+#[cfg(target_os = "ios")]
+mod apple;
 mod archive;
 #[cfg(target_os = "android")]
 mod jni;
