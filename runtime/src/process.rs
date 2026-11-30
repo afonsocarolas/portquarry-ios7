@@ -5,6 +5,7 @@ use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
 use crate::mach::{Mach, MessageResult, PhotoRelay, WorkspaceLaunch};
 use crate::macho::{word, FileType, Image};
+use crate::openal::OpenAl;
 use crate::pattern_tiles::PatternTiles;
 use crate::process_info::ProcessInfo;
 use crate::semaphore;
@@ -130,6 +131,8 @@ pub struct Process {
     mach: Mach,
     files: Files,
     gles: Gles,
+    openal: Option<OpenAl>,
+    sound_enabled: bool,
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
     scheduler: Scheduler,
@@ -313,6 +316,8 @@ impl Process {
             mach,
             files,
             gles: Gles::default(),
+            openal: None,
+            sound_enabled: true,
             firmware,
             cache: None,
             scheduler,
@@ -451,6 +456,7 @@ impl Process {
             b"YES",
         ];
         let mut app = Self::prepare(&image, Some(firmware.clone()), args, &[], pid)?;
+        app.set_sound(self.sound_enabled);
         app.start_ios6_window_server(entry, 120_000_000, &mut io::sink(), &mut io::sink(), false)?;
         Ok(app)
     }
@@ -790,6 +796,45 @@ impl Process {
         self.info.process_name() != b"SpringBoard"
     }
 
+    pub fn set_sound(&mut self, enabled: bool) {
+        self.sound_enabled = enabled;
+        if let Some(openal) = &mut self.openal {
+            openal.set_enabled(enabled);
+        }
+    }
+
+    pub fn start_ios6_openal(
+        &mut self,
+        entry: u32,
+        limit: u64,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<()> {
+        let firmware = self
+            .firmware
+            .as_ref()
+            .ok_or_else(|| io::Error::other("OpenAL requires firmware"))?;
+        firmware.validate_ios6_window_server_cache()?;
+        if !matches!(
+            self.run_until(limit, stdout, stderr, trace, Boundary::Address(entry))?,
+            Completion::Address
+        ) || !matches!(self.cache, Some((_, 0x30000000)))
+        {
+            return Err(io::Error::other(
+                "dyld did not start with the expected iOS 6 OpenAL image",
+            ));
+        }
+        self.install_openal();
+        Ok(())
+    }
+
+    fn install_openal(&mut self) {
+        if self.openal.is_none() {
+            self.openal = OpenAl::install(&mut self.cpu, self.sound_enabled);
+        }
+    }
+
     pub fn start_ios6_window_server(
         &mut self,
         entry: u32,
@@ -839,6 +884,7 @@ impl Process {
         crate::uikit::install_compositor_routines(&mut self.cpu);
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
         crate::system_sound::install(&mut self.cpu);
+        self.install_openal();
         Gles::install(&mut self.cpu);
         if self
             .photo_session
@@ -903,6 +949,13 @@ impl Process {
             stderr,
             "started the original iOS 6 QuartzCore window server"
         )
+    }
+
+    fn return_from_break(&mut self, result: u32) {
+        self.cpu.st.r[0] = result;
+        let link = self.cpu.st.r[14];
+        state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(link));
+        self.cpu.executed += 1;
     }
 
     fn run_until(
@@ -1024,6 +1077,14 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if let Some(result) = self
+                    .openal
+                    .as_mut()
+                    .and_then(|openal| openal.invoke(&mut self.cpu))
+                {
+                    self.return_from_break(result);
+                    continue;
+                }
                 if let Some(tiles) = &mut self.pattern_tiles {
                     if tiles.on_break(&mut self.cpu, self.scheduler.current.id)? {
                         continue;
@@ -1052,10 +1113,7 @@ impl Process {
                     )?;
                 }
                 if let Some(result) = result {
-                    self.cpu.st.r[0] = result;
-                    let link = self.cpu.st.r[14];
-                    state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(link));
-                    self.cpu.executed += 1;
+                    self.return_from_break(result);
                 } else {
                     self.cpu.skip_break = true;
                 }

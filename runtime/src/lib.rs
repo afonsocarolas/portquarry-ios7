@@ -17,6 +17,7 @@ mod mach;
 pub mod macho;
 mod network;
 mod notify;
+mod openal;
 mod pattern_tiles;
 mod photos;
 mod process;

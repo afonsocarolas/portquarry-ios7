@@ -1,0 +1,548 @@
+use crate::vm::range_allows;
+use libloading::Library;
+use pqcpu::cpu::Cpu;
+use pqcpu::mem::{PROT_R, PROT_W};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{c_char, c_void};
+use std::io;
+use std::ptr;
+use std::sync::Mutex;
+
+const DEVICE: u32 = 1;
+const CONTEXT: u32 = 2;
+const INVALID_NAME: i32 = 0xa001;
+const INVALID_VALUE: i32 = 0xa003;
+const INVALID_OPERATION: i32 = 0xa004;
+const OUT_OF_MEMORY: i32 = 0xa005;
+const LISTENER_GAIN: i32 = 0x100a;
+const MAX_OBJECTS: usize = 1024;
+const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
+const BUFFER_DATA_STATIC: u32 = 0x3443f628;
+
+// Verified iPhone3,1 10A403 shared-cache addresses. The process validates the image before installing.
+const HOOKS: &[(u32, Call)] = &[
+    (0x344346b4, Call::Open),
+    (0x34434988, Call::Close),
+    (0x34434c3c, Call::CreateContext),
+    (0x34435120, Call::DestroyContext),
+    (0x3443398c, Call::MakeCurrent),
+    (0x34435548, Call::GetProc),
+    (0x34434fb4, Call::CurrentContext),
+    (0x34434fe8, Call::ContextDevice),
+    (0x34437750, Call::GetError),
+    (BUFFER_DATA_STATIC, Call::BufferData),
+    (0x344383f4, Call::BufferData),
+    (0x3443c548, Call::GetSource),
+    (0x344381f4, Call::IsBuffer),
+    (0x3443a2f8, Call::IsSource),
+    (0x3443cab4, Call::Play),
+    (0x3443a368, Call::SetSourceFloat),
+    (0x3443cba0, Call::Pause),
+    (0x3443cc8c, Call::Rewind),
+    (0x3443a20c, Call::Stop),
+    (0x3443afa0, Call::SetSourceInt),
+    (0x34437794, Call::GenBuffers),
+    (0x34439fec, Call::GenSources),
+    (0x34437dd0, Call::DeleteBuffers),
+    (0x3443a108, Call::DeleteSources),
+    (0x3443ce78, Call::QueueBuffers),
+    (0x3443d2a0, Call::UnqueueBuffers),
+];
+
+#[derive(Clone, Copy)]
+enum Call {
+    Open,
+    Close,
+    CreateContext,
+    DestroyContext,
+    MakeCurrent,
+    GetProc,
+    CurrentContext,
+    ContextDevice,
+    GetError,
+    BufferData,
+    GetSource,
+    IsBuffer,
+    IsSource,
+    Play,
+    SetSourceFloat,
+    Pause,
+    Rewind,
+    Stop,
+    SetSourceInt,
+    GenBuffers,
+    GenSources,
+    DeleteBuffers,
+    DeleteSources,
+    QueueBuffers,
+    UnqueueBuffers,
+}
+
+pub(crate) struct OpenAl {
+    host: Option<Host>,
+    buffers: HashMap<u32, usize>,
+    sources: HashSet<u32>,
+    selected: bool,
+    enabled: bool,
+    error: i32,
+}
+
+impl OpenAl {
+    pub(crate) fn install(cpu: &mut Cpu, enabled: bool) -> Option<Self> {
+        if !cfg!(target_vendor = "apple") {
+            return None;
+        }
+        for &(address, _) in HOOKS {
+            cpu.breaks.insert(address);
+            cpu.mark(address);
+        }
+        Some(Self {
+            host: None,
+            buffers: HashMap::new(),
+            sources: HashSet::new(),
+            selected: false,
+            enabled,
+            error: 0,
+        })
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        if std::mem::replace(&mut self.enabled, enabled) != enabled {
+            if let Some(host) = &self.host {
+                if let Some(_active) = host.activate() {
+                    host.set_enabled(enabled);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn invoke(&mut self, cpu: &mut Cpu) -> Option<u32> {
+        let &(_, call) = HOOKS
+            .iter()
+            .find(|&&(address, _)| address == cpu.st.r[15])?;
+        let [first, second, ..] = cpu.st.r;
+        let result = match call {
+            Call::Open => {
+                if self.host.is_none() && (first == 0 || matches!(cpu.mem.read8(first), Ok(0))) {
+                    self.host = Host::open().ok();
+                    if self.host.is_some() {
+                        DEVICE
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                }
+            }
+            Call::Close => {
+                if let Some(host) = &mut self.host {
+                    if first == DEVICE && host.close() {
+                        self.host = None;
+                        return Some(1);
+                    }
+                }
+                0
+            }
+            Call::CreateContext => {
+                if let Some(host) = &mut self.host {
+                    if first == DEVICE
+                        && (second == 0 || matches!(cpu.mem.read32(second), Ok(0)))
+                        && host.create()
+                    {
+                        if let Some(_active) = host.activate() {
+                            host.set_enabled(self.enabled);
+                        }
+                        return Some(CONTEXT);
+                    }
+                }
+                0
+            }
+            Call::DestroyContext => {
+                if let Some(host) = &mut self.host {
+                    if first == CONTEXT {
+                        host.destroy();
+                        self.selected = false;
+                        self.buffers.clear();
+                        self.sources.clear();
+                    }
+                }
+                0
+            }
+            Call::MakeCurrent => {
+                if first == 0 {
+                    if let Some(host) = &self.host {
+                        host.deactivate();
+                    }
+                    self.selected = false;
+                    1
+                } else if first == CONTEXT
+                    && self
+                        .host
+                        .as_ref()
+                        .is_some_and(|host| host.activate().is_some())
+                {
+                    self.selected = true;
+                    1
+                } else {
+                    0
+                }
+            }
+            Call::GetProc => {
+                let mut name = [0; c"alBufferDataStatic".to_bytes_with_nul().len()];
+                if (first == 0 || first == DEVICE && self.host.is_some())
+                    && second != 0
+                    && range_allows(&cpu.mem, second, name.len() as u64, PROT_R as u32)
+                    && cpu.mem.read_raw(second, &mut name)
+                    && name == c"alBufferDataStatic".to_bytes_with_nul()
+                {
+                    BUFFER_DATA_STATIC
+                } else {
+                    0
+                }
+            }
+            Call::CurrentContext => {
+                if self.selected {
+                    CONTEXT
+                } else {
+                    0
+                }
+            }
+            Call::ContextDevice => {
+                if first == CONTEXT && self.host.as_ref().is_some_and(Host::has_context) {
+                    DEVICE
+                } else {
+                    0
+                }
+            }
+            Call::GetError => std::mem::take(&mut self.error) as u32,
+            _ => {
+                let host = self.host.as_ref().filter(|_| self.selected);
+                if let Some((host, _active)) = host.and_then(|host| Some((host, host.activate()?)))
+                {
+                    match invoke_al(host, call, cpu, &mut self.buffers, &mut self.sources) {
+                        Ok(value) => return Some(value),
+                        Err(error) if self.error == 0 => self.error = error,
+                        Err(_) => (),
+                    }
+                } else if self.error == 0 {
+                    self.error = INVALID_OPERATION;
+                }
+                0
+            }
+        };
+        Some(result)
+    }
+}
+
+fn invoke_al(
+    host: &Host,
+    call: Call,
+    cpu: &mut Cpu,
+    buffers: &mut HashMap<u32, usize>,
+    sources: &mut HashSet<u32>,
+) -> Result<u32, i32> {
+    let [first, second, third, fourth, ..] = cpu.st.r;
+    let value = unsafe {
+        match call {
+            Call::BufferData => {
+                let frame_bytes = match second {
+                    0x1100 => 1,
+                    0x1101 | 0x1102 => 2,
+                    0x1103 => 4,
+                    _ => return Err(INVALID_VALUE),
+                };
+                let size = fourth as usize;
+                let rate = cpu.mem.read32(cpu.st.r[13]).map_err(|_| INVALID_VALUE)?;
+                if size > MAX_BUFFER_BYTES
+                    || size % frame_bytes != 0
+                    || !(8000..=96000).contains(&rate)
+                    || (size != 0 && !range_allows(&cpu.mem, third, size as u64, PROT_R as u32))
+                {
+                    return Err(INVALID_VALUE);
+                }
+                let old_size = *buffers.get(&first).ok_or(INVALID_NAME)?;
+                if buffers.values().sum::<usize>() - old_size + size > MAX_AUDIO_BYTES {
+                    return Err(OUT_OF_MEMORY);
+                }
+                let mut samples = vec![0; size];
+                if !cpu.mem.read_raw(third, &mut samples) {
+                    return Err(INVALID_VALUE);
+                }
+                // The host copies the data. The legacy Apple extension retains the caller's pointer.
+                (host.alBufferData)(
+                    first,
+                    second as i32,
+                    samples.as_ptr().cast(),
+                    size as i32,
+                    rate as i32,
+                );
+                host.error()?;
+                buffers.insert(first, size);
+                return Ok(0);
+            }
+            Call::GetSource => {
+                if !range_allows(&cpu.mem, third, 4, PROT_W as u32) {
+                    return Err(INVALID_VALUE);
+                }
+                let mut result = 0;
+                (host.alGetSourcei)(first, second as i32, &mut result);
+                host.error()?;
+                cpu.mem.write_raw(third, &result.to_le_bytes());
+                return Ok(0);
+            }
+            Call::IsBuffer => return Ok(u32::from((host.alIsBuffer)(first) != 0)),
+            Call::IsSource => return Ok(u32::from((host.alIsSource)(first) != 0)),
+            Call::Play => (host.alSourcePlay)(first),
+            Call::Pause => (host.alSourcePause)(first),
+            Call::Rewind => (host.alSourceRewind)(first),
+            Call::Stop => (host.alSourceStop)(first),
+            Call::SetSourceInt => (host.alSourcei)(first, second as i32, third as i32),
+            Call::SetSourceFloat => (host.alSourcef)(first, second as i32, f32::from_bits(third)),
+            Call::GenBuffers
+            | Call::GenSources
+            | Call::DeleteBuffers
+            | Call::DeleteSources
+            | Call::QueueBuffers
+            | Call::UnqueueBuffers => {
+                return objects(host, call, cpu, buffers, sources);
+            }
+            _ => unreachable!(),
+        }
+        0
+    };
+    host.error()?;
+    Ok(value)
+}
+
+fn objects(
+    host: &Host,
+    call: Call,
+    cpu: &mut Cpu,
+    buffers: &mut HashMap<u32, usize>,
+    sources: &mut HashSet<u32>,
+) -> Result<u32, i32> {
+    let [first, second, third, ..] = cpu.st.r;
+    let (count, address) = if matches!(call, Call::QueueBuffers | Call::UnqueueBuffers) {
+        (second as usize, third)
+    } else {
+        (first as usize, second)
+    };
+    if count == 0 {
+        return Ok(0);
+    }
+    let writes = matches!(
+        call,
+        Call::GenBuffers | Call::GenSources | Call::UnqueueBuffers
+    );
+    if count > MAX_OBJECTS
+        || !range_allows(
+            &cpu.mem,
+            address,
+            (count * 4) as u64,
+            if writes { PROT_W } else { PROT_R } as u32,
+        )
+    {
+        return Err(INVALID_VALUE);
+    }
+    if matches!(call, Call::GenBuffers) && buffers.len() + count > MAX_OBJECTS
+        || matches!(call, Call::GenSources) && sources.len() + count > MAX_OBJECTS
+    {
+        return Err(OUT_OF_MEMORY);
+    }
+    let mut ids = vec![0; count];
+    if !writes {
+        let mut bytes = vec![0; count * 4];
+        if !cpu.mem.read_raw(address, &mut bytes) {
+            return Err(INVALID_VALUE);
+        }
+        for (id, word) in ids.iter_mut().zip(bytes.chunks_exact(4)) {
+            *id = u32::from_le_bytes(word.try_into().expect("one word"));
+        }
+    }
+    let output = ids.as_mut_ptr();
+    let input = ids.as_ptr();
+    let count = count as i32;
+    unsafe {
+        match call {
+            Call::GenBuffers => (host.alGenBuffers)(count, output),
+            Call::GenSources => (host.alGenSources)(count, output),
+            Call::DeleteBuffers => (host.alDeleteBuffers)(count, input),
+            Call::DeleteSources => (host.alDeleteSources)(count, input),
+            Call::QueueBuffers => (host.alSourceQueueBuffers)(first, count, input),
+            Call::UnqueueBuffers => (host.alSourceUnqueueBuffers)(first, count, output),
+            _ => unreachable!(),
+        }
+    }
+    host.error()?;
+    if writes {
+        let bytes: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+        cpu.mem.write_raw(address, &bytes);
+    }
+    match call {
+        Call::GenBuffers => buffers.extend(ids.into_iter().map(|id| (id, 0))),
+        Call::GenSources => sources.extend(ids),
+        Call::DeleteBuffers => {
+            for id in ids {
+                buffers.remove(&id);
+            }
+        }
+        Call::DeleteSources => {
+            for id in ids {
+                sources.remove(&id);
+            }
+        }
+        _ => (),
+    }
+    Ok(0)
+}
+
+type Handle = *mut c_void;
+type SetContext = unsafe extern "C" fn(Handle) -> c_char;
+static CURRENT_CONTEXT: Mutex<()> = Mutex::new(());
+
+macro_rules! host_api {
+    ($($symbol:ident: $ty:ty),+ $(,)?) => {
+        #[allow(non_snake_case)]
+        struct Host {
+            _library: Library,
+            device: Handle,
+            context: Handle,
+            $($symbol: $ty,)+
+        }
+
+        impl Host {
+            fn open() -> io::Result<Self> {
+                // Apple supplies the backend with the iOS and macOS system frameworks.
+                let library = unsafe { Library::new("/System/Library/Frameworks/OpenAL.framework/OpenAL") }
+                    .map_err(io::Error::other)?;
+                let mut host = Self {
+                    $($symbol: *unsafe { library.get(concat!(stringify!($symbol), "\0").as_bytes()) }
+                        .map_err(io::Error::other)?,)+
+                    _library: library,
+                    device: ptr::null_mut(),
+                    context: ptr::null_mut(),
+                };
+                host.device = unsafe { (host.alcOpenDevice)(ptr::null()) };
+                if host.device.is_null() {
+                    return Err(io::Error::other("could not open the OpenAL output device"));
+                }
+                Ok(host)
+            }
+        }
+    };
+}
+
+host_api! {
+    alcOpenDevice: unsafe extern "C" fn(*const c_char) -> Handle,
+    alcCloseDevice: unsafe extern "C" fn(Handle) -> c_char,
+    alcCreateContext: unsafe extern "C" fn(Handle, *const i32) -> Handle,
+    alcDestroyContext: unsafe extern "C" fn(Handle),
+    alcGetCurrentContext: unsafe extern "C" fn() -> Handle,
+    alcMakeContextCurrent: SetContext,
+    alGetError: unsafe extern "C" fn() -> i32,
+    alListenerf: unsafe extern "C" fn(i32, f32),
+    alBufferData: unsafe extern "C" fn(u32, i32, *const c_void, i32, i32),
+    alGetSourcei: unsafe extern "C" fn(u32, i32, *mut i32),
+    alIsBuffer: unsafe extern "C" fn(u32) -> c_char,
+    alIsSource: unsafe extern "C" fn(u32) -> c_char,
+    alSourcePlay: unsafe extern "C" fn(u32),
+    alSourcePause: unsafe extern "C" fn(u32),
+    alSourceRewind: unsafe extern "C" fn(u32),
+    alSourceStop: unsafe extern "C" fn(u32),
+    alSourcei: unsafe extern "C" fn(u32, i32, i32),
+    alSourcef: unsafe extern "C" fn(u32, i32, f32),
+    alGenBuffers: unsafe extern "C" fn(i32, *mut u32),
+    alGenSources: unsafe extern "C" fn(i32, *mut u32),
+    alDeleteBuffers: unsafe extern "C" fn(i32, *const u32),
+    alDeleteSources: unsafe extern "C" fn(i32, *const u32),
+    alSourceQueueBuffers: unsafe extern "C" fn(u32, i32, *const u32),
+    alSourceUnqueueBuffers: unsafe extern "C" fn(u32, i32, *mut u32),
+}
+
+impl Host {
+    fn has_context(&self) -> bool {
+        !self.context.is_null()
+    }
+
+    fn create(&mut self) -> bool {
+        if self.has_context() {
+            return false;
+        }
+        self.context = unsafe { (self.alcCreateContext)(self.device, ptr::null()) };
+        self.has_context()
+    }
+
+    fn close(&mut self) -> bool {
+        if self.has_context() || unsafe { (self.alcCloseDevice)(self.device) } == 0 {
+            return false;
+        }
+        self.device = ptr::null_mut();
+        true
+    }
+
+    fn destroy(&mut self) {
+        if self.has_context() {
+            let _lock = CURRENT_CONTEXT
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            unsafe {
+                if (self.alcGetCurrentContext)() == self.context {
+                    (self.alcMakeContextCurrent)(ptr::null_mut());
+                }
+                (self.alcDestroyContext)(self.context);
+            }
+            self.context = ptr::null_mut();
+        }
+    }
+
+    fn activate(&self) -> Option<std::sync::MutexGuard<'static, ()>> {
+        if !self.has_context() {
+            return None;
+        }
+        let lock = CURRENT_CONTEXT
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        // Keep the context selected between calls. On iOS, clearing it also stops its playback clock.
+        if unsafe { (self.alcGetCurrentContext)() } != self.context
+            && unsafe { (self.alcMakeContextCurrent)(self.context) } == 0
+        {
+            return None;
+        }
+        Some(lock)
+    }
+
+    fn deactivate(&self) {
+        if self.has_context() {
+            let _lock = CURRENT_CONTEXT
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if unsafe { (self.alcGetCurrentContext)() } == self.context {
+                unsafe { (self.alcMakeContextCurrent)(ptr::null_mut()) };
+            }
+        }
+    }
+
+    fn set_enabled(&self, enabled: bool) {
+        unsafe { (self.alListenerf)(LISTENER_GAIN, if enabled { 1.0 } else { 0.0 }) };
+        let _ = self.error();
+    }
+
+    fn error(&self) -> Result<(), i32> {
+        let error = unsafe { (self.alGetError)() };
+        if error == 0 {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        self.destroy();
+        if !self.device.is_null() {
+            self.close();
+        }
+    }
+}

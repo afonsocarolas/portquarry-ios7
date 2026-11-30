@@ -297,8 +297,9 @@ build/graphics-traps.o: guest/graphics-traps.s | build
 .PHONY: firmware-openal-test
 firmware-openal-test: build/openal-probe
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
-	$(PYTHON) --trace --host-openal --timeout 20 --limit 120000000 --root "$(FIRMWARE_ROOT)" \
-		--argv0 /usr/bin/openal-probe --dyld "$(FIRMWARE_ROOT)/usr/lib/dyld" $<
+	cargo build --locked --manifest-path runtime/Cargo.toml --release
+	runtime/target/release/portquarry-runtime run-firmware --openal --image $< "$(FIRMWARE_ROOT)" \
+		/usr/bin/openal-probe
 
 build/openal-probe: build/openal-probe.o build/graphics-traps.o guest/link/OpenAL.tbd guest/link/libSystem.B.tbd
 	xcrun ld -arch armv7 -ios_version_min 6.0 -bind_at_load -e _start $^ -o $@

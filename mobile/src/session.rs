@@ -203,6 +203,15 @@ impl GuestSession {
                 .wants_camera()
     }
 
+    #[cfg(target_os = "ios")]
+    pub(crate) fn set_sound(&mut self, enabled: bool) {
+        self.process.set_sound(enabled);
+        if let Some(app) = &mut self.foreground {
+            app.process
+                .set_sound(enabled && self.returning_home.is_none());
+        }
+    }
+
     pub fn camera_frame(&mut self, pixels: Option<&[u8]>) -> bool {
         let process = self
             .foreground
@@ -231,6 +240,7 @@ impl GuestSession {
             return Ok(true);
         }
         if self.returning_home.is_none() {
+            app.process.set_sound(false);
             self.process.press_home_button(app.snapshot.take());
             self.returning_home = Some(Instant::now() + Duration::from_secs(10));
         }

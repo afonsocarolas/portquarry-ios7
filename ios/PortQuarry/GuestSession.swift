@@ -81,7 +81,7 @@ final class GuestSession: ObservableObject {
     /// The app has left the screen. If it stays away for `delay` seconds, the Home screen session
     /// closes the guest's apps, saves SpringBoard and stands still; coming back sooner changes nothing.
     func putAway(after delay: TimeInterval = 10) {
-        rustGuest?.setCameraEnabled(false)
+        rustGuest?.setActive(false)
         guard homeCanBeSaved, case .running = phase, awayTask == .invalid else { return }
         awayTask = UIApplication.shared.beginBackgroundTask(withName: "Save the Home screen") { [weak self] in
             self?.endAwayTask()
@@ -95,7 +95,7 @@ final class GuestSession: ObservableObject {
 
     /// The app is back: the guest runs on, and what was saved no longer describes it.
     func takeUp() {
-        rustGuest?.setCameraEnabled(true)
+        rustGuest?.setActive(true)
         guard homeCanBeSaved else { return }
         awayWork?.cancel()
         awayWork = nil
@@ -399,7 +399,7 @@ final class GuestSession: ObservableObject {
         let environment = ProcessInfo.processInfo.environment
         if nativeRuntime || environment["PQ_NATIVE_HOME"] == "1" {
             homeCanBeSaved = false
-            runRustGuest(firmware, source: .home(applications, network: network), title: "iOS 6")
+            runRustGuest(firmware, source: .home(applications, network: network), title: "iOS 6", sound: sound)
             return
         }
         var command: [String: Any] = ["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path,
@@ -452,15 +452,15 @@ final class GuestSession: ObservableObject {
         let title = url.deletingPathExtension().lastPathComponent
         if nativeRuntime || (isBuzzBee && environment["PQ_NATIVE_BUZZBEE"] == "1") {
             let autoplay = isBuzzBee && environment["PQ_AUTOPLAY"] == "buzzbee"
-            runRustGuest(firmware, source: .application(url, network: network, autoplay: autoplay, continuous: isBuzzBee), title: title)
+            runRustGuest(firmware, source: .application(url, network: network, autoplay: autoplay, continuous: isBuzzBee), title: title, sound: sound)
             return
         }
         send(["action": "run", "title": title, "firmware": firmware.path,
               "app": url.path, "network": network, "sound": sound, "data_dir": dataDirectory.path])
     }
 
-    private func runRustGuest(_ firmware: URL, source: RustGuest.Source, title: String) {
-        let guest = RustGuest { [weak self] pixels, width, height in
+    private func runRustGuest(_ firmware: URL, source: RustGuest.Source, title: String, sound: Bool = false) {
+        let guest = RustGuest(sound: sound) { [weak self] pixels, width, height in
             self?.receiveFrame(pixels, width: width, height: height, stride: width * 4)
         }
         rustGuest = guest

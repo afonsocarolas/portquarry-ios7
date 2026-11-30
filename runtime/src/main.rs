@@ -10,6 +10,7 @@ use std::time::Duration;
 enum Startup<'a> {
     Normal,
     Entry(u32),
+    OpenAl(u32),
     WindowServer {
         entry: u32,
         stop: bool,
@@ -79,6 +80,7 @@ fn command() -> io::Result<u8> {
         let (startup, args) = match args {
             [flag, rest @ ..]
                 if flag == "--stop-at-entry"
+                    || flag == "--openal"
                     || flag == "--window-server"
                     || flag == "--stop-at-window-server" =>
             {
@@ -142,6 +144,8 @@ fn command() -> io::Result<u8> {
                         .ok_or_else(|| io::Error::other("no ARM executable entry"))?;
                     if flag == "--stop-at-entry" {
                         Startup::Entry(entry)
+                    } else if flag == "--openal" {
+                        Startup::OpenAl(entry)
                     } else {
                         Startup::WindowServer {
                             entry,
@@ -205,6 +209,9 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let trace = std::env::var_os("PQ_TRACE").is_some();
+    if let Startup::OpenAl(entry) = startup {
+        guest.start_ios6_openal(entry, 120_000_000, &mut stdout, &mut stderr, trace)?;
+    }
     if let Startup::Frame {
         entry,
         output,
@@ -257,6 +264,6 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--network] [--open-url URL] [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y ...]] [--data DIRECTORY] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [--network] [--open-url URL] [STARTUP OPTION] [--data DIRECTORY] --bundle APP ROOT [ARG ...]",
+        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--network] [--open-url URL] [--stop-at-entry | --openal | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y ...]] [--data DIRECTORY] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [--network] [--open-url URL] [STARTUP OPTION] [--data DIRECTORY] --bundle APP ROOT [ARG ...]",
     )
 }

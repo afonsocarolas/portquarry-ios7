@@ -19,11 +19,13 @@ final class RustGuest {
     private var touches: [Touch] = []
     private var stopping = false
     private var returningHome = false
-    private var cameraEnabled = true
+    private var active = true
+    private let sound: Bool
     private var liveCameraFrames = 0
     private let frame: (UnsafeRawPointer, Int, Int) -> Void
 
-    init(frame: @escaping (UnsafeRawPointer, Int, Int) -> Void) {
+    init(sound: Bool, frame: @escaping (UnsafeRawPointer, Int, Int) -> Void) {
+        self.sound = sound
         self.frame = frame
     }
 
@@ -68,9 +70,9 @@ final class RustGuest {
         lock.unlock()
     }
 
-    func setCameraEnabled(_ enabled: Bool) {
+    func setActive(_ active: Bool) {
         lock.lock()
-        cameraEnabled = enabled
+        self.active = active
         lock.unlock()
     }
 
@@ -117,6 +119,7 @@ final class RustGuest {
             Unmanaged<RustGuest>.fromOpaque(context).takeUnretainedValue().frame(pixels, Int(width), Int(height))
         }
         var firstFrame = true
+        var playingSound: Bool?
         var cameraPixels: [UInt8] = []
         var nextCameraFrame = TimeInterval.zero
         defer {
@@ -126,14 +129,19 @@ final class RustGuest {
             lock.lock()
             let stop = stopping
             let home = returningHome
-            let allowCamera = cameraEnabled
+            let active = self.active
             returningHome = false
             let input = touches
             touches.removeAll(keepingCapacity: true)
             lock.unlock()
             if stop { return nil }
+            let playSound = sound && active
+            if playingSound != playSound {
+                pq_guest_set_sound(playSound)
+                playingSound = playSound
+            }
             if home { _ = pq_guest_return_home() }
-            if allowCamera && pq_guest_wants_camera() {
+            if active && pq_guest_wants_camera() {
                 if cameraPixels.isEmpty {
                     cameraPixels = [UInt8](repeating: 0, count: CameraFeed.width * CameraFeed.height * 4)
                     nextCameraFrame = 0

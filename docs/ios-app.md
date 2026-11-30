@@ -35,6 +35,12 @@ make release-with-ios6   # 构建内置 iOS 6 固件归档的 IPA，约 748 MB
 
 `make ios-ipa` 和 `make ios-simulator` 默认构建纯 Rust 运行时。原版主屏第二页可以打开导入的应用和 BuzzBee。应用列表变化后会刷新原版 LaunchServices 缓存。旧兼容构建仍可用于迁移期间的回归对照，通过 `make ios-ipa PQ_IOS_NATIVE_ONLY=0` 或 `make ios-simulator PQ_IOS_NATIVE_ONLY=0` 构建。
 
+### 下一版本待办
+
+- 将 AudioQueue 的 PCM／MP3 播放和缓冲区回调迁到 Rust，并验证回调在原版 CFRunLoop 上触发。OpenAL 的 PCM 播放已在 iPhone 14 和 Mac 上通过原版 ARM 程序验证。
+- 移植 SpringBoard 休眠快照。届时验证退出宿主后重开，从持久化快照恢复原版主屏。
+- 替换仍依赖 Python 的兼容构建、桌面工具和回归测试，逐项验证替代路径后清理旧文件。
+
 `make ios-ipa` 生成未签名的 arm64 包，安装前需要用自己的签名身份重新签名。工程不含任何团队和描述文件。本机已有覆盖目标设备的开发描述文件（例如团队的通配符描述文件）和对应证书时，可以直接签名安装，不会在开发者账号上新建任何内容：
 
 ```sh

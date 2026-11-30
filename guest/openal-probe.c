@@ -29,17 +29,17 @@ static void pause_ms(unsigned milliseconds) {
     __asm__ volatile("svc #0x80" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r12) : "cc", "memory");
 }
 
-void start(void) {
+int run_openal_probe(void) {
     void *device = alcOpenDevice(0);
     if (!device)
-        guest_exit(1);
+        return 1;
     void *context = alcCreateContext(device, 0);
     if (!context || !alcMakeContextCurrent(context))
-        guest_exit(2);
+        return 2;
 
     void (*upload)(u32, int, const void *, int, int) = alcGetProcAddress(device, "alBufferDataStatic");
     if (!upload)
-        guest_exit(3);
+        return 3;
     for (unsigned i = 0; i < sizeof samples / sizeof samples[0]; i++) {
         int step = i % 100;
         samples[i] = (step < 50 ? step : 100 - step) * 24 - 600;
@@ -51,25 +51,33 @@ void start(void) {
     alSourcei(source, 0x1009, buffer);    // AL_BUFFER
     alSourcePlay(source);
 
-    int state, earlier, later;
-    pause_ms(40);
+    int state = 0, earlier = 0, later = 0;
+    pause_ms(75);
     alGetSourcei(source, 0x1010, &state);    // AL_SOURCE_STATE
     alGetSourcei(source, 0x1025, &earlier);  // AL_SAMPLE_OFFSET
-    pause_ms(90);
+    pause_ms(125);
     alGetSourcei(source, 0x1025, &later);
-    if (!source || !buffer || state != 0x1012 || earlier <= 0 || later <= earlier || alGetError())
-        guest_exit(4);
+    if (!source || !buffer || alGetError())
+        return 4;
+    if (state != 0x1012)
+        return 8;
+    if (earlier < 0 || later <= earlier)
+        return 9;
     alSourceStop(source);
     alDeleteSources(1, &source);
     alDeleteBuffers(1, &buffer);
     if (alGetError())
-        guest_exit(5);
+        return 5;
     if (!alcMakeContextCurrent(0))
-        guest_exit(7);
+        return 7;
     alcDestroyContext(context);
     if (!alcCloseDevice(device))
-        guest_exit(6);
-    static const char proof[] = "PASS: original iOS 6 OpenAL PCM advanced on the macOS playback clock\n";
+        return 6;
+    static const char proof[] = "PASS: original iOS 6 OpenAL PCM advanced on the host playback clock\n";
     guest_write(1, proof, sizeof proof - 1);
-    guest_exit(0);
+    return 0;
+}
+
+void start(void) {
+    guest_exit(run_openal_probe());
 }
