@@ -6,6 +6,7 @@ use pqcpu::mem::Memory;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod configd;
 mod installation;
 mod iokit;
 mod local;
@@ -126,6 +127,7 @@ pub(crate) struct Mach {
     threads: BTreeSet<u32>,
     wide_context: bool,
     notify: Notify,
+    configd: configd::Configd,
     services: HashMap<Vec<u8>, u32>,
     owned_prefix: Option<Vec<u8>>,
     timers: BTreeMap<u32, Option<u64>>,
@@ -165,6 +167,7 @@ impl Mach {
             threads: BTreeSet::from([THREAD_PORT]),
             wide_context,
             notify: Notify::new(),
+            configd: configd::Configd::default(),
             services: [(notify::SERVICE.to_vec(), NOTIFY_PORT)].into(),
             owned_prefix: None,
             timers: BTreeMap::new(),
@@ -763,6 +766,7 @@ impl Mach {
             if right == 0 {
                 self.iokit.release(port);
                 self.wifi.release(port);
+                self.configd.release(port);
                 self.notify_no_senders(port);
             }
         } else {
@@ -1013,6 +1017,7 @@ impl Mach {
             || destination == NOTIFY_PORT && request_bits & 0x80000000 != 0
             || self.iokit.expects_complex(destination, message_id)
             || self.wifi.expects_complex(destination, message_id)
+            || self.configd.expects_complex(destination, message_id)
         {
             0x80001513
         } else {
@@ -1056,6 +1061,13 @@ impl Mach {
             self.issue_send(IO_MASTER_PORT);
             reply_bits |= 0x80000000;
             append_port(&mut reply, IO_MASTER_PORT, 17);
+        } else if self.configd.owns(destination) {
+            let (complex, payload) =
+                self.configd_request(destination, message_id, body, memory, vm)?;
+            if complex {
+                reply_bits |= 0x80000000;
+            }
+            reply.extend(payload);
         } else if self.wifi.owns(destination) {
             let (complex, payload) =
                 self.wifi_request(destination, message_id, body, memory, vm)?;
@@ -1513,6 +1525,31 @@ impl Mach {
             .collect();
         self.enqueue(destination, message);
     }
+}
+
+fn ool_body(address: u32, size: u32) -> Vec<u8> {
+    let mut body: Vec<_> = [1u32, address, size]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    body.extend([1, 1, 0, 1]);
+    body.extend(NDR);
+    body.extend(size.to_le_bytes());
+    body
+}
+
+fn ool_plist(value: plist::Value, memory: &mut Memory, vm: &mut Vm) -> Result<Vec<u8>, u32> {
+    let mut bytes = Vec::new();
+    value
+        .to_writer_binary(&mut bytes)
+        .map_err(|_| SEND_INVALID_DATA)?;
+    let length = bytes.len() as u32;
+    let address = vm.allocate(memory, length, 3).map_err(|_| SEND_TIMED_OUT)?;
+    if !memory.write_raw(address, &bytes) {
+        let _ = vm.deallocate(memory, address, length);
+        return Err(SEND_INVALID_DATA);
+    }
+    Ok(ool_body(address, length))
 }
 
 fn append_port(reply: &mut Vec<u8>, port: u32, disposition: u8) {

@@ -1,4 +1,4 @@
-use super::{append_port, Mach, NDR, SEND_INVALID_DATA, SEND_TIMED_OUT};
+use super::{append_port, ool_plist, Mach, NDR, SEND_INVALID_DATA, SEND_TIMED_OUT};
 use crate::macho::word;
 use crate::vm::Vm;
 use plist::{Dictionary, Value};
@@ -173,24 +173,7 @@ fn interface_request(request: &[u8], memory: &Memory, scalar: bool) -> bool {
 }
 
 fn plist_reply(value: Value, memory: &mut Memory, vm: &mut Vm) -> Result<(bool, Vec<u8>), u32> {
-    let mut bytes = Vec::new();
-    value
-        .to_writer_binary(&mut bytes)
-        .map_err(|_| SEND_INVALID_DATA)?;
-    let length = bytes.len() as u32;
-    let address = vm.allocate(memory, length, 3).map_err(|_| SEND_TIMED_OUT)?;
-    if !memory.write_raw(address, &bytes) {
-        let _ = vm.deallocate(memory, address, length);
-        return Err(SEND_INVALID_DATA);
-    }
-    let mut data: Vec<_> = [1u32, address, length]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    data.extend([1, 1, 0, 1]);
-    data.extend(NDR);
-    data.extend(length.to_le_bytes());
-    Ok((true, data))
+    Ok((true, ool_plist(value, memory, vm)?))
 }
 
 fn scalar_reply(status: u32, value: Option<u32>) -> Vec<u8> {

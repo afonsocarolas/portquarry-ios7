@@ -214,6 +214,11 @@ impl Process {
                     .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
                 mach.install_privacy(args[0], image.bytes())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
+                if args[0] == b"/Applications/MobileMail.app/MobileMail" {
+                    mach.install_offline_configd().ok_or_else(|| {
+                        io::Error::other("cannot register the guest configuration store")
+                    })?;
+                }
                 if matches!(
                     args[0],
                     b"/usr/libexec/lsd"
