@@ -149,14 +149,13 @@ fn has_text(frame: &DisplayFrame) -> bool {
 }
 
 fn rgb(frame: &DisplayFrame, x: usize, y: usize) -> [u8; 3] {
-    let start = (y * frame.width as usize + x) * 3;
-    frame.rgb[start..start + 3].try_into().unwrap()
+    frame.rgb_pixel(x, y)
 }
 
 fn save_frame(output: &Path, name: &str, frame: &DisplayFrame) -> io::Result<()> {
     let mut file = fs::File::create(output.join(format!("{name}.ppm")))?;
     write!(file, "P6\n{} {}\n255\n", frame.width, frame.height)?;
-    file.write_all(&frame.rgb)
+    file.write_all(&frame.rgb_bytes())
 }
 
 fn saved_note(database: &Path) -> io::Result<bool> {

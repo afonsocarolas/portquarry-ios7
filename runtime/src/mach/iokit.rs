@@ -182,16 +182,16 @@ impl Mach {
         Ok(())
     }
 
-    pub(crate) fn capture_display(&mut self) {
-        self.iokit.display.capture_frames();
+    pub(crate) fn capture_display(&mut self, enabled: bool) {
+        self.iokit.display.capture_frames(enabled);
     }
 
     pub(crate) fn has_display_frame(&self) -> bool {
         self.iokit.display.has_frame()
     }
 
-    pub(crate) fn take_display_frame(&mut self) -> Option<(u32, u32, Vec<u8>)> {
-        Some((WIDTH, HEIGHT, self.iokit.display.take_frame()?))
+    pub(crate) fn take_display_frame(&mut self) -> Option<crate::DisplayFrame> {
+        self.iokit.display.take_frame()
     }
 
     pub(crate) fn display_deadline(&self) -> Option<Instant> {
@@ -835,7 +835,7 @@ mod tests {
         assert_eq!(word(&info, 32), identifier);
         assert_eq!((word(&info, 40), word(&info, 44)), (WIDTH, HEIGHT));
         assert!(memory.write_raw(word(&info, 16), &[2, 9, 23, 255]));
-        mach.capture_display();
+        mach.capture_display(true);
         let (_, result) = mach
             .iokit_request(
                 display,
@@ -859,9 +859,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(word(&result, 8), 0);
-        let (width, height, frame) = mach.take_display_frame().unwrap();
-        assert_eq!((width, height), (WIDTH, HEIGHT));
-        assert_eq!(&frame[..6], &[23, 9, 2, 0, 0, 0]);
+        let frame = mach.take_display_frame().unwrap();
+        assert_eq!((frame.width, frame.height), (WIDTH, HEIGHT));
+        assert_eq!(&frame.argb[..2], &[0xff170902, 0xff000000]);
         assert!(!mach.has_display_frame());
     }
 

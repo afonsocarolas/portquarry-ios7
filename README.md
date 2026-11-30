@@ -8,11 +8,11 @@ PortQuarry runs the original iPhone 4 iOS 6.0 userland on modern iPhones, iPads,
 
 | iPhone and iPad | Android |
 | --- | --- |
-| **[Download iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.2/PortQuarry-0.2.2-iOS-arm64-unsigned.ipa)** | **[Download Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.2/PortQuarry-0.2.2-Android-arm64.apk)** |
+| **[Download iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.3/PortQuarry-0.2.3-iOS-arm64-unsigned.ipa)** | **[Download Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.3/PortQuarry-0.2.3-Android-arm64.apk)** |
 | iOS 17 or later on arm64. Sign the IPA before sideloading. | Android 7 or later on arm64. Open the signed APK to install. |
 | [iOS setup](#iphone-and-ipad-setup) | [Android setup](#android-setup) |
 
-[Release notes and checksums](https://github.com/atomsprout/portquarry/releases/tag/v0.2.2) · [All versions](https://github.com/atomsprout/portquarry/releases) · [Project website](https://atomsprout.com/portquarry/)
+[Release notes and checksums](https://github.com/atomsprout/portquarry/releases/tag/v0.2.3) · [All versions](https://github.com/atomsprout/portquarry/releases) · [Project website](https://atomsprout.com/portquarry/)
 
 ### iPhone and iPad setup
 

@@ -52,7 +52,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 public final class MainActivity extends Activity {
     private static final String TAG = "PortQuarry";
@@ -79,7 +78,11 @@ public final class MainActivity extends Activity {
     private final Runnable tick = this::renderNext;
     private final Runnable checkDownload = this::checkFirmwareDownload;
     private final Handler main = new Handler(android.os.Looper.getMainLooper());
-    private final AtomicReference<int[]> pendingFrame = new AtomicReference<>();
+    private final Object frameLock = new Object();
+    private int[] renderPixels = new int[PIXEL_WIDTH * PIXEL_HEIGHT];
+    private int[] presentPixels = new int[PIXEL_WIDTH * PIXEL_HEIGHT];
+    private boolean framePending;
+    private boolean firstFramePending;
     private Handler worker;
     private CameraFeed camera;
     private SharedPreferences preferences;
@@ -686,8 +689,17 @@ public final class MainActivity extends Activity {
         File root = firmwareRoot();
         if (root == null || busy) return;
         boolean network = url != null || preferences.getBoolean(NETWORK_KEY, false);
-        startGuest(title, () -> NativeRuntime.nativeOpenSystemApp(root.getAbsolutePath(),
-            deviceDataPath(), identifier, network, url));
+        worker.post(() -> {
+            try {
+                if (guestOpen && NativeRuntime.nativeOpenShortcut(identifier, network, url)) return;
+                onUi(() -> {
+                    if (!busy) startGuest(title, () -> NativeRuntime.nativeOpenSystemApp(root.getAbsolutePath(),
+                        deviceDataPath(), identifier, network, url));
+                });
+            } catch (IOException error) {
+                fail(title, false, error);
+            }
+        });
     }
 
     private String deviceDataPath() {
@@ -707,15 +719,11 @@ public final class MainActivity extends Activity {
             closeGuest();
             try {
                 start.open();
-                int[] first = NativeRuntime.nativeRender(45_000);
-                if (first == null) throw new IOException("Timed out waiting for the first iOS frame");
+                if (!NativeRuntime.nativeRender(45_000, renderPixels)) {
+                    throw new IOException("Timed out waiting for the first iOS frame");
+                }
                 guestOpen = true;
-                onUi(() -> {
-                    screen.show(first);
-                    busy = false;
-                    running = true;
-                    updateControls("");
-                });
+                publishFrame(true);
                 scheduleFrame(0);
             } catch (IOException error) {
                 closeGuest();
@@ -736,19 +744,39 @@ public final class MainActivity extends Activity {
         if (!foreground || !guestOpen) return;
         long started = SystemClock.uptimeMillis();
         try {
-            int[] frame = NativeRuntime.nativeRender(20);
+            boolean rendered = NativeRuntime.nativeRender(20, renderPixels);
             camera.update(NativeRuntime.nativeWantsCamera());
-            if (frame != null && pendingFrame.getAndSet(frame) == null) {
-                onUi(() -> {
-                    int[] latest = pendingFrame.getAndSet(null);
-                    if (running && !busy) screen.show(latest);
-                });
-            }
-            scheduleFrame(frame == null ? 0 : Math.max(0, 16 - (SystemClock.uptimeMillis() - started)));
+            if (rendered) publishFrame(false);
+            scheduleFrame(rendered ? Math.max(0, 16 - (SystemClock.uptimeMillis() - started)) : 0);
         } catch (IOException error) {
             closeGuest();
             fail("iOS 6", true, error);
         }
+    }
+
+    private void publishFrame(boolean first) {
+        synchronized (frameLock) {
+            int[] previous = presentPixels;
+            presentPixels = renderPixels;
+            renderPixels = previous;
+            firstFramePending |= first;
+            if (framePending) return;
+            framePending = true;
+        }
+        onUi(() -> {
+            boolean startsGuest;
+            synchronized (frameLock) {
+                framePending = false;
+                startsGuest = firstFramePending;
+                firstFramePending = false;
+                if (startsGuest || (running && !busy)) screen.show(presentPixels);
+            }
+            if (startsGuest) {
+                busy = false;
+                running = true;
+                updateControls("");
+            }
+        });
     }
 
     private void scheduleFrame(long delay) {

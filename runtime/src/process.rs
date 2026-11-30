@@ -91,13 +91,34 @@ impl Boundary<'_> {
     }
 }
 
+#[derive(Clone)]
 pub struct DisplayFrame {
     pub width: u32,
     pub height: u32,
-    pub rgb: Vec<u8>,
+    pub argb: std::sync::Arc<Vec<u32>>,
 }
 
 impl DisplayFrame {
+    pub(crate) fn new(width: u32, height: u32, argb: Vec<u32>) -> Self {
+        Self { width, height, argb: std::sync::Arc::new(argb) }
+    }
+
+    pub fn rgb_pixel(&self, x: usize, y: usize) -> [u8; 3] {
+        let [_, red, green, blue] = self.argb[y * self.width as usize + x].to_be_bytes();
+        [red, green, blue]
+    }
+
+    pub fn rgb_bytes(&self) -> Vec<u8> {
+        self.argb.iter().flat_map(|pixel| {
+            let [_, red, green, blue] = pixel.to_be_bytes();
+            [red, green, blue]
+        }).collect()
+    }
+
+    pub(crate) fn has_color(&self) -> bool {
+        self.argb.iter().any(|&pixel| pixel & 0x00ffffff != 0)
+    }
+
     pub(crate) fn read_bgra(
         memory: &Memory,
         address: u32,
@@ -109,20 +130,28 @@ impl DisplayFrame {
         if width == 0 || height == 0 || stride < row_length {
             return None;
         }
-        let mut rgb = Vec::with_capacity(width.checked_mul(height)?.checked_mul(3)? as usize);
-        let mut row = vec![0; row_length as usize];
-        for y in 0..height {
-            if !memory.read_raw(address.checked_add(y.checked_mul(stride)?)?, &mut row) {
-                return None;
+        let mut argb = vec![0u32; width.checked_mul(height)? as usize];
+        {
+            // Every byte pattern is valid for u32, and the byte view has exclusive access.
+            let bytes = unsafe {
+                std::slice::from_raw_parts_mut(argb.as_mut_ptr().cast(), argb.len() * 4)
+            };
+            if stride == row_length {
+                if !memory.read_raw(address, bytes) {
+                    return None;
+                }
+            } else {
+                for (y, row) in bytes.chunks_exact_mut(row_length as usize).enumerate() {
+                    if !memory.read_raw(address.checked_add((y as u32).checked_mul(stride)?)?, row) {
+                        return None;
+                    }
+                }
             }
-            rgb.extend(
-                row.as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|&[blue, green, red, _]| [red, green, blue]),
-            );
         }
-        Some(Self { width, height, rgb })
+        for pixel in &mut argb {
+            *pixel = u32::from_le(*pixel) | 0xff000000;
+        }
+        Some(Self::new(width, height, argb))
     }
 }
 
@@ -422,9 +451,7 @@ impl Process {
         let Some(launch) = self.mach.workspace_launch_requested() else {
             return Ok(None);
         };
-        let pid = self.next_workspace_pid;
-        self.next_workspace_pid = if pid == 32767 { PID + 1 } else { pid + 1 };
-        match self.load_workspace_application(&launch.bundle, pid) {
+        match self.load_workspace_application(&launch.bundle, None) {
             Ok(mut app) => {
                 app.workspace_launch = Some(launch);
                 Ok(Some(app))
@@ -458,7 +485,23 @@ impl Process {
         }
     }
 
-    fn load_workspace_application(&self, bundle: &str, pid: u32) -> io::Result<Self> {
+    /// Runs a system app on this session's data volume without replacing SpringBoard.
+    pub fn open_system_shortcut(
+        &mut self,
+        bundle: &str,
+        network: bool,
+        url: Option<&str>,
+    ) -> io::Result<Self> {
+        let mut app = self.load_workspace_application(bundle, Some(network))?;
+        if let Some(url) = url {
+            app.queue_open_url(url)?;
+        }
+        Ok(app)
+    }
+
+    fn load_workspace_application(&mut self, bundle: &str, network: Option<bool>) -> io::Result<Self> {
+        let pid = self.next_workspace_pid;
+        self.next_workspace_pid = if pid == 32767 { PID + 1 } else { pid + 1 };
         let firmware = self
             .firmware
             .as_ref()
@@ -473,7 +516,11 @@ impl Process {
             b"-RegisterForSystemEvents",
             b"YES",
         ];
-        let mut app = Self::prepare(&image, Some(firmware.clone()), args, &[], pid)?;
+        let mut firmware = firmware.clone();
+        if let Some(network) = network {
+            firmware.network_enabled = network;
+        }
+        let mut app = Self::prepare(&image, Some(firmware), args, &[], pid)?;
         app.set_sound(self.sound_enabled);
         app.start_ios6_window_server(entry, 120_000_000, &mut io::sink(), &mut io::sink(), false)?;
         Ok(app)
@@ -608,7 +655,7 @@ impl Process {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or_else(|| io::Error::other("display timeout exceeds the host clock range"))?;
-        self.mach.capture_display();
+        self.mach.capture_display(true);
         self.gles.capture();
         match self.run_until(
             instruction_limit,
@@ -628,11 +675,27 @@ impl Process {
         if let Some(frame) = self.gles.take_frame() {
             return Ok(frame);
         }
-        let (width, height, rgb) = self
-            .mach
+        self.mach
             .take_display_frame()
-            .ok_or_else(|| io::Error::other("guest display frame disappeared"))?;
-        Ok(DisplayFrame { width, height, rgb })
+            .ok_or_else(|| io::Error::other("guest display frame disappeared"))
+    }
+
+    /// Gives the hidden SpringBoard time to service its workspace without copying its display.
+    pub fn advance_workspace(
+        &mut self,
+        instruction_limit: u64,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+    ) -> io::Result<()> {
+        self.mach.capture_display(false);
+        let deadline = Instant::now() + timeout;
+        match self.run_until(instruction_limit, stdout, stderr, false, Boundary::DaemonSlice(deadline)) {
+            Ok(Completion::DaemonSlice) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(()),
+            Err(error) => Err(error),
+            Ok(_) => Err(io::Error::other("SpringBoard exited while an app was open")),
+        }
     }
 
     pub fn run_to_uikit_frame(
@@ -657,7 +720,7 @@ impl Process {
         stderr: &mut dyn Write,
         trace: bool,
     ) -> io::Result<DisplayFrame> {
-        self.mach.capture_display();
+        self.mach.capture_display(true);
         self.gles.capture();
         self.capture_windows(limit, timeout, stdout, stderr, trace, true)
     }
@@ -715,7 +778,7 @@ impl Process {
             }
             let frame = DisplayFrame::read_bgra(&self.cpu.mem, self.cpu.st.r[5], 640, 960, stride)
                 .ok_or_else(|| io::Error::other("UIKit returned an unreadable window bitmap"))?;
-            if frame.rgb.iter().any(|&byte| byte != 0) {
+            if frame.has_color() {
                 return Ok(frame);
             }
         }
@@ -806,6 +869,10 @@ impl Process {
         self.uikit_observer.as_mut().unwrap().interrupted = None;
         if let Some(camera) = &mut self.camera {
             camera.set_observer(&mut self.cpu, address + OBSERVER_ENTRY);
+        } else {
+            let entry = address + OBSERVER_ENTRY;
+            self.cpu.breaks.insert(entry);
+            self.cpu.mark(entry);
         }
         Ok(Some(address))
     }
@@ -1095,6 +1162,20 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if self.camera.is_none()
+                    && self.uikit_observer.as_ref().is_some_and(|observer| {
+                        address == observer.address + crate::uikit::OBSERVER_ENTRY
+                    })
+                {
+                    if self.input.drained(&self.mach) {
+                        self.cpu.skip_break = true;
+                    } else {
+                        // This capture would be dropped at BITMAP_READY. Let UIKit process input
+                        // before it spends time rendering all the windows into a host-visible frame.
+                        self.return_from_break(0);
+                    }
+                    continue;
+                }
                 if let Some(result) = self
                     .openal
                     .as_mut()

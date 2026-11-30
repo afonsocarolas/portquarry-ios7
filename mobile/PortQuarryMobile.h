@@ -6,7 +6,7 @@
 #include <stdint.h>
 
 typedef void (*pq_frame_handler)(void *context, const uint32_t *pixels,
-                                 uint32_t width, uint32_t height);
+                                 uint32_t width, uint32_t height, void *owner);
 typedef void (*pq_import_progress)(void *context, double fraction);
 typedef void (*pq_ipsw_progress)(void *context, uint32_t stage, double fraction);
 
@@ -19,19 +19,22 @@ int32_t pq_install_ipsw(const char *archive, const char *key, const char *destin
                         const char *scratch, pq_ipsw_progress progress, void *context,
                         char *error, size_t capacity);
 
-/// Use these functions on a single dedicated worker thread. The callbacks borrow their data only
-/// for the duration of the call. On failure, the functions write a NUL-terminated UTF-8 error.
+/// Use these functions on a single dedicated worker thread. On failure, the functions write a
+/// NUL-terminated UTF-8 error.
 bool pq_guest_migrate_data(const char *root, const char *data, const char *legacy, char *error, size_t capacity);
 bool pq_guest_open(const char *root, const char *executable, const char *data, bool network, char *error, size_t capacity);
 /// The application list is a binary property list of host paths.
 bool pq_guest_open_home(const char *root, const char *data, const char *scratch,
                         const uint8_t *applications, size_t length, bool network, char *error, size_t capacity);
 bool pq_guest_open_system_app(const char *root, const char *data, const char *identifier, bool network, const char *url, char *error, size_t capacity);
+bool pq_guest_open_shortcut(const char *identifier, bool network, const char *url, char *error, size_t capacity);
 bool pq_guest_open_application(const char *root, const char *application, const char *scratch,
                                const char *data, bool network, bool autoplay, char *error, size_t capacity);
-/// Returns 1 for a frame, 0 for a timeout, and -1 for an error.
+/// Returns 1 for a frame, 0 for a timeout, and -1 for an error. The callback owns the frame until
+/// it passes the owner token to pq_guest_release_frame. Release may happen on another thread.
 int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *context,
                         char *error, size_t capacity);
+void pq_guest_release_frame(void *owner);
 bool pq_guest_touch(uint32_t phase, float x, float y, uint64_t age_millis);
 void pq_guest_set_sound(bool enabled);
 bool pq_guest_wants_camera(void);

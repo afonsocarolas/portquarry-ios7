@@ -1,6 +1,6 @@
 use crate::{install_firmware, ipsw, GuestSession, InstallStage};
-use jni::objects::{JByteBuffer, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jfloat, jint, jintArray, jlong};
+use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JString, JValue};
+use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
 use portquarry_runtime::{TouchPhase, CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
 use std::cell::RefCell;
@@ -9,7 +9,6 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::ptr;
 use std::time::{Duration, Instant};
 
 thread_local! {
@@ -158,11 +157,37 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenSystemApp
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenShortcut(
+    mut env: JNIEnv,
+    _: JClass,
+    identifier: JString,
+    network: jboolean,
+    url: JString,
+) -> jboolean {
+    let result = (|| {
+        let identifier = string(&mut env, &identifier)?;
+        let url = if url.is_null() { None } else { Some(string(&mut env, &url)?) };
+        SESSION.with(|session| match session.borrow_mut().as_mut() {
+            Some(guest) => guest.open_shortcut(&identifier, network != 0, url.as_deref()),
+            None => Ok(false),
+        })
+    })();
+    match result {
+        Ok(accepted) => jboolean::from(accepted),
+        Err(error) => {
+            report(&mut env, error);
+            0
+        }
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeRender(
     mut env: JNIEnv,
     _: JClass,
     millis: jint,
-) -> jintArray {
+    output: JIntArray,
+) -> jboolean {
     let result = (|| {
         let timeout = Duration::from_millis(millis.clamp(1, 45_000) as u64);
         let frame = SESSION.with(|session| {
@@ -173,21 +198,21 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeRender(
             guest.render(timeout)
         })?;
         let Some(frame) = frame else {
-            return Ok(ptr::null_mut());
+            return Ok(false);
         };
-        let pixels: Vec<_> = frame.argb.into_iter().map(|pixel| pixel as jint).collect();
-        let array = env
-            .new_int_array(pixels.len() as jint)
+        // jint and u32 have the same layout, and every ARGB bit pattern is a valid jint.
+        let pixels = unsafe {
+            std::slice::from_raw_parts(frame.argb.as_ptr().cast::<jint>(), frame.argb.len())
+        };
+        env.set_int_array_region(&output, 0, pixels)
             .map_err(io::Error::other)?;
-        env.set_int_array_region(&array, 0, &pixels)
-            .map_err(io::Error::other)?;
-        Ok(array.into_raw())
+        Ok(true)
     })();
     match result {
-        Ok(array) => array,
+        Ok(rendered) => jboolean::from(rendered),
         Err(error) => {
             report(&mut env, error);
-            ptr::null_mut()
+            0
         }
     }
 }

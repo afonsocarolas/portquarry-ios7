@@ -1,6 +1,7 @@
 use super::{status, Method, Surfaces, BAD_ARGUMENT, NOT_SUPPORTED};
 use crate::macho::word;
 use crate::vm::Vm;
+use crate::DisplayFrame;
 use pqcpu::mem::Memory;
 use std::collections::HashMap;
 
@@ -15,7 +16,7 @@ pub(super) struct Display {
     layers: [u32; 3],
     sync: HashMap<u32, Vsync>,
     capture: bool,
-    frame: Option<Vec<u8>>,
+    frame: Option<DisplayFrame>,
 }
 
 struct Vsync {
@@ -73,11 +74,14 @@ impl Display {
         });
     }
 
-    pub(super) fn capture_frames(&mut self) {
-        self.capture = true;
+    pub(super) fn capture_frames(&mut self, enabled: bool) {
+        self.capture = enabled;
+        if !enabled {
+            self.frame = None;
+        }
     }
 
-    pub(super) fn take_frame(&mut self) -> Option<Vec<u8>> {
+    pub(super) fn take_frame(&mut self) -> Option<DisplayFrame> {
         self.frame.take()
     }
 
@@ -152,9 +156,9 @@ impl Display {
         self.completed_swap = swap;
         if self.capture {
             if let (Some(surface), None) = (layers.next(), layers.next()) {
-                if let Some(pixels) = surfaces.read_rgb(surface, WIDTH, HEIGHT, memory) {
-                    if pixels.iter().any(|&pixel| pixel != 0) {
-                        self.frame = Some(pixels);
+                if let Some(frame) = surfaces.read_frame(surface, WIDTH, HEIGHT, memory) {
+                    if frame.has_color() {
+                        self.frame = Some(frame);
                     }
                 }
             }

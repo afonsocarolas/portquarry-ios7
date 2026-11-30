@@ -8,9 +8,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
 use std::slice;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32);
+type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32, *mut c_void);
 type ImportProgress = extern "C" fn(*mut c_void, f64);
 type IpswProgress = extern "C" fn(*mut c_void, u32, f64);
 
@@ -278,6 +279,46 @@ unsafe fn open_session(
 }
 
 #[no_mangle]
+unsafe extern "C" fn pq_guest_open_shortcut(
+    identifier: *const c_char,
+    network: bool,
+    url: *const c_char,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = (|| {
+        if identifier.is_null() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "guest app identifier is required"));
+        }
+        let identifier = CStr::from_ptr(identifier).to_str().map_err(io::Error::other)?;
+        let url = if url.is_null() { None } else { Some(CStr::from_ptr(url).to_str().map_err(io::Error::other)?) };
+        SESSION.with(|session| {
+            session.borrow_mut().as_mut()
+                .ok_or_else(|| io::Error::other("no active guest session"))?
+                .open_shortcut(identifier, network, url)
+        })
+    })();
+    match result {
+        Ok(true) => true,
+        Ok(false) => {
+            write_error(error, capacity, io::Error::other("no running Home screen"));
+            false
+        }
+        Err(reason) => {
+            write_error(error, capacity, reason);
+            false
+        }
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn pq_guest_release_frame(owner: *mut c_void) {
+    if !owner.is_null() {
+        drop(Arc::from_raw(owner.cast::<Vec<u32>>()));
+    }
+}
+
+#[no_mangle]
 unsafe extern "C" fn pq_guest_render(
     timeout_ms: u32,
     frame: Option<FrameHandler>,
@@ -306,7 +347,9 @@ unsafe extern "C" fn pq_guest_render(
     });
     match result {
         Ok(Some(pixels)) => {
-            frame(context, pixels.argb.as_ptr(), pixels.width, pixels.height);
+            let data = pixels.argb.as_ptr();
+            let owner = Arc::into_raw(pixels.argb).cast_mut().cast();
+            frame(context, data, pixels.width, pixels.height, owner);
             1
         }
         Ok(None) => 0,

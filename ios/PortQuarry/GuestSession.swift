@@ -21,6 +21,7 @@ final class GuestSession: ObservableObject {
     @Published private(set) var image: CGImage?
     @Published private(set) var framesPerSecond = 0
     @Published private(set) var firmware: URL?
+    @Published var shortcutError: String?
 
     private var commandPipe = Pipe()
     private var inputPipe = Pipe()
@@ -35,6 +36,7 @@ final class GuestSession: ObservableObject {
 #endif
     }
     private let frameLock = NSLock()
+    private let displayColorSpace = CGColorSpaceCreateDeviceRGB()
     private var pendingFrame: CGImage?
     private var frameScheduled = false
     private var lastSample: (time: Double, spent: Double)?
@@ -45,6 +47,7 @@ final class GuestSession: ObservableObject {
     private var captureTimer: Timer?
     private var completedScript = false
     private var scriptError: String?
+    private var scriptTimings: [String: Int] = [:]
     private var photosAtCaptureStart = Set<URL>()
 
     let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -214,6 +217,7 @@ final class GuestSession: ObservableObject {
                                          "memory_mb": footprint, "firmware": self.firmware?.path ?? "", "time": now,
                                          "token": token, "rust": self.rustGuest != nil, "frame_saved": savedFrame,
                                          "script_done": self.completedScript, "script_error": self.scriptError ?? "",
+                                         "script_timings_ms": self.scriptTimings,
                                          "camera_frames": self.rustGuest?.cameraFrames ?? 0,
                                          "new_jpegs": photos.filter(Self.isCompleteJPEG).count]
             if let data = try? JSONSerialization.data(withJSONObject: status) {
@@ -264,6 +268,7 @@ final class GuestSession: ObservableObject {
     /// Plays scripted input such as "wait:8;tap:87,366;home", for automated checks.
     func runScript(_ script: String) {
         DispatchQueue.global(qos: .userInitiated).async {
+            var marked = ProcessInfo.processInfo.systemUptime
             let touch = { (phase: String, x: Int, y: Int) in
                 DispatchQueue.main.sync { self.touch(phase, x: x, y: y) }
             }
@@ -272,6 +277,49 @@ final class GuestSession: ObservableObject {
                 switch parts.first {
                 case "wait":
                     Thread.sleep(forTimeInterval: Double(parts.last ?? "1") ?? 1)
+                case "mark":
+                    marked = ProcessInfo.processInfo.systemUptime
+                case "wait-colors":
+                    // A label, a timeout in seconds, and a sequence of x,y,RRGGBB,tolerance checks.
+                    let values = (parts.last ?? "").split(separator: ",")
+                    guard values.count >= 6, (values.count - 2).isMultiple(of: 4),
+                          let seconds = Double(values[1]), (0...90).contains(seconds) else { continue }
+                    let samples = stride(from: 2, to: values.count, by: 4).compactMap { index -> (Int, Int, UInt32, Int)? in
+                        guard let x = Int(values[index]), let y = Int(values[index + 1]),
+                              let rgb = UInt32(values[index + 2], radix: 16),
+                              let tolerance = Int(values[index + 3]), (0...255).contains(tolerance) else { return nil }
+                        return (x, y, rgb, tolerance)
+                    }
+                    guard samples.count == (values.count - 2) / 4 else { continue }
+                    let label = String(values[0])
+                    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+                    var matched = false
+                    var previous: CGImage?
+                    while ProcessInfo.processInfo.systemUptime < deadline {
+                        if let frame = DispatchQueue.main.sync(execute: { self.image }), previous !== frame {
+                            previous = frame
+                            if Self.matchesColors(frame, samples) { matched = true; break }
+                        }
+                        Thread.sleep(forTimeInterval: 0.04)
+                    }
+                    guard matched else {
+                        DispatchQueue.main.async {
+                            self.scriptError = "Timed out waiting for \(label)."
+                            self.completedScript = true
+                        }
+                        return
+                    }
+                    let elapsed = Int((ProcessInfo.processInfo.systemUptime - marked) * 1000)
+                    DispatchQueue.main.sync { self.scriptTimings[label] = elapsed }
+                case "shortcut":
+                    guard parts.count == 2 else { continue }
+                    let arguments = parts[1].split(separator: ",", maxSplits: 2).map(String.init)
+                    guard let identifier = arguments.first else { continue }
+                    let network = arguments.count > 1 && arguments[1] == "network"
+                    let url = arguments.count == 3 ? arguments[2] : nil
+                    DispatchQueue.main.sync {
+                        self.openSystemShortcut(identifier, title: identifier, network: network, url: url)
+                    }
                 case "wait-frame":
                     let timeout = min(90, max(0, Double(parts.last ?? "") ?? 45))
                     let deadline = ProcessInfo.processInfo.systemUptime + timeout
@@ -335,6 +383,19 @@ final class GuestSession: ObservableObject {
                 }
             }
             DispatchQueue.main.async { self.completedScript = true }
+        }
+    }
+
+    private static func matchesColors(_ frame: CGImage, _ samples: [(Int, Int, UInt32, Int)]) -> Bool {
+        guard frame.bitsPerPixel == 32, frame.bitmapInfo.contains(.byteOrder32Little),
+              let data = frame.dataProvider?.data, let bytes = CFDataGetBytePtr(data),
+              CFDataGetLength(data) >= frame.bytesPerRow * frame.height else { return false }
+        return samples.allSatisfy { x, y, rgb, tolerance in
+            guard (0..<frame.width).contains(x), (0..<frame.height).contains(y) else { return false }
+            let offset = y * frame.bytesPerRow + x * 4
+            return (0..<3).allSatisfy { channel in
+                abs(Int(bytes[offset + channel]) - Int((rgb >> (channel * 8)) & 255)) <= tolerance
+            }
         }
     }
 
@@ -447,6 +508,18 @@ final class GuestSession: ObservableObject {
         send(command)
     }
 
+    func openSystemShortcut(_ identifier: String, title: String, network: Bool, url: String? = nil) {
+        if runsHome, let rustGuest {
+            rustGuest.openShortcut(identifier, network: network, url: url) { [weak self] error in
+                self?.shortcutError = error
+            }
+        } else {
+            switchTo {
+                self.runSystemApp(identifier, title: title, network: network, url: url)
+            }
+        }
+    }
+
     func runApplication(_ url: URL, network: Bool, sound: Bool) {
         guard let firmware else { return }
         image = nil
@@ -464,8 +537,9 @@ final class GuestSession: ObservableObject {
     }
 
     private func runRustGuest(_ firmware: URL, source: RustGuest.Source, title: String, sound: Bool = false) {
-        let guest = RustGuest(sound: sound) { [weak self] pixels, width, height in
-            self?.receiveFrame(pixels, width: width, height: height, stride: width * 4)
+        let guest = RustGuest(sound: sound) { [weak self] pixels, width, height, owner in
+            guard let self else { pq_guest_release_frame(owner); return }
+            self.receiveRustFrame(pixels, width: width, height: height, owner: owner)
         }
         rustGuest = guest
         phase = .running(title)
@@ -635,9 +709,24 @@ final class GuestSession: ObservableObject {
         }
         let layout = redFirst ? CGImageAlphaInfo.noneSkipLast.rawValue
             : CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        guard let provider = CGDataProvider(data: data as CFData),
-              let frame = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
-                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: layout),
+        guard let provider = CGDataProvider(data: data as CFData) else { return }
+        submitFrame(provider, width: width, height: height, stride: stride, layout: layout)
+    }
+
+    private func receiveRustFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int, owner: UnsafeMutableRawPointer) {
+        let stride = width * 4
+        guard let provider = CGDataProvider(dataInfo: owner, data: pixels, size: stride * height,
+                                            releaseData: { owner, _, _ in pq_guest_release_frame(owner) }) else {
+            pq_guest_release_frame(owner)
+            return
+        }
+        let layout = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        submitFrame(provider, width: width, height: height, stride: stride, layout: layout)
+    }
+
+    private func submitFrame(_ provider: CGDataProvider, width: Int, height: Int, stride: Int, layout: UInt32) {
+        guard let frame = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
+                                  space: displayColorSpace, bitmapInfo: CGBitmapInfo(rawValue: layout),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return }
         frameLock.lock()

@@ -240,7 +240,7 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
         }
         let mut file = BufWriter::new(File::create(output)?);
         write!(file, "P6\n{} {}\n255\n", frame.width, frame.height)?;
-        file.write_all(&frame.rgb)?;
+        file.write_all(&frame.rgb_bytes())?;
         file.flush()?;
         writeln!(stdout, "wrote iOS display frame to {}", output.display())?;
         return Ok(0);

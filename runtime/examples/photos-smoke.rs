@@ -167,13 +167,12 @@ fn expect(
 
 fn save(output: &Path, frame: &DisplayFrame) -> io::Result<()> {
     let mut bytes = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
-    bytes.extend_from_slice(&frame.rgb);
+    bytes.extend_from_slice(&frame.rgb_bytes());
     fs::write(output, bytes)
 }
 
 fn pixel(frame: &DisplayFrame, x: usize, y: usize) -> [u8; 3] {
-    let offset = (y * frame.width as usize + x) * 3;
-    frame.rgb[offset..offset + 3].try_into().unwrap()
+    frame.rgb_pixel(x, y)
 }
 
 fn count(

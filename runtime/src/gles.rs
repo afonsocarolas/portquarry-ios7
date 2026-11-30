@@ -725,15 +725,15 @@ fn read_drawable(host: &Host) -> io::Result<DisplayFrame> {
     );
     let width = WIDTH as u32 * 2;
     let height = HEIGHT as u32 * 2;
-    let row_bytes = width as usize * 3;
-    let mut rgb = Vec::with_capacity(row_bytes * height as usize);
+    let row_pixels = width as usize;
+    let mut argb = Vec::with_capacity(row_pixels * height as usize);
     for row in buffer.chunks_exact(WIDTH as usize * 4).rev() {
-        let start = rgb.len();
-        for sample in row.as_chunks::<4>().0 {
-            rgb.extend_from_slice(&sample[..3]);
-            rgb.extend_from_slice(&sample[..3]);
+        let start = argb.len();
+        for &[red, green, blue, _] in row.as_chunks::<4>().0 {
+            let pixel = u32::from_be_bytes([255, red, green, blue]);
+            argb.extend_from_slice(&[pixel, pixel]);
         }
-        rgb.extend_from_within(start..start + row_bytes);
+        argb.extend_from_within(start..start + row_pixels);
     }
-    Ok(DisplayFrame { width, height, rgb })
+    Ok(DisplayFrame::new(width, height, argb))
 }

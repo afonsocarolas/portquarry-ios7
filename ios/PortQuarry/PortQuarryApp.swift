@@ -48,6 +48,14 @@ struct ContentView: View {
                 }
             }
         }
+        .alert("Couldn’t open app", isPresented: Binding(
+            get: { session.shortcutError != nil },
+            set: { if !$0 { session.shortcutError = nil } }
+        )) {
+            Button("OK", role: .cancel) { session.shortcutError = nil }
+        } message: {
+            Text(session.shortcutError ?? "")
+        }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 SettingsView()

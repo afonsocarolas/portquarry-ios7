@@ -167,9 +167,8 @@ fn open_settings(guest: &mut Process, output: &Path) -> io::Result<()> {
     ))
 }
 
-fn pixel(frame: &DisplayFrame, x: usize, y: usize) -> &[u8] {
-    let offset = (y * WIDTH + x) * 3;
-    &frame.rgb[offset..offset + 3]
+fn pixel(frame: &DisplayFrame, x: usize, y: usize) -> [u8; 3] {
+    frame.rgb_pixel(x, y)
 }
 
 fn capture(guest: &mut Process, timeout: Duration, springboard: bool) -> io::Result<DisplayFrame> {
@@ -186,8 +185,8 @@ fn capture(guest: &mut Process, timeout: Duration, springboard: bool) -> io::Res
         &mut io::stderr(),
         false,
     )?;
-    if (frame.width, frame.height, frame.rgb.len())
-        != (WIDTH as u32, HEIGHT as u32, WIDTH * HEIGHT * 3)
+    if (frame.width, frame.height, frame.argb.len())
+        != (WIDTH as u32, HEIGHT as u32, WIDTH * HEIGHT)
     {
         return Err(io::Error::other(
             "SpringBoard returned an invalid Retina frame",
@@ -243,19 +242,15 @@ fn matching_pixels(
     [x0, y0, x1, y1]: [usize; 4],
     accept: impl Fn([u8; 3]) -> bool,
 ) -> usize {
-    frame
-        .rgb
-        .chunks_exact(WIDTH * 3)
-        .skip(y0)
-        .take(y1 - y0)
-        .flat_map(|row| row[x0 * 3..x1 * 3].as_chunks::<3>().0)
-        .filter(|pixel| accept(**pixel))
+    (y0..y1)
+        .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+        .filter(|&(x, y)| accept(frame.rgb_pixel(x, y)))
         .count()
 }
 
 fn save(path: &Path, frame: &DisplayFrame) -> io::Result<()> {
     let mut file = BufWriter::new(File::create(path)?);
     writeln!(file, "P6\n{} {}\n255", frame.width, frame.height)?;
-    file.write_all(&frame.rgb)?;
+    file.write_all(&frame.rgb_bytes())?;
     file.flush()
 }

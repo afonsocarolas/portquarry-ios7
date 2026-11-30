@@ -132,7 +132,7 @@ fn render(app: &mut Process) -> io::Result<Option<DisplayFrame>> {
 fn save_frame(output: &Path, name: &str, frame: &DisplayFrame) -> io::Result<()> {
     let mut file = fs::File::create(output.join(format!("{name}.ppm")))?;
     write!(file, "P6\n{} {}\n255\n", frame.width, frame.height)?;
-    file.write_all(&frame.rgb)
+    file.write_all(&frame.rgb_bytes())
 }
 
 fn shows_bars(frame: &DisplayFrame) -> bool {
@@ -152,13 +152,12 @@ fn count_color(frame: &DisplayFrame, region: [usize; 4]) -> usize {
 fn count_pixels(frame: &DisplayFrame, region: [usize; 4], test: impl Fn(&[u8]) -> bool) -> usize {
     let [left, top, right, bottom] = region;
     (top..bottom)
-        .map(|y| (left..right).filter(|&x| test(pixel(frame, x, y))).count())
+        .map(|y| (left..right).filter(|&x| test(&pixel(frame, x, y))).count())
         .sum()
 }
 
-fn pixel(frame: &DisplayFrame, x: usize, y: usize) -> &[u8] {
-    let start = (y * frame.width as usize + x) * 3;
-    &frame.rgb[start..start + 3]
+fn pixel(frame: &DisplayFrame, x: usize, y: usize) -> [u8; 3] {
+    frame.rgb_pixel(x, y)
 }
 
 fn indexed_photo(media: &Path) -> io::Result<Option<String>> {

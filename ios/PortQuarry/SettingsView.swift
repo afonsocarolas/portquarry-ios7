@@ -34,6 +34,11 @@ struct SettingsView: View {
         session.switchTo(start)
     }
 
+    private func openShortcut(_ identifier: String, title: String, network: Bool, url: String? = nil) {
+        dismiss()
+        session.openSystemShortcut(identifier, title: title, network: network, url: url)
+    }
+
     var body: some View {
         List {
             Section {
@@ -49,21 +54,17 @@ struct SettingsView: View {
             }
             .disabled(unavailable)
             Section {
-                Button("Settings") { open { session.runSettings(network: network) } }
+                Button("Settings") { openShortcut("com.apple.Preferences", title: "Settings", network: network) }
                 Button("Safari") {
                     let address = safariAddress.trimmingCharacters(in: .whitespaces)
-                    open {
-                        session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true,
-                                             url: address.isEmpty ? nil : address)
-                    }
+                    openShortcut("com.apple.mobilesafari", title: "Safari", network: true,
+                                 url: address.isEmpty ? nil : address)
                 }
                 Button("Photos") {
-                    open { session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network) }
+                    openShortcut("com.apple.mobileslideshow", title: "Photos", network: network)
                 }
             } header: {
-                Text("Open one app by itself")
-            } footer: {
-                Text("Without the Home screen; faster to start.")
+                Text("Open an app")
             }
             .disabled(unavailable)
             Section {

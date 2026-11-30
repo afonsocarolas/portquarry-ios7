@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+pub use portquarry_runtime::DisplayFrame as ScreenFrame;
+
 const GUEST_BUDGET: u64 = 600_000_000;
 const HOME_BUDGET: u64 = 4_000_000_000;
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
@@ -15,6 +17,9 @@ pub struct GuestSession {
     frames: FrameSource,
     home: bool,
     returning_home: Option<Instant>,
+    home_frame: Option<DisplayFrame>,
+    present_home_frame: bool,
+    pending_shortcut: Option<Shortcut>,
 }
 
 enum FrameSource {
@@ -27,12 +32,13 @@ struct Foreground {
     process: Process,
     startup_remaining: Option<Duration>,
     snapshot: Option<DisplayFrame>,
+    shortcut: bool,
 }
 
-pub struct ScreenFrame {
-    pub width: u32,
-    pub height: u32,
-    pub argb: Vec<u32>,
+struct Shortcut {
+    identifier: String,
+    network: bool,
+    url: Option<String>,
 }
 
 impl GuestSession {
@@ -182,6 +188,9 @@ impl GuestSession {
             _bundles: bundles,
             home,
             returning_home: None,
+            home_frame: None,
+            present_home_frame: false,
+            pending_shortcut: None,
         })
     }
 
@@ -243,12 +252,22 @@ impl GuestSession {
     }
 
     pub fn return_home(&mut self) -> io::Result<bool> {
+        self.pending_shortcut = None;
+        self.leave_foreground()
+    }
+
+    fn leave_foreground(&mut self) -> io::Result<bool> {
         let Some(app) = self.foreground.as_mut() else {
             if self.home {
                 self.process.press_home_button(None);
             }
             return Ok(self.home);
         };
+        if app.shortcut {
+            self.foreground = None;
+            self.present_home_frame = true;
+            return Ok(true);
+        }
         if app.startup_remaining.is_some() {
             self.process
                 .finish_workspace_launch(&mut app.process, false)?;
@@ -263,6 +282,34 @@ impl GuestSession {
         Ok(true)
     }
 
+    pub fn open_shortcut(&mut self, identifier: &str, network: bool, url: Option<&str>) -> io::Result<bool> {
+        if !self.home {
+            return Ok(false);
+        }
+        if self.foreground.as_ref().is_some_and(|app| !app.shortcut) {
+            self.leave_foreground()?;
+        }
+        let shortcut = Shortcut { identifier: identifier.to_owned(), network, url: url.map(str::to_owned) };
+        if self.returning_home.is_some() {
+            self.pending_shortcut = Some(shortcut);
+        } else {
+            self.launch_shortcut(shortcut)?;
+        }
+        Ok(true)
+    }
+
+    fn launch_shortcut(&mut self, shortcut: Shortcut) -> io::Result<()> {
+        let process = self.process.open_system_shortcut(&shortcut.identifier, shortcut.network, shortcut.url.as_deref())?;
+        self.foreground = Some(Foreground {
+            process,
+            startup_remaining: Some(Duration::from_secs(25)),
+            snapshot: None,
+            shortcut: true,
+        });
+        self.present_home_frame = false;
+        Ok(())
+    }
+
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
         self.render_with_output(timeout, &mut io::sink(), &mut io::sink())
     }
@@ -273,8 +320,21 @@ impl GuestSession {
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
     ) -> io::Result<Option<ScreenFrame>> {
+        if self.returning_home.is_none() {
+            if let Some(shortcut) = self.pending_shortcut.take() {
+                if let Err(error) = self.launch_shortcut(shortcut) {
+                    Self::log_application_error(&error.to_string());
+                }
+            }
+        }
+        if std::mem::take(&mut self.present_home_frame) {
+            if let Some(frame) = &self.home_frame {
+                return Ok(Some(frame.clone()));
+            }
+        }
         let budget = if self.home { HOME_BUDGET } else { GUEST_BUDGET };
         let rendering_app = self.foreground.is_some() && self.returning_home.is_none();
+        let rendering_home = self.home && self.foreground.is_none();
         let output = if let Some(deadline) = self.returning_home {
             let frame = self
                 .process
@@ -289,18 +349,13 @@ impl GuestSession {
             }
             frame
         } else if let Some(app) = self.foreground.as_mut() {
-            if app.startup_remaining.is_none() {
-                match self.process.run_to_display_frame(
+            if !app.shortcut && app.startup_remaining.is_none() {
+                self.process.advance_workspace(
                     HOME_BUDGET,
                     timeout.min(Duration::from_millis(2)),
                     stdout,
                     stderr,
-                    false,
-                ) {
-                    Ok(_) => (),
-                    Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
-                    Err(error) => return Err(error),
-                }
+                )?;
             }
             let capture = if app.process.is_imported_application() {
                 Process::run_to_application_frame
@@ -336,10 +391,7 @@ impl GuestSession {
                     }
                 }
                 Err(error) => {
-                    #[cfg(target_os = "android")]
-                    crate::jni::log_guest_error(&format!("workspace application: {error}"));
-                    #[cfg(not(target_os = "android"))]
-                    eprintln!("workspace application: {error}");
+                    Self::log_application_error(&error.to_string());
                     self.return_home()?;
                     return Ok(None);
                 }
@@ -362,35 +414,34 @@ impl GuestSession {
                     process,
                     startup_remaining: Some(Duration::from_secs(25)),
                     snapshot: None,
+                    shortcut: false,
                 });
             if !diagnostics.is_empty() {
                 let message = String::from_utf8_lossy(&diagnostics);
-                #[cfg(target_os = "android")]
-                crate::jni::log_guest_error(message.trim_end());
-                #[cfg(not(target_os = "android"))]
-                eprint!("{message}");
+                Self::log_application_error(message.trim_end());
             }
         }
         match output {
             Ok(frame) => {
-                let screen = ScreenFrame {
-                    width: frame.width,
-                    height: frame.height,
-                    argb: frame
-                        .rgb
-                        .as_chunks::<3>()
-                        .0
-                        .iter()
-                        .map(|&[red, green, blue]| u32::from_be_bytes([255, red, green, blue]))
-                        .collect(),
-                };
                 if rendering_app {
-                    self.foreground.as_mut().unwrap().snapshot = Some(frame);
+                    let app = self.foreground.as_mut().unwrap();
+                    if !app.shortcut {
+                        app.snapshot = Some(frame.clone());
+                    }
+                } else if rendering_home && self.foreground.is_none() {
+                    self.home_frame = Some(frame.clone());
                 }
-                Ok(Some(screen))
+                Ok(Some(frame))
             }
             Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn log_application_error(message: &str) {
+        #[cfg(target_os = "android")]
+        crate::jni::log_guest_error(message);
+        #[cfg(not(target_os = "android"))]
+        eprintln!("{message}");
     }
 }

@@ -15,11 +15,10 @@ fn main() -> io::Result<()> {
     let (root, bundle, output) = (Path::new(root), Path::new(bundle), Path::new(output));
     fs::create_dir_all(output)?;
     let autoplay = observe(root, bundle, true)?;
-    if (autoplay.width, autoplay.height) != (640, 960) || autoplay.rgb.len() != 640 * 960 * 3 {
+    if (autoplay.width, autoplay.height) != (640, 960) || autoplay.argb.len() != 640 * 960 {
         return Err(io::Error::other("BuzzBee produced an invalid Retina frame"));
     }
-    let offset = (820 * autoplay.width as usize + 300) * 3;
-    let [red, green, blue] = autoplay.rgb[offset..offset + 3].try_into().unwrap();
+    let [red, green, blue] = autoplay.rgb_pixel(300, 820);
     if !(green > 150
         && u16::from(green) > u16::from(red) + 40
         && u16::from(green) > u16::from(blue) + 60)
@@ -137,6 +136,6 @@ fn observe(root: &Path, bundle: &Path, autoplay: bool) -> io::Result<DisplayFram
 fn write_frame(path: &Path, frame: &DisplayFrame) -> io::Result<()> {
     let mut output = BufWriter::new(File::create(path)?);
     writeln!(output, "P6\n{} {}\n255", frame.width, frame.height)?;
-    output.write_all(&frame.rgb)?;
+    output.write_all(&frame.rgb_bytes())?;
     output.flush()
 }

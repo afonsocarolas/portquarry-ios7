@@ -179,7 +179,7 @@ impl Surfaces {
         vm: &mut Vm,
         memory: &mut Memory,
     ) -> Result<u32, u32> {
-        if (frame.width, frame.height, frame.rgb.len()) != (640, 960, 640 * 960 * 3) {
+        if (frame.width, frame.height, frame.argb.len()) != (640, 960, 640 * 960) {
             return Err(BAD_ARGUMENT);
         }
         let identifier = match existing {
@@ -198,14 +198,16 @@ impl Surfaces {
             )?,
         };
         let surface = self.entries.get(&identifier).ok_or(BAD_ARGUMENT)?;
-        let pixels: Vec<_> = frame
-            .rgb
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .flat_map(|&[red, green, blue]| [blue, green, red, 255])
-            .collect();
-        if !memory.write_raw(surface.address, &pixels) {
+        #[cfg(target_endian = "little")]
+        // ARGB words are already BGRA bytes in little-endian memory.
+        let pixels = unsafe {
+            std::slice::from_raw_parts(frame.argb.as_ptr().cast(), frame.argb.len() * 4)
+        };
+        #[cfg(target_endian = "big")]
+        let storage: Vec<_> = frame.argb.iter().flat_map(|word| word.to_le_bytes()).collect();
+        #[cfg(target_endian = "big")]
+        let pixels = storage.as_slice();
+        if !memory.write_raw(surface.address, pixels) {
             return Err(BAD_ARGUMENT);
         }
         Ok(identifier)
@@ -232,20 +234,20 @@ impl Surfaces {
         Ok((id, self.entries[&id].address))
     }
 
-    pub(super) fn read_rgb(
+    pub(super) fn read_frame(
         &self,
         identifier: u32,
         width: u32,
         height: u32,
         memory: &Memory,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<DisplayFrame> {
         let surface = self.entries.get(&identifier)?;
         let layout = surface.layout;
         if (layout.width, layout.height, layout.element, layout.format) != (width, height, 4, BGRA)
         {
             return None;
         }
-        Some(DisplayFrame::read_bgra(memory, surface.address, width, height, layout.stride)?.rgb)
+        DisplayFrame::read_bgra(memory, surface.address, width, height, layout.stride)
     }
 
     pub(super) fn imported(&self, identifier: u32, method: Method<'_>) -> Vec<u8> {

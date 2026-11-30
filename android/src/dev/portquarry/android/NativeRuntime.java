@@ -21,7 +21,8 @@ final class NativeRuntime {
                                       boolean network) throws IOException;
     static native void nativeOpenSystemApp(String firmwareRoot, String data, String identifier,
                                            boolean network, String url) throws IOException;
-    static native int[] nativeRender(int timeoutMillis) throws IOException;
+    static native boolean nativeOpenShortcut(String identifier, boolean network, String url) throws IOException;
+    static native boolean nativeRender(int timeoutMillis, int[] pixels) throws IOException;
     static native void nativeTouch(int phase, float x, float y, long ageMillis);
     static native boolean nativeWantsCamera();
     static native void nativeCameraFrame(int width, int height, int rotation,

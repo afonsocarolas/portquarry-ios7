@@ -16,16 +16,24 @@ final class RustGuest {
         let time: TimeInterval
     }
 
-    private let lock = NSLock()
+    private struct Shortcut {
+        let identifier: String
+        let network: Bool
+        let url: String?
+        let failed: (String) -> Void
+    }
+
+    private let lock = NSCondition()
     private var touches: [Touch] = []
     private var stopping = false
     private var returningHome = false
+    private var pendingShortcut: Shortcut?
     private var active = true
     private let sound: Bool
     private var liveCameraFrames = 0
-    private let frame: (UnsafeRawPointer, Int, Int) -> Void
+    private let frame: (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer) -> Void
 
-    init(sound: Bool, frame: @escaping (UnsafeRawPointer, Int, Int) -> Void) {
+    init(sound: Bool, frame: @escaping (UnsafeRawPointer, Int, Int, UnsafeMutableRawPointer) -> Void) {
         self.sound = sound
         self.frame = frame
     }
@@ -62,18 +70,27 @@ final class RustGuest {
     func stop() {
         lock.lock()
         stopping = true
+        lock.signal()
         lock.unlock()
     }
 
     func returnHome() {
         lock.lock()
         returningHome = true
+        pendingShortcut = nil
+        lock.unlock()
+    }
+
+    func openShortcut(_ identifier: String, network: Bool, url: String?, failed: @escaping (String) -> Void) {
+        lock.lock()
+        pendingShortcut = Shortcut(identifier: identifier, network: network, url: url, failed: failed)
         lock.unlock()
     }
 
     func setActive(_ active: Bool) {
         lock.lock()
         self.active = active
+        lock.signal()
         lock.unlock()
     }
 
@@ -115,11 +132,15 @@ final class RustGuest {
         guard opened else { return String(cString: error) }
         defer { pq_guest_close() }
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let draw: pq_frame_handler = { context, pixels, width, height in
-            guard let context, let pixels else { return }
-            Unmanaged<RustGuest>.fromOpaque(context).takeUnretainedValue().frame(pixels, Int(width), Int(height))
+        let draw: pq_frame_handler = { context, pixels, width, height, owner in
+            guard let context, let pixels, let owner else {
+                pq_guest_release_frame(owner)
+                return
+            }
+            Unmanaged<RustGuest>.fromOpaque(context).takeUnretainedValue().frame(pixels, Int(width), Int(height), owner)
         }
         var firstFrame = true
+        var firstFrameTimeRemaining = 45.0
         var playingSound: Bool?
         var cameraPixels: [UInt8] = []
         var nextCameraFrame = TimeInterval.zero
@@ -131,9 +152,13 @@ final class RustGuest {
             let stop = stopping
             let home = returningHome
             let active = self.active
-            returningHome = false
-            let input = touches
-            touches.removeAll(keepingCapacity: true)
+            let shortcut = active ? pendingShortcut : nil
+            let input = active ? touches : []
+            if active {
+                returningHome = false
+                pendingShortcut = nil
+                touches.removeAll(keepingCapacity: true)
+            }
             lock.unlock()
             if stop { return nil }
             let playSound = sound && active
@@ -141,7 +166,13 @@ final class RustGuest {
                 pq_guest_set_sound(playSound)
                 playingSound = playSound
             }
-            if home { _ = pq_guest_return_home() }
+            if active {
+                if home { _ = pq_guest_return_home() }
+                if let shortcut, !pq_guest_open_shortcut(shortcut.identifier, shortcut.network, shortcut.url, &error, error.count) {
+                    let reason = String(cString: error)
+                    DispatchQueue.main.async { shortcut.failed(reason) }
+                }
+            }
             if active && pq_guest_wants_camera() {
                 if cameraPixels.isEmpty {
                     cameraPixels = [UInt8](repeating: 0, count: CameraFeed.width * CameraFeed.height * 4)
@@ -165,15 +196,24 @@ final class RustGuest {
                 _ = pq_guest_camera_frame(nil, 0)
                 cameraPixels.removeAll()
             }
+            if !active {
+                lock.lock()
+                while !self.active && !stopping { lock.wait() }
+                lock.unlock()
+                continue
+            }
             for touch in input {
                 let age = max(0, ProcessInfo.processInfo.systemUptime - touch.time)
                 _ = pq_guest_touch(touch.phase, touch.x, touch.y, UInt64(age * 1000))
             }
             let started = ProcessInfo.processInfo.systemUptime
-            let result = autoreleasepool { pq_guest_render(firstFrame ? 45_000 : 20, draw, context, &error, error.count) }
+            let result = autoreleasepool { pq_guest_render(20, draw, context, &error, error.count) }
             if result < 0 { return String(cString: error) }
-            if firstFrame && result == 0 { return "Timed out waiting for the first iOS frame" }
-            firstFrame = false
+            if firstFrame {
+                firstFrame = result == 0
+                firstFrameTimeRemaining -= ProcessInfo.processInfo.systemUptime - started
+                if firstFrame && firstFrameTimeRemaining <= 0 { return "Timed out waiting for the first iOS frame" }
+            }
             if !continuous && result > 0 {
                 let remaining = (1.0 / 60.0) - (ProcessInfo.processInfo.systemUptime - started)
                 if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
