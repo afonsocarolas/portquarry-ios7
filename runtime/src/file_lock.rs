@@ -1,10 +1,21 @@
 use crate::bsd::{EBADF, EINVAL};
 use std::collections::{HashMap, VecDeque};
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) enum Key {
     File { device: u64, inode: u64 },
     Shared(usize),
+}
+
+impl Key {
+    pub(crate) fn of_file(info: &Metadata) -> Self {
+        Self::File {
+            device: info.dev(),
+            inode: info.ino(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -12,7 +12,9 @@ mod local;
 mod plist15;
 mod port_notifications;
 mod status_bar;
+mod tcc;
 mod wifi;
+mod xpc;
 
 const HOST_PORT: u32 = 0x103;
 const TASK_PORT: u32 = 0x10b;
@@ -127,6 +129,7 @@ pub(crate) struct Mach {
     wifi: wifi::Wifi,
     port_notifications: port_notifications::Requests,
     installation: Option<installation::Installation>,
+    privacy: Option<tcc::Privacy>,
 }
 
 impl Mach {
@@ -162,6 +165,7 @@ impl Mach {
             wifi: wifi::Wifi::default(),
             port_notifications: port_notifications::Requests::default(),
             installation: None,
+            privacy: None,
         }
     }
 
@@ -425,6 +429,9 @@ impl Mach {
         self.iokit.remove_destination(name);
         if let Some(installation) = &mut self.installation {
             installation.remove_port(name);
+        }
+        if let Some(privacy) = &mut self.privacy {
+            privacy.remove_port(name);
         }
         for port in self.services.values_mut().filter(|port| **port == name) {
             *port = 0;
@@ -849,6 +856,13 @@ impl Mach {
         thread_state: impl Fn(u32) -> Option<State>,
     ) -> Result<(), u32> {
         let destination = word(request, 8);
+        if self
+            .privacy
+            .as_ref()
+            .is_some_and(|privacy| privacy.owns(destination))
+        {
+            return self.privacy_message(destination, request);
+        }
         if self
             .installation
             .as_ref()

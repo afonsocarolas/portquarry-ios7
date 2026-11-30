@@ -71,6 +71,10 @@ fn arm_slice(bytes: &[u8]) -> io::Result<Range<usize>> {
 }
 
 impl Image {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     pub fn read(path: &Path) -> io::Result<Self> {
         Self::parse(std::fs::read(path)?)
     }

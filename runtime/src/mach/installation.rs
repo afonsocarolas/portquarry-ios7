@@ -1,5 +1,5 @@
 use super::{
-    plist15, Mach, HEADER_SIZE, NDR, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT,
+    plist15, xpc, Mach, HEADER_SIZE, NDR, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT,
 };
 use crate::macho::word;
 use crate::vm::Vm;
@@ -10,9 +10,6 @@ use std::io::Cursor;
 
 const SERVICE: &[u8] = b"com.apple.mobile.installd";
 const INSTALL_MESSAGE: u32 = 0xac7450;
-const XPC_CONNECT: u32 = 0x77303074;
-const XPC_MESSAGE: u32 = 0x10000000;
-const XPC_MAGIC: u32 = 0x58504321;
 const PLIST_KEY: &[u8] = b"ECF19A18-7AA6-4141-B4DC-A2E5123B2B5C\0\0\0\0";
 const XPC_HEADER_SIZE: usize = 20 + PLIST_KEY.len() + 8;
 const MAX_XPC_PLIST_SIZE: usize = 65_536;
@@ -155,12 +152,12 @@ impl Mach {
         }
         if destination == service.manager {
             return match (bits, id) {
-                (0x80000013, XPC_CONNECT) => self.open_installation_channel(data),
+                (0x80000013, xpc::CONNECT) => self.open_installation_channel(data),
                 (0x80000013, INSTALL_MESSAGE) => self.installation_legacy(data, memory, vm),
                 _ => Err(SEND_INVALID_DATA),
             };
         }
-        if (bits, id) != (0x13, XPC_MESSAGE) {
+        if (bits, id) != (0x13, xpc::MESSAGE) {
             return Err(SEND_INVALID_DATA);
         }
         let receiver = *service
@@ -172,32 +169,12 @@ impl Mach {
         let response = service.answer(request)?;
         let payload = plist15::encode(&response).map_err(|_| SEND_INVALID_DATA)?;
         let body = xpc_message(&payload)?;
-        self.enqueue_guest(receiver, packet(receiver, id, 17, false, &body));
+        self.enqueue_guest(receiver, xpc::packet(receiver, id, 17, false, &body));
         Ok(())
     }
 
     fn open_installation_channel(&mut self, data: &[u8]) -> Result<(), u32> {
-        if data.len() != 28
-            || word(data, 0) != 2
-            || data[14..16] != [16, 0]
-            || data[26..28] != [20, 0]
-        {
-            return Err(SEND_INVALID_DATA);
-        }
-        let (server, receiver) = (word(data, 4), word(data, 16));
-        let service = self.installation.as_ref().ok_or(SEND_INVALID_DEST)?;
-        if server == receiver
-            || !self.send_rights.contains_key(&server)
-            || !self.replies.contains_key(&server)
-            || !self.replies.contains_key(&receiver)
-            || service.channels.contains_key(&server)
-            || service.channels.contains_key(&receiver)
-        {
-            return Err(SEND_INVALID_DATA);
-        }
-        self.move_member(server, 0);
-        let port = self.replies.get_mut(&receiver).unwrap();
-        port.made_sends = port.made_sends.saturating_add(1);
+        let (server, receiver) = self.open_xpc_channel(data)?;
         self.installation
             .as_mut()
             .unwrap()
@@ -261,7 +238,10 @@ impl Mach {
         body.extend([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 17, 0]);
         body.extend(NDR);
         body.extend(length.to_le_bytes());
-        self.enqueue(receiver, packet(receiver, INSTALL_MESSAGE, 17, true, &body));
+        self.enqueue(
+            receiver,
+            xpc::packet(receiver, INSTALL_MESSAGE, 17, true, &body),
+        );
         Ok(())
     }
 
@@ -274,19 +254,9 @@ impl Mach {
     }
 }
 
-fn packet(receiver: u32, id: u32, disposition: u32, complex: bool, body: &[u8]) -> Vec<u8> {
-    let bits = disposition << 8 | if complex { 0x80000000 } else { 0 };
-    let mut packet: Vec<_> = [bits, (HEADER_SIZE + body.len()) as u32, 0, receiver, 0, id]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    packet.extend(body);
-    packet
-}
-
 fn xpc_data(message: &[u8]) -> Result<&[u8], u32> {
     if !(XPC_HEADER_SIZE..=XPC_HEADER_SIZE + MAX_XPC_PLIST_SIZE).contains(&message.len())
-        || word(message, 0) != XPC_MAGIC
+        || word(message, 0) != xpc::MAGIC
         || word(message, 4) != 3
         || word(message, 8) != 0xf000
         || word(message, 12) as usize != message.len() - 16
@@ -311,7 +281,7 @@ fn xpc_message(value: &[u8]) -> Result<Vec<u8>, u32> {
         return Err(SEND_INVALID_DATA);
     }
     let length = XPC_HEADER_SIZE + value.len().next_multiple_of(4);
-    let mut body: Vec<_> = [XPC_MAGIC, 3, 0xf000, (length - 16) as u32, 1]
+    let mut body: Vec<_> = [xpc::MAGIC, 3, 0xf000, (length - 16) as u32, 1]
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();

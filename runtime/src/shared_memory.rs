@@ -1,8 +1,11 @@
 use crate::bsd::{errno, EINVAL, ENOENT, ENOMEM};
+use crate::file_lock::Key;
 use crate::vm::MEMORY_SIZE;
 use pqcpu::mem::PAGE_SIZE;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::fs::{File, Metadata};
+use std::os::fd::AsRawFd;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
@@ -19,6 +22,8 @@ pub(crate) struct Backing {
     address: NonNull<u8>,
     length: u32,
     capacity: usize,
+    prefix: usize,
+    file: Option<(Key, u64)>,
 }
 
 impl Backing {
@@ -51,7 +56,80 @@ impl Backing {
             address,
             length: length as u32,
             capacity,
+            prefix: 0,
+            file: None,
         })
+    }
+
+    pub(crate) fn map_file(
+        file: &File,
+        info: &Metadata,
+        offset: u64,
+        size: u32,
+    ) -> Result<Rc<Self>, u32> {
+        let length = u64::from(size).next_multiple_of(u64::from(PAGE_SIZE));
+        if length > u64::from(MEMORY_SIZE)
+            || offset + length > info.len().next_multiple_of(u64::from(PAGE_SIZE))
+        {
+            return Err(EINVAL);
+        }
+        let host_page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if host_page <= 0 || !(host_page as u64).is_multiple_of(u64::from(PAGE_SIZE)) {
+            return Err(EINVAL);
+        }
+        let prefix = (offset % host_page as u64) as usize;
+        let capacity = length as usize;
+        let mapping = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                prefix + capacity,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                (offset - prefix as u64) as libc::off_t,
+            )
+        };
+        if mapping == libc::MAP_FAILED {
+            return Err(errno(std::io::Error::last_os_error()));
+        }
+        let Some(address) = NonNull::new(mapping.cast()) else {
+            unsafe { libc::munmap(mapping, prefix + capacity) };
+            return Err(ENOMEM);
+        };
+        Ok(Rc::new(Self {
+            address,
+            length: size,
+            capacity,
+            prefix,
+            file: Some((Key::of_file(info), offset)),
+        }))
+    }
+
+    pub(crate) fn file_offset(&self, identity: Key) -> Option<u64> {
+        self.file
+            .filter(|&(key, _)| key == identity)
+            .map(|(_, offset)| offset)
+    }
+
+    pub(crate) fn sync(&self, asynchronous: bool) -> Result<(), u32> {
+        if self.file.is_some() {
+            let flags = if asynchronous {
+                libc::MS_ASYNC
+            } else {
+                libc::MS_SYNC
+            };
+            let result = unsafe {
+                libc::msync(
+                    self.address.as_ptr().cast(),
+                    self.prefix + self.capacity,
+                    flags,
+                )
+            };
+            if result != 0 {
+                return Err(errno(std::io::Error::last_os_error()));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn new_with_contents(bytes: &[u8]) -> Result<Rc<Self>, u32> {
@@ -73,7 +151,7 @@ impl Backing {
             return Err(EINVAL);
         }
         // The VM retains an Rc until the last guest alias of this view is unmapped.
-        Ok(unsafe { self.address.as_ptr().add(offset as usize) })
+        Ok(unsafe { self.address.as_ptr().add(self.prefix + offset as usize) })
     }
 
     fn snapshot(&self) -> Vec<u8> {
@@ -86,7 +164,7 @@ impl Backing {
 
 impl Drop for Backing {
     fn drop(&mut self) {
-        unsafe { libc::munmap(self.address.as_ptr().cast(), self.capacity) };
+        unsafe { libc::munmap(self.address.as_ptr().cast(), self.prefix + self.capacity) };
     }
 }
 

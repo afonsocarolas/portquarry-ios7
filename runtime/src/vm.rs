@@ -1,6 +1,7 @@
 //! The guest's 32-bit address space. These addresses are independent of the host page size.
 
-use crate::bsd::{EINVAL, ENOMEM};
+use crate::bsd::{EBUSY, EINVAL, ENOMEM};
+use crate::file_lock::Key;
 use crate::shared_memory::Backing;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::BTreeMap;
@@ -140,6 +141,41 @@ impl Vm {
         });
         self.set_maximum(start..start + length, maximum);
         Ok(address)
+    }
+
+    pub(crate) fn check_file_resize(&self, identity: Key, length: u64) -> Result<(), u32> {
+        // Keep all live host pages within the file when the guest shrinks it.
+        if self.shared.iter().any(|view| {
+            view.backing.file_offset(identity).is_some_and(|start| {
+                length < start + view.offset + view.range.end - view.range.start
+            })
+        }) {
+            return Err(EBUSY);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync(
+        &self,
+        memory: &Memory,
+        address: u32,
+        length: u32,
+        flags: u32,
+    ) -> Result<u32, u32> {
+        if length == 0 || !matches!(flags, 0 | 1 | 0x10) {
+            return Err(EINVAL);
+        }
+        let end = checked_end(address, length)?;
+        let start = u64::from(address);
+        if !range_allows(memory, address, end - start, 0) {
+            return Err(ENOMEM);
+        }
+        for view in &self.shared {
+            if view.range.start < end && start < view.range.end {
+                view.backing.sync(flags == 1)?;
+            }
+        }
+        Ok(0)
     }
 
     pub(crate) fn mach_map(

@@ -59,6 +59,17 @@ fn main() -> io::Result<()> {
         match capture(&mut guest, Duration::from_secs(3)) {
             Ok(frame) if shows_home(&frame) => {
                 save(&output.join("home.ppm"), &frame)?;
+                let settled = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < settled {
+                    match capture(
+                        &mut guest,
+                        settled.saturating_duration_since(Instant::now()),
+                    ) {
+                        Ok(_) => (),
+                        Err(error) if error.kind() == io::ErrorKind::TimedOut => break,
+                        Err(error) => return Err(error),
+                    }
+                }
                 println!("PASS: original SpringBoard unlocked and drew the stock Home icons");
                 return Ok(());
             }

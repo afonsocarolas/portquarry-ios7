@@ -173,6 +173,8 @@ impl Process {
             if firmware.commpage == 0xffff1000 {
                 mach.install_wifi()
                     .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
+                mach.install_privacy(args[0], image.bytes())
+                    .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 if matches!(
                     args[0],
                     b"/usr/libexec/lsd"
@@ -621,6 +623,13 @@ impl Process {
             }
             if stop != Stop::Svc {
                 let pc = self.cpu.st.r[15];
+                if trace && stop == Stop::Fault {
+                    writeln!(
+                        stderr,
+                        "[guest] fault thread={} registers={:08x?}",
+                        self.scheduler.current.id, self.cpu.st.r
+                    )?;
+                }
                 return Err(match stop {
                     Stop::Count => {
                         io::Error::other(format!("instruction limit reached at {pc:#010x}"))
@@ -784,6 +793,7 @@ impl Process {
                 }
                 5 | 398 => self.files.open(
                     &self.cpu.mem,
+                    &self.vm,
                     self.firmware.as_ref(),
                     args[0],
                     args[1],
@@ -818,6 +828,7 @@ impl Process {
                     args[2],
                 ),
                 60 => self.files.umask(args[0]),
+                65 | 405 => self.vm.sync(&self.cpu.mem, args[0], args[1], args[2]),
                 73 => self.vm.deallocate(&mut self.cpu.mem, args[0], args[1]),
                 74 => self
                     .vm
@@ -914,9 +925,11 @@ impl Process {
                             position as u32
                         })
                 }
-                201 => self
-                    .files
-                    .ftruncate(args[0], u64::from(args[1]) | (u64::from(args[2]) << 32)),
+                201 => self.files.ftruncate(
+                    &self.vm,
+                    args[0],
+                    u64::from(args[1]) | (u64::from(args[2]) << 32),
+                ),
                 202 => bsd::sysctl(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
@@ -1005,7 +1018,19 @@ impl Process {
                     args[1],
                     number == 338,
                 ),
-                339 => self.files.stat64(&mut self.cpu.mem, args[0], args[1]),
+                339 | 343 => self
+                    .files
+                    .stat64(&mut self.cpu.mem, args[0], args[1])
+                    .and_then(|status| {
+                        // The virtual volumes contain no ACL records for fstat64_extended.
+                        if number == 343
+                            && args[2] != 0
+                            && !self.cpu.mem.write_raw(args[3], &[0; 4])
+                        {
+                            return Err(EFAULT);
+                        }
+                        Ok(status)
+                    }),
                 345 => bsd::statfs64(&mut self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 346 => self.files.statfs64(&mut self.cpu.mem, args[0], args[1]),
                 357 => bsd::get_audit_address(&mut self.cpu.mem, args[0], args[1]),
@@ -1062,6 +1087,7 @@ impl Process {
                 435 => Err(ENOTSUP), // pid_hibernate requires a system process freezer.
                 441 => self.files.guarded_open(
                     &self.cpu.mem,
+                    &self.vm,
                     self.firmware.as_ref(),
                     args[..5].try_into().unwrap(),
                 ),
