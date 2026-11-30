@@ -242,4 +242,4 @@ REA 静态证据 `ev_056ea5746fdc214b207cb200a1ee947a213d5bdd8a9701ee98dfdb2c691
 
 ## 许可证
 
-PortQuarry 的源码以 [Apache License 2.0](LICENSE) 发布，包括 ARMv7 解释器、内核层、iOS 应用和 BuzzBee。iOS 应用内附带的 CPython 以 PSF 许可证发布，许可证全文随应用一起分发。iOS 6 固件属于 Apple，不随本项目分发，由应用从 Apple 的服务器下载。
+PortQuarry 的源码以 [Apache License 2.0](LICENSE) 发布，包括 ARMv7 解释器、内核层、iOS 应用和 BuzzBee。iOS 应用内附带的 CPython 及其依赖库（OpenSSL、libffi、mpdecimal、bzip2、XZ、Zstandard）各有自己的许可证，版本和全文见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)，也随应用一起分发。iOS 6 固件属于 Apple，不随本项目分发，由应用从 Apple 的服务器下载。

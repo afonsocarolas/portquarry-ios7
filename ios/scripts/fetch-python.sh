@@ -2,7 +2,7 @@
 # Fetch the CPython iOS support package that the app embeds (BeeWare Python-Apple-support).
 set -e
 cd "$(dirname "$0")/../.."
-VERSION=3.14-b14
+VERSION=3.14-b14  # update THIRD-PARTY-NOTICES.txt when the bundled versions change
 ARCHIVE=Python-3.14-iOS-support.b14.tar.gz
 SHA256=703ff822529f46edcbcd8b88096b2544f6990f3109ad38b4b4b61bb489a7c1ee
 TARGET=build/ios-python
