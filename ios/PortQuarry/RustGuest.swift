@@ -5,7 +5,7 @@ final class RustGuest {
     enum Source {
         case executable(String, network: Bool)
         case systemApp(String, network: Bool, url: String?)
-        case archive(URL, autoplay: Bool)
+        case application(URL, network: Bool, autoplay: Bool, continuous: Bool)
     }
 
     private struct Touch {
@@ -82,9 +82,9 @@ final class RustGuest {
         case .systemApp(let identifier, let network, let url):
             opened = pq_guest_open_system_app(firmware.path, data.path, identifier, network, url, &error, error.count)
             continuous = false
-        case .archive(let archive, let autoplay):
-            opened = pq_guest_open_ipa(firmware.path, archive.path, NSTemporaryDirectory(), data.path, autoplay, &error, error.count)
-            continuous = true
+        case .application(let application, let network, let autoplay, let drawsContinuously):
+            opened = pq_guest_open_application(firmware.path, application.path, NSTemporaryDirectory(), data.path, network, autoplay, &error, error.count)
+            continuous = drawsContinuously
         }
         guard opened else { return String(cString: error) }
         defer { pq_guest_close() }

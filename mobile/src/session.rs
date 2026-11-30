@@ -12,9 +12,15 @@ pub struct GuestSession {
     process: Process,
     foreground: Option<Foreground>,
     _bundle: Option<TempDir>,
-    uses_gl: bool,
+    frames: FrameSource,
     budget: u64,
     returning_home: Option<Instant>,
+}
+
+enum FrameSource {
+    UIKit,
+    Display,
+    Application,
 }
 
 struct Foreground {
@@ -41,7 +47,7 @@ impl GuestSession {
         network: bool,
     ) -> io::Result<Self> {
         let firmware = Self::mount_firmware(firmware_root, data, network)?;
-        Self::launch(firmware, executable, None, false)
+        Self::launch(firmware, executable, None, FrameSource::UIKit, false)
     }
 
     pub fn open_system_app(
@@ -53,7 +59,7 @@ impl GuestSession {
     ) -> io::Result<Self> {
         let firmware = Self::mount_firmware(firmware_root, data, network)?;
         let executable = firmware.application_executable(identifier)?;
-        let mut session = Self::launch(firmware, &executable, None, false)?;
+        let mut session = Self::launch(firmware, &executable, None, FrameSource::UIKit, false)?;
         if let Some(url) = url {
             session.process.queue_open_url(url)?;
         }
@@ -67,10 +73,31 @@ impl GuestSession {
         data: &Path,
         autoplay: bool,
     ) -> io::Result<Self> {
-        let mut firmware = Self::mount_firmware(firmware_root, data, false)?;
-        let (unpacked, bundle) = crate::bundle::unpack(archive, scratch)?;
+        Self::open_application(firmware_root, archive, scratch, data, false, autoplay)
+    }
+
+    pub fn open_application(
+        firmware_root: &Path,
+        application: &Path,
+        scratch: &Path,
+        data: &Path,
+        network: bool,
+        autoplay: bool,
+    ) -> io::Result<Self> {
+        let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
+        let (unpacked, bundle) = if application.is_dir() {
+            (None, application.to_owned())
+        } else {
+            let (unpacked, bundle) = crate::bundle::unpack(application, scratch)?;
+            (Some(unpacked), bundle)
+        };
         let executable = firmware.mount_application(&bundle)?;
-        Self::launch(firmware, &executable, Some(unpacked), autoplay)
+        let frames = if executable.file_name().is_some_and(|name| name == "BuzzBee") {
+            FrameSource::Display
+        } else {
+            FrameSource::Application
+        };
+        Self::launch(firmware, &executable, unpacked, frames, autoplay)
     }
 
     fn mount_firmware(firmware_root: &Path, data: &Path, network: bool) -> io::Result<Firmware> {
@@ -86,6 +113,7 @@ impl GuestSession {
         firmware: Firmware,
         executable: &Path,
         bundle: Option<TempDir>,
+        frames: FrameSource,
         autoplay: bool,
     ) -> io::Result<Self> {
         let home = executable == Path::new(SPRINGBOARD);
@@ -120,7 +148,7 @@ impl GuestSession {
         Ok(Self {
             process,
             foreground: None,
-            uses_gl: bundle.is_some(),
+            frames,
             _bundle: bundle,
             budget: if home { HOME_BUDGET } else { GUEST_BUDGET },
             returning_home: None,
@@ -217,16 +245,14 @@ impl GuestSession {
                 }
             }
             frame
-        } else if self.uses_gl {
-            self.process.run_to_display_frame(
-                self.budget,
-                timeout,
-                &mut io::sink(),
-                &mut io::sink(),
-                false,
-            )
         } else {
-            self.process.run_to_uikit_frame(
+            let capture = match self.frames {
+                FrameSource::UIKit => Process::run_to_uikit_frame,
+                FrameSource::Display => Process::run_to_display_frame,
+                FrameSource::Application => Process::run_to_application_frame,
+            };
+            capture(
+                &mut self.process,
                 self.budget,
                 timeout,
                 &mut io::sink(),

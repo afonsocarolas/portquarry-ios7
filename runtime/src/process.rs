@@ -45,6 +45,7 @@ enum Boundary<'a> {
     Exit,
     Address(u32),
     TimedAddress(u32, Instant),
+    AddressOrDisplay(u32, Instant),
     Display(Instant),
     ServiceReply {
         service: &'static [u8],
@@ -67,11 +68,20 @@ impl Boundary<'_> {
         match self {
             Self::Display(deadline)
             | Self::TimedAddress(_, deadline)
+            | Self::AddressOrDisplay(_, deadline)
             | Self::DaemonSlice(deadline) => Some(deadline),
             Self::ServiceReply { deadline, .. }
             | Self::PhotoDeviceCache { deadline, .. }
             | Self::ServicesReady { deadline, .. } => Some(deadline),
             _ => None,
+        }
+    }
+
+    fn capture(address: u32, deadline: Instant, allow_surfaces: bool) -> Self {
+        if allow_surfaces {
+            Self::AddressOrDisplay(address, deadline)
+        } else {
+            Self::TimedAddress(address, deadline)
         }
     }
 }
@@ -541,20 +551,22 @@ impl Process {
             trace,
             Boundary::Display(deadline),
         )? {
-            Completion::Display => {
-                if let Some(frame) = self.gles.take_frame() {
-                    return Ok(frame);
-                }
-                let (width, height, rgb) = self
-                    .mach
-                    .take_display_frame()
-                    .ok_or_else(|| io::Error::other("guest display frame disappeared"))?;
-                Ok(DisplayFrame { width, height, rgb })
-            }
+            Completion::Display => self.take_display_frame(),
             _ => Err(io::Error::other(
                 "guest exited before presenting its display",
             )),
         }
+    }
+
+    fn take_display_frame(&mut self) -> io::Result<DisplayFrame> {
+        if let Some(frame) = self.gles.take_frame() {
+            return Ok(frame);
+        }
+        let (width, height, rgb) = self
+            .mach
+            .take_display_frame()
+            .ok_or_else(|| io::Error::other("guest display frame disappeared"))?;
+        Ok(DisplayFrame { width, height, rgb })
     }
 
     pub fn run_to_uikit_frame(
@@ -564,6 +576,31 @@ impl Process {
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
         trace: bool,
+    ) -> io::Result<DisplayFrame> {
+        self.capture_windows(limit, timeout, stdout, stderr, trace, false)
+    }
+
+    pub fn run_to_application_frame(
+        &mut self,
+        limit: u64,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<DisplayFrame> {
+        self.mach.capture_display();
+        self.gles.capture();
+        self.capture_windows(limit, timeout, stdout, stderr, trace, true)
+    }
+
+    fn capture_windows(
+        &mut self,
+        limit: u64,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+        allow_surfaces: bool,
     ) -> io::Result<DisplayFrame> {
         use crate::uikit::{ALL_WINDOWS_BITMAP_READY, BITMAP_READY};
         if !self.window_server_started {
@@ -575,20 +612,29 @@ impl Process {
             .checked_add(timeout)
             .ok_or_else(|| io::Error::other("capture timeout exceeds the host clock range"))?;
         let start = self.cpu.executed;
-        let stub = self.install_uikit_observer(limit, deadline, stdout, stderr, trace)?;
+        let Some(stub) =
+            self.install_uikit_observer(limit, deadline, stdout, stderr, trace, allow_surfaces)?
+        else {
+            return self.take_display_frame();
+        };
         let bitmap_ready = if self.capture_all_windows() {
             ALL_WINDOWS_BITMAP_READY
         } else {
             BITMAP_READY
         };
         loop {
-            self.run_until(
+            let outcome = self.run_until(
                 limit.saturating_sub(self.cpu.executed - start),
                 stdout,
                 stderr,
                 trace,
-                Boundary::TimedAddress(stub + bitmap_ready, deadline),
+                Boundary::capture(stub + bitmap_ready, deadline, allow_surfaces),
             )?;
+            match outcome {
+                Completion::Display => return self.take_display_frame(),
+                Completion::Address => (),
+                _ => return Err(io::Error::other("guest exited before drawing a frame")),
+            }
             // The bitmap hook is a Thumb NOP. Resume at the following instruction to close the context.
             self.cpu.st.r[15] += 2;
             if !self.input.drained(&self.mach) {
@@ -613,7 +659,8 @@ impl Process {
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
         trace: bool,
-    ) -> io::Result<u32> {
+        allow_surfaces: bool,
+    ) -> io::Result<Option<u32>> {
         use crate::uikit::{observer_code, APPLICATION_MAIN, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE};
         let start = self.cpu.executed;
         if self.uikit_observer.is_none() {
@@ -624,17 +671,16 @@ impl Process {
             } else {
                 MAKE_KEY_AND_VISIBLE
             };
-            if !matches!(
-                self.run_until(
-                    limit,
-                    stdout,
-                    stderr,
-                    trace,
-                    Boundary::TimedAddress(entry, deadline)
-                )?,
-                Completion::Address
-            ) {
-                return Err(io::Error::other("guest exited before starting UIKit"));
+            match self.run_until(
+                limit,
+                stdout,
+                stderr,
+                trace,
+                Boundary::capture(entry, deadline, allow_surfaces),
+            )? {
+                Completion::Address => (),
+                Completion::Display => return Ok(None),
+                _ => return Err(io::Error::other("guest exited before starting UIKit")),
             }
             let address = self
                 .vm
@@ -658,7 +704,7 @@ impl Process {
         let observer = self.uikit_observer.as_ref().unwrap();
         let address = observer.address;
         let Some(saved) = observer.interrupted else {
-            return Ok(address);
+            return Ok(Some(address));
         };
         // A display deadline may expire inside CFRunLoopObserverCreate or its registration.
         // Leave the guest at its current PC and finish the installation in the next slice.
@@ -681,7 +727,7 @@ impl Process {
             ));
         }
         self.uikit_observer.as_mut().unwrap().interrupted = None;
-        Ok(address)
+        Ok(Some(address))
     }
 
     fn capture_all_windows(&self) -> bool {
@@ -806,7 +852,9 @@ impl Process {
         let start = self.cpu.executed;
         let deadline = boundary.deadline();
         let stop_at = match boundary {
-            Boundary::Address(entry) | Boundary::TimedAddress(entry, _) => Some(entry),
+            Boundary::Address(entry)
+            | Boundary::TimedAddress(entry, _)
+            | Boundary::AddressOrDisplay(entry, _) => Some(entry),
             _ => None,
         };
         let mut service_reply = None;
@@ -824,8 +872,10 @@ impl Process {
                     return Ok(Completion::ServicesReady);
                 }
             }
-            if matches!(boundary, Boundary::Display(_))
-                && (self.gles.has_frame() || self.mach.has_display_frame())
+            if matches!(
+                boundary,
+                Boundary::Display(_) | Boundary::AddressOrDisplay(_, _)
+            ) && (self.gles.has_frame() || self.mach.has_display_frame())
             {
                 return Ok(Completion::Display);
             }

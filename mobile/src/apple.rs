@@ -162,21 +162,23 @@ unsafe extern "C" fn pq_guest_open(
 }
 
 #[no_mangle]
-unsafe extern "C" fn pq_guest_open_ipa(
+unsafe extern "C" fn pq_guest_open_application(
     root: *const c_char,
-    archive: *const c_char,
+    application: *const c_char,
     scratch: *const c_char,
     data: *const c_char,
+    network: bool,
     autoplay: bool,
     error: *mut c_char,
     capacity: usize,
 ) -> bool {
     let guest = (|| {
-        GuestSession::open_ipa(
+        GuestSession::open_application(
             &path_from_c(root)?,
-            &path_from_c(archive)?,
+            &path_from_c(application)?,
             &path_from_c(scratch)?,
             &path_from_c(data)?,
+            network,
             autoplay,
         )
     })();

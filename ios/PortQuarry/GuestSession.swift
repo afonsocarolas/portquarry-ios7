@@ -365,11 +365,14 @@ final class GuestSession: ObservableObject {
         image = nil
         runsHome = false
         let environment = ProcessInfo.processInfo.environment
-        if nativeRuntime || environment["PQ_NATIVE_BUZZBEE"] == "1", url.lastPathComponent == "BuzzBee.ipa", isIncluded(url) {
-            runRustGuest(firmware, source: .archive(url, autoplay: environment["PQ_AUTOPLAY"] == "buzzbee"), title: "BuzzBee")
+        let isBuzzBee = url.lastPathComponent == "BuzzBee.ipa" && isIncluded(url)
+        let title = url.deletingPathExtension().lastPathComponent
+        if nativeRuntime || (isBuzzBee && environment["PQ_NATIVE_BUZZBEE"] == "1") {
+            let autoplay = isBuzzBee && environment["PQ_AUTOPLAY"] == "buzzbee"
+            runRustGuest(firmware, source: .application(url, network: network, autoplay: autoplay, continuous: isBuzzBee), title: title)
             return
         }
-        send(["action": "run", "title": url.deletingPathExtension().lastPathComponent, "firmware": firmware.path,
+        send(["action": "run", "title": title, "firmware": firmware.path,
               "app": url.path, "network": network, "sound": sound, "data_dir": dataDirectory.path])
     }
 

@@ -24,8 +24,8 @@ int32_t pq_install_ipsw(const char *archive, const char *key, const char *destin
 bool pq_guest_migrate_data(const char *root, const char *data, const char *legacy, char *error, size_t capacity);
 bool pq_guest_open(const char *root, const char *executable, const char *data, bool network, char *error, size_t capacity);
 bool pq_guest_open_system_app(const char *root, const char *data, const char *identifier, bool network, const char *url, char *error, size_t capacity);
-bool pq_guest_open_ipa(const char *root, const char *archive, const char *scratch, const char *data,
-                       bool autoplay, char *error, size_t capacity);
+bool pq_guest_open_application(const char *root, const char *application, const char *scratch,
+                               const char *data, bool network, bool autoplay, char *error, size_t capacity);
 /// Returns 1 for a frame, 0 for a timeout, and -1 for an error.
 int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *context,
                         char *error, size_t capacity);
