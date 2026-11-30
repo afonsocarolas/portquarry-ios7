@@ -8,6 +8,8 @@ const THREAD_PORT: u32 = 0x10f;
 const BOOTSTRAP_PORT: u32 = 0x113;
 const SYSTEM_CLOCK_PORT: u32 = 0x117;
 const CALENDAR_CLOCK_PORT: u32 = 0x11b;
+const IO_MASTER_PORT: u32 = 0x11f;
+const NOTIFY_PORT: u32 = 0x123;
 const HOST_INFO: u32 = 200;
 const HOST_GET_CLOCK_SERVICE: u32 = 206;
 const TASK_GET_SPECIAL_PORT: u32 = 3409;
@@ -16,6 +18,10 @@ const MAX_MESSAGE: u32 = 1024 * 1024;
 const QUEUE_LIMIT: usize = 5;
 const NDR: [u8; 8] = [0, 0, 0, 0, 1, 0, 0, 0];
 const MEMORY_SIZE: u32 = 512 * 1024 * 1024;
+const KERN_INVALID_ADDRESS: u32 = 1;
+const KERN_RESOURCE_SHORTAGE: u32 = 6;
+const KERN_INVALID_ARGUMENT: u32 = 4;
+const KERN_INVALID_NAME: u32 = 15;
 
 const SEND: u32 = 1;
 const RECEIVE: u32 = 2;
@@ -33,6 +39,7 @@ const RECEIVE_INVALID_DATA: u32 = 0x10004008;
 pub(crate) struct Mach {
     next_port: u32,
     replies: HashMap<u32, VecDeque<Vec<u8>>>,
+    send_rights: HashMap<u32, u32>,
 }
 
 impl Mach {
@@ -40,6 +47,17 @@ impl Mach {
         Self {
             next_port: 0x203,
             replies: HashMap::new(),
+            send_rights: [
+                TASK_PORT,
+                HOST_PORT,
+                THREAD_PORT,
+                BOOTSTRAP_PORT,
+                IO_MASTER_PORT,
+                NOTIFY_PORT,
+            ]
+            .into_iter()
+            .map(|port| (port, 1))
+            .collect(),
         }
     }
 
@@ -50,15 +68,26 @@ impl Mach {
         memory: &mut Memory,
     ) -> Option<u32> {
         Some(match number {
-            -26 => {
-                let name = self.next_port;
-                self.next_port = name.checked_add(4)?;
-                self.replies.insert(name, VecDeque::new());
-                name
+            -16 => {
+                let [task, right, output] = registers[..3].try_into().unwrap();
+                if task != TASK_PORT || right != 1 {
+                    KERN_INVALID_ARGUMENT
+                } else if let Some(port) = self.allocate_receive() {
+                    if !memory.write_raw(output, &port.to_le_bytes()) {
+                        self.replies.remove(&port);
+                        KERN_INVALID_ADDRESS
+                    } else {
+                        0
+                    }
+                } else {
+                    KERN_RESOURCE_SHORTAGE
+                }
             }
-            -27 => THREAD_PORT,
-            -28 => TASK_PORT,
-            -29 => HOST_PORT,
+            -18 => self.deallocate_send(registers[0], registers[1]),
+            -26 => self.allocate_receive().unwrap_or(0),
+            -27 => self.issue_send(THREAD_PORT),
+            -28 => self.issue_send(TASK_PORT),
+            -29 => self.issue_send(HOST_PORT),
             -31 => self.message(registers[..5].try_into().unwrap(), memory),
             -89 => {
                 let timebase = [1, 0, 0, 0, 1, 0, 0, 0];
@@ -70,6 +99,33 @@ impl Mach {
             }
             _ => return None,
         })
+    }
+
+    fn allocate_receive(&mut self) -> Option<u32> {
+        let port = self.next_port;
+        self.next_port = port.checked_add(4)?;
+        self.replies.insert(port, VecDeque::new());
+        Some(port)
+    }
+
+    fn issue_send(&mut self, port: u32) -> u32 {
+        let rights = self.send_rights.entry(port).or_default();
+        *rights = rights.saturating_add(1);
+        port
+    }
+
+    fn deallocate_send(&mut self, task: u32, port: u32) -> u32 {
+        if task != TASK_PORT {
+            return KERN_INVALID_ARGUMENT;
+        }
+        let Some(rights) = self.send_rights.get_mut(&port) else {
+            return KERN_INVALID_NAME;
+        };
+        *rights -= 1;
+        if *rights == 0 {
+            self.send_rights.remove(&port);
+        }
+        0
     }
 
     fn message(
@@ -131,7 +187,7 @@ impl Mach {
 
     fn send(&mut self, request: &[u8]) -> Result<(), u32> {
         let destination = word(request, 8);
-        if !matches!(destination, HOST_PORT | TASK_PORT | THREAD_PORT) {
+        if !self.send_rights.contains_key(&destination) {
             return Err(SEND_INVALID_DEST);
         }
         if word(request, 0) != 0x1513 {
@@ -180,6 +236,8 @@ impl Mach {
                 _ => None,
             };
             if let Some(port) = port.filter(|_| body[..8] == NDR) {
+                let rights = self.send_rights.entry(port).or_default();
+                *rights = rights.saturating_add(1);
                 reply_bits |= 0x80000000;
                 reply.extend(1u32.to_le_bytes());
                 reply.extend(port.to_le_bytes());
