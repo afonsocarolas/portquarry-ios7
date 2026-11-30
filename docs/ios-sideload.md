@@ -63,16 +63,16 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 ## 装好之后
 
-1. 打开应用，点 `Download iOS 6.0 from Apple`。下载 930 MB，建议连 Wi-Fi；可以点 `Pause` 暂停，下次从断点继续。
+1. 打开应用，第一次看到的是欢迎页，上面列出接下来的三步。点 `Download iOS 6.0`。下载 930 MB，建议连 Wi-Fi；可以点 `Pause` 暂停，下次从断点继续。
 2. 下载完成后应用会校验文件、解密系统镜像并解包，iPhone 14 上实测不到一分钟。完成后安装包自动删除，系统占用约 1 GB。整个过程中需要约 3.2 GB 可用空间。
-3. 解包完成后应用直接进入原版锁屏，滑动解锁后就是 iOS 6 的主屏；按屏幕下方的圆形按钮相当于 Home 键。以后每次打开应用也是直接到这里。
+3. 解包完成后应用直接进入原版锁屏，滑动解锁后就是 iOS 6 的主屏；按屏幕下方的圆形按钮相当于 Home 键。第一次进入时屏幕下方有一行提示，按过一次 Home 键后不再出现。以后每次打开应用也是直接到这里。
 4. **玩游戏**：应用自带原创小游戏 BuzzBee，在主屏第二页，点屏幕让蜜蜂从蜂巢柱子之间飞过去。**添加别的游戏**：点右上角的齿轮打开设置页，在 `Your apps` 里点 `Add App…`，选择一个未加密、面向 iOS 6 或更早系统的 `.ipa`。在这个列表里点它可以单独启动，向左滑可以移除；下次进入主屏时它也会出现在主屏第二页。
 5. **下次打开**：离开应用十秒以上，它会把主屏的状态存下来；下次打开时直接回到主屏，不用再等十几秒的启动。来宾里当时开着的应用不会保留。iOS 在后台清掉这份状态时，下次照常从锁屏启动。
 6. 设置页的 `Open one app by itself` 可以不经过主屏，单独打开「设置」、Safari 或「照片」，启动更快；`Home Screen` 回到锁屏重新开始。
 
 解密需要这份固件的根文件系统密钥。应用会向公开的密钥索引 `api.ipsw.me` 查询；查不到时会显示输入框，可以手动粘贴 iPhone3,1 10A403 的 RootFileSystem 密钥（72 个十六进制字符）。
 
-手机不方便下载时，可以在电脑上下载 [iPhone3,1_6.0_10A403_Restore.ipsw](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw)，放进应用在「文件」App 或 Finder 文件共享里的文件夹，应用里会出现 `Install from …` 按钮；也可以点 `Choose a Firmware File…` 直接选择它。`.ipa` 放进其中的 `Apps` 文件夹。
+手机不方便下载时，可以在电脑上下载 [iPhone3,1_6.0_10A403_Restore.ipsw](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw)，放进应用在「文件」App 或 Finder 文件共享里的文件夹，应用里会出现 `Install from …` 按钮；也可以点欢迎页上的 `Already have the .ipsw file? Choose it…`（设置页里是 `Choose a Firmware File…`）直接选择它。`.ipa` 放进其中的 `Apps` 文件夹。
 
 ## 设置和问题反馈
 
