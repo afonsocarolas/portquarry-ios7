@@ -55,8 +55,9 @@ check keyboard 60 "s['phase'] == 'running Settings' and most_frames(log) >= 5 an
 # Stock apps without a button of their own in the launcher; each must start and draw.
 check calculator 18 "s['phase'].startswith('running') and 'first frame' in log" \
     PQ_AUTORUN=system:com.apple.calculator "PQ_SCRIPT=wait:8;tap:43,264;wait:2;tap:277,325;wait:2;tap:120,264;wait:2;tap:277,420"
-check notes 22 "s['phase'].startswith('running') and 'first frame' in log" \
-    PQ_AUTORUN=system:com.apple.mobilenotes "PQ_SCRIPT=wait:8;tap:300,41"
+# Add a note, type on the original keyboard, save it with Done.
+check notes 36 "s['phase'].startswith('running') and 'first frame' in log and 'unsupported BSD syscall' not in log" \
+    PQ_AUTORUN=system:com.apple.mobilenotes "PQ_SCRIPT=wait:8;tap:300,41;wait:6;tap:192,349;wait:1;tap:240,295;wait:2;tap:290,41;wait:4"
 check contacts 22 "s['phase'].startswith('running') and 'first frame' in log" \
     PQ_AUTORUN=system:com.apple.MobileAddressBook "PQ_SCRIPT=wait:8;tap:300,41"
 check mail 26 "s['phase'].startswith('running') and 'first frame' in log" \

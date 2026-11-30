@@ -135,7 +135,7 @@ firmware-flappy-score-persistence:
 	uv run --with unicorn==2.1.4 python tests/check_flappy_score_persistence.py --root "$(FIRMWARE_ROOT)" --app "$(APP)" --output build/ios6-flappy-score-persistence
 firmware-smoke: launchd springboard springboard-render-smoke render springboard-first-frame springboard-boot springboard-lock-screen settings-first-frame firmware-dns-test firmware-trust-test
 firmware-ios6-smoke: SETTINGS_FRAME = build/ios6-settings.png
-firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test firmware-gles2-test safari-http-smoke home-session-smoke hibernation-smoke native-spans-check camera-smoke buzzbee-smoke
+firmware-ios6-smoke: launchd backboardd springboard settings-entry springboard-ios6-boot springboard-ios6-first-frame springboard-ios6-home render firmware-dns-test firmware-trust-test settings-first-frame settings-interaction-smoke settings-wifi-smoke firmware-gles1-test firmware-gles2-test safari-http-smoke home-session-smoke hibernation-smoke native-spans-check camera-smoke buzzbee-smoke notes-smoke
 	uv run python tests/check_boot_logo.py "$(IOS6_BOOT_FRAME)"
 	uv run python tests/check_settings_frame.py "$(SETTINGS_FRAME)"
 
@@ -160,6 +160,12 @@ settings-simulator: | build
 settings-interaction-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	uv run --script tests/check_settings_interactions.py --root "$(FIRMWARE_ROOT)" --output "$(SETTINGS_INTERACTION_OUTPUT)"
+
+# The original Notes adds and saves a note.
+.PHONY: notes-smoke
+notes-smoke: cpu | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_notes.py --root "$(FIRMWARE_ROOT)"
 
 # BuzzBee, the game that comes with PortQuarry: built from source, then played in the guest.
 .PHONY: buzzbee buzzbee-smoke

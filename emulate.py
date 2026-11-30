@@ -1644,6 +1644,19 @@ class Emulator:
                     self.cpu.mem_write(timezone, bytes(8))
                 self.log('BSD gettimeofday()')
                 return (seconds if timeval else 0), False
+            case 117:  # getrusage
+                who, usage = args[:2]
+                if who not in (0, 0xffffffff):  # RUSAGE_SELF, RUSAGE_CHILDREN
+                    return errno.EINVAL, True
+                # The 32-bit struct rusage: user and system time as timevals, then 14 counters. A
+                # guest's own user time is that of the host thread running it; nothing runs below an app.
+                seconds, microseconds = divmod(int(time.thread_time() * 1_000_000), 1_000_000) if who == 0 else (0, 0)
+                try:
+                    self.cpu.mem_write(usage, struct.pack('<2I', seconds, microseconds) + bytes(64))
+                except UcError:
+                    return errno.EFAULT, True
+                self.log(f'BSD getrusage({"self" if who == 0 else "children"})')
+                return 0, False
             case 120 | 411:  # readv
                 fd, address, count = args[:3]
                 file = self.network_descriptor(fd)
