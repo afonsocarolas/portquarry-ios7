@@ -24,7 +24,7 @@
         {
           "version": "0.1.0",
           "date": "2026-11-29",
-          "size": 13389891,
+          "size": 13398980,
           "minOSVersion": "17.0",
           "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.0/PortQuarry-0.1.0-iOS-arm64-unsigned.ipa",
           "localizedDescription": "The first public release: the original iOS 6 of the iPhone 4 on this iPhone or iPad. The app downloads iOS 6 from Apple, then opens the original lock screen and Home screen with Settings, Safari, Camera, Notes and other stock apps, and BuzzBee, an original game that comes with it."
@@ -34,7 +34,7 @@
       "versionDate": "2026-11-29",
       "versionDescription": "The first public release: the original iOS 6 of the iPhone 4 on this iPhone or iPad. The app downloads iOS 6 from Apple, then opens the original lock screen and Home screen with Settings, Safari, Camera, Notes and other stock apps, and BuzzBee, an original game that comes with it.",
       "downloadURL": "https://github.com/atomsprout/portquarry/releases/download/v0.1.0/PortQuarry-0.1.0-iOS-arm64-unsigned.ipa",
-      "size": 13389891
+      "size": 13398980
     }
   ],
   "news": []
