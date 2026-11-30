@@ -20,18 +20,17 @@ TEAM=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$WORK/profile.plist
 /usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$WORK/profile.plist" > "$WORK/entitlements.plist"
 /usr/libexec/PlistBuddy -c "Set :application-identifier $TEAM.$BUNDLE_ID" "$WORK/entitlements.plist"
 # The signing identity is the profile's certificate that is also in the keychain.
-IDENTITY=$(python3 - "$WORK/profile.plist" <<'PY'
-import hashlib, plistlib, subprocess, sys
-profile = plistlib.load(open(sys.argv[1], 'rb'))
-listed = subprocess.run(['security', 'find-identity', '-v', '-p', 'codesigning'], capture_output=True, text=True).stdout
-available = {line.split()[1] for line in listed.splitlines() if len(line.split()) > 1}
-for certificate in profile['DeveloperCertificates']:
-    digest = hashlib.sha1(certificate).hexdigest().upper()
-    if digest in available:
-        print(digest)
+AVAILABLE=$(security find-identity -v -p codesigning | awk '{ print $2 }')
+IDENTITY=
+index=0
+while certificate=$(plutil -extract "DeveloperCertificates.$index" raw -o - "$WORK/profile.plist" 2>/dev/null); do
+    digest=$(printf '%s' "$certificate" | base64 -D | shasum -a 1 | awk '{ print toupper($1) }')
+    if printf '%s\n' "$AVAILABLE" | grep -Fqx "$digest"; then
+        IDENTITY=$digest
         break
-PY
-)
+    fi
+    index=$((index + 1))
+done
 [ -n "$IDENTITY" ] || { echo "error: no certificate from this profile is in the keychain" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Info.plist"
 cp "$PROFILE" "$APP/embedded.mobileprovision"
