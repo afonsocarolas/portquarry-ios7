@@ -24,6 +24,7 @@ mod system_sound;
 mod threads;
 mod uikit;
 mod vm;
+mod wifi_state;
 mod workspace_snapshot;
 mod xattr;
 

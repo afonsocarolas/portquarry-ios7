@@ -1528,17 +1528,29 @@ impl Mach {
 }
 
 fn ool_body(address: u32, size: u32) -> Vec<u8> {
-    let mut body: Vec<_> = [1u32, address, size]
-        .into_iter()
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    body.extend([1, 1, 0, 1]);
+    let mut body = 1u32.to_le_bytes().to_vec();
+    append_ool(&mut body, address, size);
     body.extend(NDR);
     body.extend(size.to_le_bytes());
     body
 }
 
 fn ool_plist(value: plist::Value, memory: &mut Memory, vm: &mut Vm) -> Result<Vec<u8>, u32> {
+    let (address, length) = allocate_plist(value, memory, vm)?;
+    Ok(ool_body(address, length))
+}
+
+fn append_ool(body: &mut Vec<u8>, address: u32, length: u32) {
+    body.extend(address.to_le_bytes());
+    body.extend(length.to_le_bytes());
+    body.extend([1, 1, 0, 1]);
+}
+
+fn allocate_plist(
+    value: plist::Value,
+    memory: &mut Memory,
+    vm: &mut Vm,
+) -> Result<(u32, u32), u32> {
     let mut bytes = Vec::new();
     value
         .to_writer_binary(&mut bytes)
@@ -1549,7 +1561,7 @@ fn ool_plist(value: plist::Value, memory: &mut Memory, vm: &mut Vm) -> Result<Ve
         let _ = vm.deallocate(memory, address, length);
         return Err(SEND_INVALID_DATA);
     }
-    Ok(ool_body(address, length))
+    Ok((address, length))
 }
 
 fn append_port(reply: &mut Vec<u8>, port: u32, disposition: u8) {

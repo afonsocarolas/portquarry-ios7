@@ -120,7 +120,10 @@ impl Mach {
     }
 }
 
-fn ool_data<const COUNT: usize>(body: &[u8], memory: &Memory) -> Result<[Vec<u8>; COUNT], u32> {
+pub(super) fn ool_data<const COUNT: usize>(
+    body: &[u8],
+    memory: &Memory,
+) -> Result<[Vec<u8>; COUNT], u32> {
     let ndr_offset = 4 + 12 * COUNT;
     if body.len() != ndr_offset + 8 + 4 * COUNT
         || word(body, 0) != COUNT as u32

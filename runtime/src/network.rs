@@ -108,6 +108,10 @@ impl NetworkSocket {
         &self.socket.status
     }
 
+    pub(crate) fn uses_guest_network(&self) -> bool {
+        self.socket.dns || matches!(self.socket.family, AF_INET | AF_INET6)
+    }
+
     pub(crate) fn connect(&self, raw: &[u8]) -> Result<u32, u32> {
         self.socket
             .host

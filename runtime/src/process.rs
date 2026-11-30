@@ -129,6 +129,7 @@ pub struct Process {
     workspace_launch: Option<WorkspaceLaunch>,
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
+    network_online: bool,
     parked: bool,
 }
 
@@ -215,7 +216,7 @@ impl Process {
         if let Some(firmware) = &firmware {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
             if firmware.commpage == 0xffff1000 {
-                mach.install_wifi()
+                mach.install_wifi(firmware.wifi.clone(), firmware.network_enabled)
                     .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
                 mach.install_privacy(args[0], image.bytes())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
@@ -277,6 +278,7 @@ impl Process {
         } else {
             None
         };
+        let network_online = firmware.as_ref().is_some_and(Firmware::network_online);
         Ok(Self {
             cpu,
             mach,
@@ -296,6 +298,7 @@ impl Process {
             workspace_launch: None,
             next_workspace_pid: PID + 1,
             photo_session,
+            network_online,
             parked: false,
         })
     }
@@ -1198,14 +1201,9 @@ impl Process {
                     (PRIO_DARWIN_THREAD, _) => Err(EINVAL),
                     _ => Err(ENOTSUP),
                 },
-                97 => self.files.socket(
-                    args[0],
-                    args[1],
-                    args[2],
-                    self.firmware
-                        .as_ref()
-                        .is_some_and(|firmware| firmware.network_enabled),
-                ),
+                97 => self
+                    .files
+                    .socket(args[0], args[1], args[2], self.network_online),
                 98 | 409 => self.files.connect(
                     self.firmware.as_ref(),
                     &self.cpu.mem,
@@ -1607,14 +1605,21 @@ impl Process {
             .chain(self.mach.timer_deadline())
             .chain(self.mach.display_deadline())
             .chain(self.mach.status_bar_deadline())
+            .chain(self.mach.wifi_deadline())
             .chain(self.input.deadline())
             .chain(self.photo_session.as_ref().map(|session| session.next_pump))
             .min()
     }
 
     fn resume_waiters(&mut self) {
+        let network_online = self.firmware.as_ref().is_some_and(Firmware::network_online);
+        if self.network_online && !network_online {
+            self.files.disconnect_guest_network();
+        }
+        self.network_online = network_online;
         self.mach.expire_timers();
         self.mach.refresh_display();
+        self.mach.refresh_wifi(&mut self.cpu.mem, &mut self.vm);
         self.mach
             .refresh_status_bar(&mut self.cpu.mem, &mut self.vm);
         self.input.deliver(&mut self.mach);

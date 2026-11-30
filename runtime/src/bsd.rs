@@ -636,8 +636,7 @@ impl Files {
         }
         let local = self.local_socket(descriptor)?;
         let address = socket_address(memory, address, size)?;
-        if firmware.is_some_and(|firmware| firmware.network_enabled) && local.accepts_dns(&address)
-        {
+        if firmware.is_some_and(Firmware::network_online) && local.accepts_dns(&address) {
             let resolver = crate::dns::open(local.no_sigpipe)?;
             self.local_sockets.remove(&descriptor);
             self.network_sockets.insert(descriptor, resolver);
@@ -789,6 +788,17 @@ impl Files {
             return socket.shutdown(how);
         }
         self.local_socket(descriptor)?.shutdown(how)
+    }
+
+    pub(crate) fn disconnect_guest_network(&mut self) {
+        let descriptors: Vec<_> = self
+            .network_sockets
+            .iter()
+            .filter_map(|(&descriptor, socket)| socket.uses_guest_network().then_some(descriptor))
+            .collect();
+        for descriptor in descriptors {
+            let _ = self.close(descriptor);
+        }
     }
 
     pub(crate) fn socket_wait(&self, call: u32, args: [u32; 6], error: u32) -> Option<SocketWait> {
@@ -2270,7 +2280,7 @@ pub(crate) fn sysctl(
                         && crate::macho::word(mib, 16) == 3
                         && crate::macho::word(mib, 20) == 0 =>
                 {
-                    let online = firmware.is_some_and(|firmware| firmware.network_enabled);
+                    let online = firmware.is_some_and(Firmware::network_online);
                     interfaces = crate::route_interfaces::interface_list(online, word(mib, 12));
                     &interfaces
                 }

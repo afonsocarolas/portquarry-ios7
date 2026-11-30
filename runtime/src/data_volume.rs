@@ -55,6 +55,7 @@ struct LegacyVolume {
     _lock: File,
     overlay: PathBuf,
     removed: Vec<PathBuf>,
+    wifi_powered: Option<bool>,
 }
 
 impl LegacyVolume {
@@ -81,16 +82,17 @@ impl LegacyVolume {
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(root.join(".portquarry-state.json"));
-        let removed = match state {
-            Ok(file) if file.metadata()?.is_file() => legacy_removals(file)?,
+        let (removed, wifi_powered) = match state {
+            Ok(file) if file.metadata()?.is_file() => legacy_state(file)?,
             Ok(_) => return Err(invalid_legacy_volume()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (Vec::new(), None),
             Err(error) => return Err(error),
         };
         Ok(Some(Self {
             _lock: lock,
             overlay,
             removed,
+            wifi_powered,
         }))
     }
 
@@ -108,11 +110,15 @@ impl LegacyVolume {
                 Err(error) => return Err(error),
             }
         }
-        copy_legacy_directory(&self.overlay, destination)
+        copy_legacy_directory(&self.overlay, destination)?;
+        if let Some(powered) = self.wifi_powered {
+            crate::wifi_state::WifiState::mount(destination)?.set_power(powered)?;
+        }
+        Ok(())
     }
 }
 
-fn legacy_removals(file: File) -> io::Result<Vec<PathBuf>> {
+fn legacy_state(file: File) -> io::Result<(Vec<PathBuf>, Option<bool>)> {
     let state: serde_json::Value = serde_json::from_reader(file).map_err(io::Error::other)?;
     if state["version"].as_u64() != Some(1) {
         return Err(invalid_legacy_volume());
@@ -120,7 +126,7 @@ fn legacy_removals(file: File) -> io::Result<Vec<PathBuf>> {
     let removed = state["removed"]
         .as_array()
         .ok_or_else(invalid_legacy_volume)?;
-    removed
+    let removed = removed
         .iter()
         .map(|value| {
             let path = Path::new(value.as_str().ok_or_else(invalid_legacy_volume)?);
@@ -136,7 +142,11 @@ fn legacy_removals(file: File) -> io::Result<Vec<PathBuf>> {
             }
             Ok(guest_path.to_path_buf())
         })
-        .collect()
+        .collect::<io::Result<Vec<_>>>()?;
+    let wifi_powered = state
+        .get("wifi_powered")
+        .and_then(serde_json::Value::as_bool);
+    Ok((removed, wifi_powered))
 }
 
 fn invalid_legacy_volume() -> io::Error {
@@ -268,7 +278,7 @@ mod tests {
         fs::write(overlay.join("notes.sqlite-wal"), b"legacy journal").unwrap();
         fs::write(
             legacy.join(".portquarry-state.json"),
-            r#"{"version":1,"removed":["private/var/mobile/Library/Notes/sample"]}"#,
+            r#"{"version":1,"removed":["private/var/mobile/Library/Notes/sample"],"wifi_powered":false}"#,
         )
         .unwrap();
 
@@ -284,6 +294,7 @@ mod tests {
             b"legacy journal"
         );
         assert!(!notes.join("sample").exists());
+        assert_eq!(fs::read(data.join(".portquarry-wifi")).unwrap(), b"off\n");
         assert!(stock_notes.join("sample").is_file());
         assert_eq!(
             fs::read(overlay.join("notes.sqlite")).unwrap(),

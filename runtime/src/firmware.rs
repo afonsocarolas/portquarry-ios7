@@ -23,6 +23,7 @@ pub struct Firmware {
     data: Option<Rc<MountedData>>,
     bundles: Vec<MountedBundle>,
     pub(crate) network_enabled: bool,
+    pub(crate) wifi: Rc<crate::wifi_state::WifiState>,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
     pub(crate) darwin: &'static [u8],
@@ -65,6 +66,7 @@ impl Firmware {
             data: None,
             bundles: Vec::new(),
             network_enabled: false,
+            wifi: Rc::default(),
             commpage,
             build,
             darwin,
@@ -78,6 +80,10 @@ impl Firmware {
     /// Allows the guest to use the host's TCP and UDP stack for this session.
     pub fn enable_network(&mut self) {
         self.network_enabled = true;
+    }
+
+    pub(crate) fn network_online(&self) -> bool {
+        self.network_enabled && self.wifi.powered(true)
     }
 
     /// Seeds a new device data directory from the firmware, or reopens a previously created one.
@@ -135,6 +141,7 @@ impl Firmware {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        self.wifi = Rc::new(crate::wifi_state::WifiState::mount(&volume)?);
         self.data = Some(Rc::new(MountedData {
             root: volume,
             _lock: lock,
