@@ -4,6 +4,7 @@
 # and its certificate must be in the keychain (a wildcard team profile works).
 # Usage: install-device.sh <device UDID> <profile.mobileprovision> [bundle identifier]
 # Set PQ_BUNDLED_FIRMWARE to a firmware archive to ship it inside the app.
+# Set PQ_DISPLAY_NAME to give the copy another name under its icon.
 set -e
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 DEVICE="$1"
@@ -34,6 +35,11 @@ PY
 )
 [ -n "$IDENTITY" ] || { echo "error: no certificate from this profile is in the keychain" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Info.plist"
+# PQ_DISPLAY_NAME names a second copy on the Home screen, so that it can be told from the first.
+if [ -n "$PQ_DISPLAY_NAME" ]; then
+    /usr/libexec/PlistBuddy -c "Delete :CFBundleDisplayName" "$APP/Info.plist" 2>/dev/null || true
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $PQ_DISPLAY_NAME" "$APP/Info.plist"
+fi
 cp "$PROFILE" "$APP/embedded.mobileprovision"
 for framework in "$APP"/Frameworks/*.framework; do
     /usr/bin/codesign --force --sign "$IDENTITY" --timestamp=none "$framework" 2>/dev/null
