@@ -1,6 +1,6 @@
 //! Camera callbacks for the verified iPhone3,1 iOS 6.0 firmware.
 
-use crate::{mach::Mach, vm::Vm};
+use crate::{guest_call::GuestStack, mach::Mach, vm::Vm};
 use flate2::{write::ZlibEncoder, Compression, Crc};
 use pqcpu::cpu::{Cpu, State};
 use pqcpu::mem::PAGE_SIZE;
@@ -91,7 +91,7 @@ enum Work {
 struct Invocation {
     saved: State,
     thread: u32,
-    stack: u32,
+    stack: GuestStack,
     results: [u32; 9],
     return_slot: usize,
     calls: Calls,
@@ -302,14 +302,10 @@ impl Camera {
                 calls.call(WRITE_TO_SAVED_PHOTOS_ALBUM, &[R(4), N(0), N(0), N(0)], 0);
             }
         }
-        let stack = cpu.st.r[13]
-            .checked_sub(0x400)
-            .ok_or_else(|| io::Error::other("Camera guest stack underflow"))?
-            & !7;
         self.invocation = Some(Invocation {
             saved: cpu.st,
             thread,
-            stack,
+            stack: GuestStack::from_cpu(cpu)?,
             results: [0; 9],
             return_slot: 0,
             calls,
@@ -327,7 +323,7 @@ impl Camera {
         if let Some(value) = value {
             active.results[active.return_slot] = value;
         }
-        let scratch = active.stack + 0x200;
+        let scratch = active.stack.scratch();
         while let Some(step) = active.calls.0.pop_front() {
             match step {
                 Step::Text(text) => {
@@ -344,18 +340,8 @@ impl Camera {
                             Scratch => scratch,
                         })
                         .collect();
-                    let (registers, rest) = args.split_at(args.len().min(4));
-                    let stack = (active.stack - rest.len() as u32 * 4) & !7;
-                    let bytes: Vec<_> = rest.iter().flat_map(|word| word.to_le_bytes()).collect();
-                    if !bytes.is_empty() && !cpu.mem.write_raw(stack, &bytes) {
-                        return Err(io::Error::other("cannot write Camera call arguments"));
-                    }
                     active.return_slot = dst;
-                    cpu.st.r[..registers.len()].copy_from_slice(registers);
-                    cpu.st.r[13] = stack;
-                    cpu.st.r[14] = (self.stub + 2) | 1;
-                    state_reg_write(&mut cpu.st, REG_PC_INTERWORK, u64::from(function));
-                    return Ok(());
+                    return active.stack.call(cpu, function, &args, self.stub + 2);
                 }
                 Step::Require(slot, what) if active.results[slot] == 0 => {
                     let active = self.invocation.take().unwrap();

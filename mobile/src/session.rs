@@ -1,5 +1,5 @@
 use portquarry_runtime::{prepare_launch_services, DisplayFrame, Firmware, Process, TouchPhase};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -238,16 +238,21 @@ impl GuestSession {
     }
 
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
+        self.render_with_output(timeout, &mut io::sink(), &mut io::sink())
+    }
+
+    pub(crate) fn render_with_output(
+        &mut self,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+    ) -> io::Result<Option<ScreenFrame>> {
         let budget = if self.home { HOME_BUDGET } else { GUEST_BUDGET };
         let rendering_app = self.foreground.is_some() && self.returning_home.is_none();
         let output = if let Some(deadline) = self.returning_home {
-            let frame = self.process.run_to_uikit_frame(
-                budget,
-                timeout,
-                &mut io::sink(),
-                &mut io::sink(),
-                false,
-            );
+            let frame = self
+                .process
+                .run_to_uikit_frame(budget, timeout, stdout, stderr, false);
             if !self.process.workspace_application_active() {
                 self.foreground = None;
                 self.returning_home = None;
@@ -262,8 +267,8 @@ impl GuestSession {
                 match self.process.run_to_uikit_frame(
                     HOME_BUDGET,
                     timeout.min(Duration::from_millis(2)),
-                    &mut io::sink(),
-                    &mut io::sink(),
+                    stdout,
+                    stderr,
                     false,
                 ) {
                     Ok(_) => (),
@@ -281,8 +286,8 @@ impl GuestSession {
                 &mut app.process,
                 GUEST_BUDGET,
                 timeout,
-                &mut io::sink(),
-                &mut io::sink(),
+                stdout,
+                stderr,
                 false,
             );
             match &frame {
@@ -320,14 +325,7 @@ impl GuestSession {
                 FrameSource::Display => Process::run_to_display_frame,
                 FrameSource::Application => Process::run_to_application_frame,
             };
-            capture(
-                &mut self.process,
-                budget,
-                timeout,
-                &mut io::sink(),
-                &mut io::sink(),
-                false,
-            )
+            capture(&mut self.process, budget, timeout, stdout, stderr, false)
         };
         if self.foreground.is_none() {
             let mut diagnostics = Vec::new();

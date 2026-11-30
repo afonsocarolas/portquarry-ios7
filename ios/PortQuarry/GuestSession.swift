@@ -41,7 +41,11 @@ final class GuestSession: ObservableObject {
     private var frameCount = 0
     private var frameWindow = Date()
     private var totalFrames = 0
+    private var peakFramesPerSecond = 0
     private var captureTimer: Timer?
+    private var completedScript = false
+    private var scriptError: String?
+    private var photosAtCaptureStart = Set<URL>()
 
     let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -160,7 +164,15 @@ final class GuestSession: ObservableObject {
 
     /// For automated checks on devices: keeps the latest frame and a status file in Documents/Diagnostics.
     private func startCapture() {
-        try? FileManager.default.createDirectory(at: diagnosticsDirectory, withIntermediateDirectories: true)
+        let files = FileManager.default
+        try? files.createDirectory(at: diagnosticsDirectory, withIntermediateDirectories: true)
+        let items = (try? files.contentsOfDirectory(at: diagnosticsDirectory, includingPropertiesForKeys: nil)) ?? []
+        for item in items where item.lastPathComponent.hasPrefix("step-") && item.pathExtension == "png" {
+            try? files.removeItem(at: item)
+        }
+        setenv("PQ_GUEST_LOG", diagnosticsDirectory.appendingPathComponent("guest.log").path, 1)
+        let token = ProcessInfo.processInfo.environment["PQ_CAPTURE_TOKEN"] ?? ""
+        photosAtCaptureStart = cameraPhotoFiles()
         captureTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
             guard let self else { return }
             var phase = "idle"
@@ -195,21 +207,57 @@ final class GuestSession: ObservableObject {
                 }
             }
             let footprint = result == KERN_SUCCESS ? Int(memory.phys_footprint >> 20) : 0
+            let savedFrame = self.saveCapture("frame.png")
+            let photos = self.cameraPhotoFiles().subtracting(self.photosAtCaptureStart)
             let status: [String: Any] = ["phase": phase, "fps": self.framesPerSecond, "frames": self.totalFrames,
-                                         "cpu": Int((load * 100).rounded()), "memory_mb": footprint,
-                                         "firmware": self.firmware?.path ?? "", "time": now]
+                                         "peak_fps": self.peakFramesPerSecond, "cpu": Int((load * 100).rounded()),
+                                         "memory_mb": footprint, "firmware": self.firmware?.path ?? "", "time": now,
+                                         "token": token, "rust": self.rustGuest != nil, "frame_saved": savedFrame,
+                                         "script_done": self.completedScript, "script_error": self.scriptError ?? "",
+                                         "camera_frames": self.rustGuest?.cameraFrames ?? 0,
+                                         "new_jpegs": photos.filter(Self.isCompleteJPEG).count]
             if let data = try? JSONSerialization.data(withJSONObject: status) {
                 try? data.write(to: self.diagnosticsDirectory.appendingPathComponent("status.json"), options: .atomic)
             }
-            if let image = self.image {
-                let temporary = self.diagnosticsDirectory.appendingPathComponent("frame.tmp")
-                if let destination = CGImageDestinationCreateWithURL(temporary as CFURL, UTType.png.identifier as CFString, 1, nil) {
-                    CGImageDestinationAddImage(destination, image, nil)
-                    if CGImageDestinationFinalize(destination) {
-                        _ = try? FileManager.default.replaceItemAt(self.diagnosticsDirectory.appendingPathComponent("frame.png"), withItemAt: temporary)
-                    }
-                }
-            }
+        }
+    }
+
+    private func saveCapture(_ name: String) -> Bool {
+        guard let image else { return false }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            return false
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { return false }
+        do {
+            try (data as Data).write(to: diagnosticsDirectory.appendingPathComponent(name), options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func cameraPhotoFiles() -> Set<URL> {
+        let files = FileManager.default
+        let dcim = rustDataDirectory.appendingPathComponent("mobile/Media/DCIM", isDirectory: true)
+        let directories = (try? files.contentsOfDirectory(at: dcim, includingPropertiesForKeys: nil)) ?? []
+        return Set(directories.filter { $0.lastPathComponent.hasSuffix("APPLE") }.flatMap {
+            (try? files.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? []
+        }.filter { $0.lastPathComponent.hasPrefix("IMG_") && $0.pathExtension.lowercased() == "jpg" })
+    }
+
+    private static func isCompleteJPEG(_ url: URL) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        do {
+            guard try file.read(upToCount: 3) == Data([0xff, 0xd8, 0xff]) else { return false }
+            let size = try file.seekToEnd()
+            guard size >= 4_000 else { return false }
+            try file.seek(toOffset: size - 2)
+            return try file.read(upToCount: 2) == Data([0xff, 0xd9])
+        } catch {
+            return false
         }
     }
 
@@ -224,6 +272,27 @@ final class GuestSession: ObservableObject {
                 switch parts.first {
                 case "wait":
                     Thread.sleep(forTimeInterval: Double(parts.last ?? "1") ?? 1)
+                case "wait-frame":
+                    let timeout = min(90, max(0, Double(parts.last ?? "") ?? 45))
+                    let deadline = ProcessInfo.processInfo.systemUptime + timeout
+                    while ProcessInfo.processInfo.systemUptime < deadline {
+                        if DispatchQueue.main.sync(execute: { self.image != nil }) { break }
+                        Thread.sleep(forTimeInterval: 0.1)
+                    }
+                    if !DispatchQueue.main.sync(execute: { self.image != nil }) {
+                        DispatchQueue.main.async { self.scriptError = "The guest did not draw its first frame." }
+                        return
+                    }
+                case "capture":
+                    let label = parts.last ?? ""
+                    guard !label.isEmpty, label.utf8.count <= 32, label.utf8.allSatisfy({
+                        (97...122).contains($0) || (48...57).contains($0) || $0 == 45
+                    }) else { continue }
+                    DispatchQueue.main.sync {
+                        if self.captureTimer != nil && !self.saveCapture("step-\(label).png") {
+                            self.scriptError = "Could not capture \(label)."
+                        }
+                    }
                 case "tap":
                     let point = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
                     guard point.count == 2 || point.count == 3 else { continue }
@@ -261,6 +330,7 @@ final class GuestSession: ObservableObject {
                     break
                 }
             }
+            DispatchQueue.main.async { self.completedScript = true }
         }
     }
 
@@ -583,6 +653,7 @@ final class GuestSession: ObservableObject {
             let elapsed = Date().timeIntervalSince(self.frameWindow)
             if elapsed >= 1 {
                 self.framesPerSecond = Int((Double(self.frameCount) / elapsed).rounded())
+                self.peakFramesPerSecond = max(self.peakFramesPerSecond, self.framesPerSecond)
                 self.frameCount = 0
                 self.frameWindow = Date()
             }

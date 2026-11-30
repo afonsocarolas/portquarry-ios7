@@ -16,6 +16,7 @@ type IpswProgress = extern "C" fn(*mut c_void, u32, f64);
 
 thread_local! {
     static SESSION: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
+    static GUEST_LOG: RefCell<Option<(File, File)>> = const { RefCell::new(None) };
 }
 
 #[no_mangle]
@@ -261,6 +262,11 @@ unsafe fn open_session(
 ) -> bool {
     match result {
         Ok(guest) => {
+            let log = std::env::var_os("PQ_GUEST_LOG").and_then(|path| {
+                let output = File::create(path).ok()?;
+                Some((output.try_clone().ok()?, output))
+            });
+            GUEST_LOG.with(|current| current.replace(log));
             SESSION.with(|session| session.replace(Some(guest)));
             true
         }
@@ -292,9 +298,11 @@ unsafe extern "C" fn pq_guest_render(
         let guest = session
             .as_mut()
             .ok_or_else(|| io::Error::other("no active guest session"))?;
-        guest.render(Duration::from_millis(u64::from(
-            timeout_ms.clamp(1, 45_000),
-        )))
+        let timeout = Duration::from_millis(u64::from(timeout_ms.clamp(1, 45_000)));
+        GUEST_LOG.with(|log| match log.borrow_mut().as_mut() {
+            Some((stdout, stderr)) => guest.render_with_output(timeout, stdout, stderr),
+            None => guest.render(timeout),
+        })
     });
     match result {
         Ok(Some(pixels)) => {
@@ -373,6 +381,7 @@ extern "C" fn pq_guest_return_home() -> bool {
 #[no_mangle]
 extern "C" fn pq_guest_close() {
     SESSION.with(|session| session.replace(None));
+    GUEST_LOG.with(|log| log.replace(None));
 }
 
 unsafe fn write_error(output: *mut c_char, capacity: usize, reason: io::Error) {

@@ -90,7 +90,9 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 make ios-device-check IOS_DEVICE=<设备 UDID>
 ```
 
-应用和固件已经装在设备上时，这条命令依次运行十三个脚本场景并逐项报告 PASS 或 FAIL：设置首帧、设置滚动的帧数、键盘滑出时的帧数、计算器、备忘录、通讯录、邮件、相机、照片、Safari、主屏（解锁并从图标打开设置）、游戏帧率（列表里的第一个应用），以及自己飞的 BuzzBee（每秒至少 30 帧、得分到 5）。`PQ_AUTORUN=system:<包标识>` 可以直接打开固件里的任何应用。诊断文件保存在 `build/ios-device-check/`。
+在装好当前版本和固件的设备上，这条命令用 Rust 运行时依次执行十三个场景。它核对设置导航、滚动和原版键盘，检查计算器的运算结果、备忘录的编辑、通讯录、邮件、相机、照片、Safari，以及从锁屏解锁、打开应用和按 Home 返回。游戏场景需要已导入一款游戏。内置 BuzzBee 要达到每秒 30 帧并飞过五根柱子。
+
+Rust 检查器按次采集状态、关键画面和来宾日志，默认保存到 `build/ios-device-check/`。可以指定场景单独运行，例如 `ios/scripts/device-check.sh <UDID> build/device-settings settings settings-scroll`。测试包使用其他 Bundle Identifier 时，通过 `IOS_BUNDLE_ID` 指定。相机场景需要系统相机许可。
 
 ## 无人值守检查
 
@@ -105,9 +107,9 @@ make ios-device-check IOS_DEVICE=<设备 UDID>
 | `PQ_NATIVE_SETTINGS` | 设为 `1` 并配合 `PQ_AUTORUN=settings`，用 Rust 运行时验证原版「设置」。固件归档与 IPSW 安装均使用 Rust。 |
 | `PQ_NATIVE_BUZZBEE` | 设为 `1` 并配合 `PQ_AUTORUN=buzzbee`，从 iOS 应用启动内置 BuzzBee 的 Rust 版本。`PQ_AUTOPLAY=buzzbee` 可让游戏自动飞行。 |
 | `PQ_NATIVE_SAFARI` | 设为 `1` 并配合 `PQ_AUTORUN=safari`，允许 Rust 运行时中的原版 Safari 联网。可用 `PQ_URL` 指定初始 HTTP 或 HTTPS 地址。 |
-| `PQ_SCRIPT` | 脚本化输入，例如 `wait:30;tap:87,366;home`，坐标是来宾的点 |
+| `PQ_SCRIPT` | 用来宾点坐标执行输入。例子为 `wait-frame:60;tap:87,366,500;capture:settings`，500 表示按住 500 毫秒。 |
 | `PQ_AUTOPLAY` | `flappy`：按每帧画面里小鸟和水管缺口的位置自动点击，用于演示和无人值守检查。模拟器里实测得 4 分 |
-| `PQ_CAPTURE` | 把最新一帧、状态和 Python 日志写到「文稿／Diagnostics」，并记录声音源是否在宿主播放 |
+| `PQ_CAPTURE` | 把最新一帧、脚本截图、状态和 Rust 来宾日志写到「文稿／Diagnostics」。 |
 | `PQ_PROFILE` | 每个来宾每秒在日志里写一行 `[profile]`：来宾代码、合成线程、内核层、取帧、交给界面和空闲各占的毫秒数，执行的指令数，新帧之间的间隔 |
 | `PQ_PROFILE_INTERVAL` | `[profile]` 每行覆盖的秒数，默认 1；比如 `0.05` 可以看清一次按键之后的半秒里发生了什么 |
 | `PQ_NETWORK_PROBE` | 启动时让应用自己解析并连接指定主机，用来区分宿主网络问题和来宾问题 |

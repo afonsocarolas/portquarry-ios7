@@ -5,6 +5,7 @@ use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
 use crate::mach::{Mach, MessageResult, PhotoRelay, WorkspaceLaunch};
 use crate::macho::{word, FileType, Image};
+use crate::pattern_tiles::PatternTiles;
 use crate::process_info::ProcessInfo;
 use crate::semaphore;
 use crate::threads::{Action, Scheduler};
@@ -144,6 +145,7 @@ pub struct Process {
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
     camera: Option<Camera>,
+    pattern_tiles: Option<PatternTiles>,
     network_online: bool,
     parked: bool,
 }
@@ -326,6 +328,7 @@ impl Process {
             next_workspace_pid: PID + 1,
             photo_session,
             camera: None,
+            pattern_tiles: None,
             network_online,
             parked: false,
         })
@@ -831,6 +834,7 @@ impl Process {
             ));
         }
         crate::uikit::install_compositor_routines(&mut self.cpu);
+        self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
         crate::system_sound::install(&mut self.cpu);
         Gles::install(&mut self.cpu);
         if self
@@ -1017,6 +1021,11 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if let Some(tiles) = &mut self.pattern_tiles {
+                    if tiles.on_break(&mut self.cpu, self.scheduler.current.id)? {
+                        continue;
+                    }
+                }
                 if let Some(camera) = &mut self.camera {
                     if camera.on_break(&mut self.cpu, self.scheduler.current.id)? {
                         continue;

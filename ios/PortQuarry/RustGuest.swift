@@ -20,6 +20,7 @@ final class RustGuest {
     private var stopping = false
     private var returningHome = false
     private var cameraEnabled = true
+    private var liveCameraFrames = 0
     private let frame: (UnsafeRawPointer, Int, Int) -> Void
 
     init(frame: @escaping (UnsafeRawPointer, Int, Int) -> Void) {
@@ -71,6 +72,12 @@ final class RustGuest {
         lock.lock()
         cameraEnabled = enabled
         lock.unlock()
+    }
+
+    var cameraFrames: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return liveCameraFrames
     }
 
     private func run(firmware: URL, data: URL, legacyData: URL, source: Source) -> String? {
@@ -137,7 +144,11 @@ final class RustGuest {
                     cameraPixels.withUnsafeMutableBufferPointer { pixels in
                         guard let base = pixels.baseAddress,
                               CameraFeed.shared.copy(into: base, capacity: pixels.count) else { return }
-                        _ = pq_guest_camera_frame(base, pixels.count)
+                        if pq_guest_camera_frame(base, pixels.count) {
+                            lock.lock()
+                            liveCameraFrames += 1
+                            lock.unlock()
+                        }
                     }
                 }
             } else if !cameraPixels.isEmpty {
@@ -148,11 +159,15 @@ final class RustGuest {
             for touch in input {
                 _ = pq_guest_touch(touch.phase, touch.x, touch.y)
             }
+            let started = ProcessInfo.processInfo.systemUptime
             let result = autoreleasepool { pq_guest_render(firstFrame ? 45_000 : 20, draw, context, &error, error.count) }
             if result < 0 { return String(cString: error) }
             if firstFrame && result == 0 { return "Timed out waiting for the first iOS frame" }
             firstFrame = false
-            if !continuous { Thread.sleep(forTimeInterval: 0.016) }
+            if !continuous && result > 0 {
+                let remaining = (1.0 / 60.0) - (ProcessInfo.processInfo.systemUptime - started)
+                if remaining > 0 { Thread.sleep(forTimeInterval: remaining) }
+            }
         }
     }
 }
