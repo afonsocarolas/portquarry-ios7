@@ -1,5 +1,8 @@
 //! Runs scripted iOS cases on a connected device and verifies fresh guest evidence.
 
+#[path = "common/notes_screen.rs"]
+mod notes_screen;
+
 use png::{ColorType, Decoder, Transformations};
 use serde_json::{Map, Value};
 use std::env;
@@ -77,7 +80,7 @@ const SCENARIOS: &[Scenario] = &[
         phase: "com.apple.mobilenotes",
         steps: concat!(
             "wait:3;capture:before;tap:300,41,500;wait:5;capture:keyboard;",
-            "tap:192,349,350;wait:2;tap:240,295,350;wait:3;tap:290,41,500;wait:5;capture:after"
+            "tap:192,349,350;wait:4;tap:240,295,350;wait:5;tap:290,41,800;wait:13;capture:after"
         ),
         evidence: Evidence::Notes,
     },
@@ -505,8 +508,8 @@ fn verify_scenario(
                 "the original Notes keyboard did not appear",
             )?;
             require(
-                !after.has_keyboard() && after.difference(&before, 55..920) > 0.15,
-                "the note editor did not save and close its keyboard",
+                !after.has_keyboard() && after.note_ink() > 180 && keyboard.note_ink() < 150,
+                "the note editor did not preserve the typed text after closing its keyboard",
             )?;
         }
         Evidence::Home => {
@@ -620,21 +623,11 @@ impl Frame {
     }
 
     fn has_keyboard(&self) -> bool {
-        // Bright, gray letter keys touch several separated columns near the bottom.
-        [30, 155, 285, 410, 570]
-            .into_iter()
-            .filter(|&x| {
-                (550..820)
-                    .step_by(3)
-                    .filter(|&y| {
-                        let rgb = self.rgb(x, y);
-                        rgb.iter().all(|&c| c > 168) && rgb[0].abs_diff(rgb[2]) < 40
-                    })
-                    .count()
-                    > 32
-            })
-            .count()
-            >= 4
+        notes_screen::keyboard_visible(|x, y| self.rgb(x, y).try_into().unwrap())
+    }
+
+    fn note_ink(&self) -> usize {
+        notes_screen::note_ink(|x, y| self.rgb(x, y).try_into().unwrap())
     }
 
     fn calculator_has_fifteen(&self) -> bool {

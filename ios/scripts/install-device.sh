@@ -14,7 +14,7 @@ BUNDLE_ID="${3:-dev.portquarry.ios}"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 DERIVED=ios-derived-device
-[ "$PQ_IOS_NATIVE_ONLY" != "1" ] || DERIVED=ios-derived-device-native
+[ "${PQ_IOS_NATIVE_ONLY:-1}" != "1" ] || DERIVED=ios-derived-device-native
 cp -R "$REPO/build/$DERIVED/Build/Products/Release-iphoneos/PortQuarry.app" "$WORK/"
 APP="$WORK/PortQuarry.app"
 security cms -D -i "$PROFILE" > "$WORK/profile.plist"

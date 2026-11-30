@@ -1,6 +1,6 @@
 # iOS 应用
 
-`ios/` 是 PortQuarry 的 iOS 外壳：SwiftUI 界面、嵌入的 CPython 3.14 和 [ARMv7 解释器](interpreter.md)。Python 内核层与开发、测试时在 Mac 命令行上运行的是同一份源码，在应用内的专用线程上运行，不使用 JIT，也不启动子进程。
+`ios/` 提供 SwiftUI 界面，负责宿主输入、显示和固件导入。静态链接的 Rust 运行时在专用线程上运行原版 iOS 用户态程序，包含 [ARMv7 解释器](interpreter.md) 和 Darwin 兼容层。
 
 2026-11-28 实测，固件为 iPhone3,1 iOS 6.0 (10A403)：
 
@@ -25,7 +25,6 @@
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim
-make ios-python      # 下载并校验 BeeWare 的 Python 3.14 iOS 支持包（约 37 MB）
 make ios-simulator IOS_SIMULATOR=<模拟器 UDID>
 make ios-ipa         # build/dist/PortQuarry-<版本>-iOS-arm64-unsigned.ipa
 make release             # 构建同版 IPA 和签名 APK
@@ -34,7 +33,7 @@ make release-with-ios6   # 构建内置 iOS 6 固件归档的 IPA，约 748 MB
 
 `make release` 同时构建 `build/dist/PortQuarry-<版本>-Android-arm64.apk`。运行前设置 `ANDROID_RELEASE_KEYSTORE`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_STORE_PASSWORD`。密钥密码与 keystore 密码不同时，另设 `ANDROID_RELEASE_KEY_PASSWORD`。Android 构建环境见 [README](../README.md#构建-android-开发版)。
 
-`make ios-ipa PQ_IOS_NATIVE_ONLY=1` 构建原生测试版。这个 IPA 省去 CPython 框架、标准库、Python 代码和旧版 `pqcpu.framework`，内置应用和 BuzzBee 使用静态链接的 Rust 运行时。模拟器已验证从宿主应用列表直接打开自制 UIKit 测试程序的 `.ipa` 与 `.app`，也可以在原版主屏第二页点图标打开导入的应用和 BuzzBee。应用列表变化后会刷新原版 LaunchServices 的缓存。`make ios-simulator PQ_IOS_NATIVE_ONLY=1` 可安装对应的模拟器版本。
+`make ios-ipa` 和 `make ios-simulator` 默认构建纯 Rust 运行时。原版主屏第二页可以打开导入的应用和 BuzzBee。应用列表变化后会刷新原版 LaunchServices 缓存。旧兼容构建仍可用于迁移期间的回归对照，通过 `make ios-ipa PQ_IOS_NATIVE_ONLY=0` 或 `make ios-simulator PQ_IOS_NATIVE_ONLY=0` 构建。
 
 `make ios-ipa` 生成未签名的 arm64 包，安装前需要用自己的签名身份重新签名。工程不含任何团队和描述文件。本机已有覆盖目标设备的开发描述文件（例如团队的通配符描述文件）和对应证书时，可以直接签名安装，不会在开发者账号上新建任何内容：
 
@@ -42,7 +41,7 @@ make release-with-ios6   # 构建内置 iOS 6 固件归档的 IPA，约 748 MB
 ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 ```
 
-也可以在 Xcode 中打开 `ios/PortQuarry.xcodeproj`（由 `xcodegen generate` 生成），为目标选择开发团队后运行到设备，或把 IPA 交给侧载工具签名。
+也可以在 `ios/` 下运行 `xcodegen generate --spec project-native.yml`，打开生成的 `PortQuarryNative.xcodeproj`，为目标选择开发团队后运行到设备，或把 IPA 交给侧载工具签名。
 
 构建阶段脚本 `ios/scripts/install-runtime.sh` 会打包内置游戏和许可证。兼容构建还会生成 `pqcpu.framework`，安装 Python 标准库和扩展模块，并把仓库顶层的 Python 源码、`cpu/python/unicorn` 和 `ios/python/ios_main.py` 复制到应用包的 `app/` 目录。
 
@@ -93,6 +92,8 @@ make ios-device-check IOS_DEVICE=<设备 UDID>
 在装好当前版本和固件的设备上，这条命令用 Rust 运行时依次执行十三个场景。它核对设置导航、滚动和原版键盘，检查计算器的运算结果、备忘录的编辑、通讯录、邮件、相机、照片、Safari，以及从锁屏解锁、打开应用和按 Home 返回。游戏场景需要已导入一款游戏。内置 BuzzBee 要达到每秒 30 帧并飞过五根柱子。
 
 Rust 检查器按次采集状态、关键画面和来宾日志，默认保存到 `build/ios-device-check/`。可以指定场景单独运行，例如 `ios/scripts/device-check.sh <UDID> build/device-settings settings settings-scroll`。测试包使用其他 Bundle Identifier 时，通过 `IOS_BUNDLE_ID` 指定。相机场景需要系统相机许可。
+
+在 Mac 上运行 `make notes-smoke FIRMWARE_ROOT=/path/to/10A403/mount` 可检查原版备忘录的持久化。测试在原版键盘输入 Hi，核对 `notes.sqlite` 的标题和正文，再用同一个来宾数据卷重开应用。
 
 ## 无人值守检查
 

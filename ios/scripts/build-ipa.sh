@@ -15,7 +15,7 @@ case "$FIRMWARE" in
     *) FIRMWARE="$PWD/$FIRMWARE" ;;
 esac
 cd "$REPO/ios"
-if [ "$PQ_IOS_NATIVE_ONLY" = "1" ]; then
+if [ "${PQ_IOS_NATIVE_ONLY:-1}" = "1" ]; then
     SPEC=project-native.yml
     PROJECT=PortQuarryNative.xcodeproj
     DERIVED=../build/ios-derived-device-native

@@ -5,7 +5,7 @@ set -e
 cd "$(dirname "$0")/.."
 DEVICE="$1"
 shift
-if [ "$PQ_IOS_NATIVE_ONLY" = "1" ]; then
+if [ "${PQ_IOS_NATIVE_ONLY:-1}" = "1" ]; then
     SPEC=project-native.yml
     PROJECT=PortQuarryNative.xcodeproj
     DERIVED=../build/ios-derived-native

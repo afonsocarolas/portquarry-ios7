@@ -712,10 +712,13 @@ impl Process {
         let start = self.cpu.executed;
         if self.uikit_observer.is_none() {
             let all_windows = self.capture_all_windows();
-            let is_photos = self.photo_session.as_ref().is_some_and(|session| {
-                matches!(session.client, photos::Client::Photos)
-            });
-            let entry = if all_windows && !is_photos {
+            let is_photos = self
+                .photo_session
+                .as_ref()
+                .is_some_and(|session| matches!(session.client, photos::Client::Photos));
+            let wait_for_window =
+                !all_windows || is_photos || self.info.process_name() == b"Preferences";
+            let entry = if !wait_for_window {
                 // A nib-based app can show its first window without calling makeKeyAndVisible.
                 APPLICATION_MAIN
             } else {
@@ -784,7 +787,7 @@ impl Process {
     }
 
     fn capture_all_windows(&self) -> bool {
-        !matches!(self.info.process_name(), b"Preferences" | b"SpringBoard")
+        self.info.process_name() != b"SpringBoard"
     }
 
     pub fn start_ios6_window_server(

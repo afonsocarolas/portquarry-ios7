@@ -16,6 +16,7 @@ NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 # The ARMv7 interpreter in cpu/ replaces Unicorn wherever its Python front end comes first on the path.
 INTERPRETER_PATH = $(CURDIR)/cpu/python$(if $(PYTHONPATH),:$(PYTHONPATH))
 IOS_SIMULATOR ?= booted
+PQ_IOS_NATIVE_ONLY ?= 1
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
 ANDROID_VERSION_CODE ?= 20001
@@ -193,9 +194,10 @@ settings-interaction-smoke: | build
 
 # The original Notes adds and saves a note.
 .PHONY: notes-smoke
-notes-smoke: cpu | build
+notes-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
-	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_notes.py --root "$(FIRMWARE_ROOT)"
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example notes-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-notes
 
 # BuzzBee, the game that comes with PortQuarry: built from source, then played in the guest.
 .PHONY: buzzbee buzzbee-smoke
