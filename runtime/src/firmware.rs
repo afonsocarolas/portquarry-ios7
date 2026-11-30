@@ -197,41 +197,8 @@ impl Firmware {
             .and_then(plist::Value::as_dictionary)
             .cloned()
             .ok_or_else(|| io::Error::other("invalid iPhone 4 board capabilities"))?;
-        let root = Path::new("/Applications");
-        let mut identifiers: BTreeSet<_> = self
-            .bundles
-            .iter()
-            .map(|bundle| bundle.identifier.clone())
-            .collect();
-        for item in self.resolve(root)?.read_dir()?.flatten() {
-            let bundle = root.join(item.file_name());
-            if bundle.extension() != Some(OsStr::new("app")) {
-                continue;
-            }
-            let Ok(info) = self.resolve(&bundle.join("Info.plist")) else {
-                continue;
-            };
-            let Ok(info) = plist::Value::from_file(info) else {
-                continue;
-            };
-            let Some(info) = info.as_dictionary() else {
-                continue;
-            };
-            if let (Some(identifier), Some(executable)) = (
-                info.get("CFBundleIdentifier")
-                    .and_then(plist::Value::as_string),
-                info.get("CFBundleExecutable")
-                    .and_then(plist::Value::as_string),
-            ) {
-                if Path::new(executable).file_name() == Some(OsStr::new(executable))
-                    && self
-                        .resolve(&bundle.join(executable))
-                        .is_ok_and(|path| path.is_file())
-                {
-                    identifiers.insert(identifier.to_owned());
-                }
-            }
-        }
+        let applications = self.application_inventory()?;
+        let identifiers: BTreeSet<_> = applications.keys().cloned().collect();
         let dimensions: plist::Dictionary = [
             (
                 "main-screen-width".to_owned(),
@@ -264,6 +231,67 @@ impl Firmware {
         let length = u32::try_from(bytes.len() - 4).map_err(io::Error::other)?;
         bytes[..4].copy_from_slice(&length.to_le_bytes());
         Ok(bytes)
+    }
+
+    pub(crate) fn application_inventory(&self) -> io::Result<plist::Dictionary> {
+        let root = Path::new("/Applications");
+        let mut applications = plist::Dictionary::new();
+        for item in self.resolve(root)?.read_dir()?.flatten() {
+            let bundle = root.join(item.file_name());
+            if let Some((id, info)) = self.application_record(&bundle, "System") {
+                applications.insert(id, plist::Value::Dictionary(info));
+            }
+        }
+        for bundle in &self.bundles {
+            if !applications.contains_key(&bundle.identifier) {
+                if let Some((id, info)) = self.application_record(&bundle.guest_root, "User") {
+                    applications.insert(id, plist::Value::Dictionary(info));
+                }
+            }
+        }
+        Ok(applications)
+    }
+
+    fn application_record(&self, bundle: &Path, kind: &str) -> Option<(String, plist::Dictionary)> {
+        if bundle.extension() != Some(OsStr::new("app")) {
+            return None;
+        }
+        let mut info = plist::Value::from_file(self.resolve(&bundle.join("Info.plist")).ok()?)
+            .ok()?
+            .into_dictionary()?;
+        let identifier = info.get("CFBundleIdentifier")?.as_string()?.to_owned();
+        let executable = info.get("CFBundleExecutable")?.as_string()?;
+        if identifier.is_empty()
+            || Path::new(executable).file_name() != Some(OsStr::new(executable))
+            || !self.resolve(&bundle.join(executable)).ok()?.is_file()
+        {
+            return None;
+        }
+        info.insert(
+            "Path".to_owned(),
+            plist::Value::String(bundle.to_str()?.to_owned()),
+        );
+        info.insert(
+            "ApplicationType".to_owned(),
+            plist::Value::String(kind.to_owned()),
+        );
+        if kind == "System" {
+            if let Some(environment) = info
+                .get("LSEnvironment")
+                .filter(|value| value.as_dictionary().is_some())
+                .cloned()
+            {
+                info.insert("EnvironmentVariables".to_owned(), environment);
+            }
+        } else {
+            if self
+                .resolve(&bundle.join("Settings.bundle"))
+                .is_ok_and(|path| path.is_dir())
+            {
+                info.insert("HasSettingsBundle".to_owned(), plist::Value::Boolean(true));
+            }
+        }
+        Some((identifier, info))
     }
 
     pub(crate) fn bootstrap(&self, program: &[u8]) -> (Vec<Vec<u8>>, Option<Vec<u8>>) {

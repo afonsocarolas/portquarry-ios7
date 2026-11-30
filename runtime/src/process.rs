@@ -33,6 +33,7 @@ enum Completion {
     Address,
     Display,
     Exit(u8),
+    ServiceReply(Vec<u8>),
 }
 
 #[derive(Clone, Copy)]
@@ -41,12 +42,18 @@ enum Boundary {
     Address(u32),
     TimedAddress(u32, Instant),
     Display(Instant),
+    ServiceReply {
+        service: &'static [u8],
+        message: u32,
+        deadline: Instant,
+    },
 }
 
 impl Boundary {
     fn deadline(self) -> Option<Instant> {
         match self {
             Self::Display(deadline) | Self::TimedAddress(_, deadline) => Some(deadline),
+            Self::ServiceReply { deadline, .. } => Some(deadline),
             _ => None,
         }
     }
@@ -163,6 +170,18 @@ impl Process {
             .any(|pair| pair == [b"-RegisterForSystemEvents".as_slice(), b"YES"]);
         if let Some(firmware) = &firmware {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
+            if firmware.commpage == 0xffff1000 {
+                mach.install_wifi()
+                    .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
+                if matches!(
+                    args[0],
+                    b"/usr/libexec/lsd"
+                        | b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+                ) {
+                    mach.install_mobile_installation(firmware.application_inventory()?)
+                        .ok_or_else(|| io::Error::other("cannot register MobileInstallation"))?;
+                }
+            }
             if standalone {
                 mach.enable_status_bar();
                 services.extend(
@@ -238,8 +257,44 @@ impl Process {
                 Ok(0)
             }
             Completion::Exit(status) => Ok(status),
-            Completion::Display => unreachable!(),
+            Completion::Display | Completion::ServiceReply(_) => unreachable!(),
         }
+    }
+
+    pub(crate) fn run_to_service_reply(
+        &mut self,
+        service: &'static [u8],
+        message: u32,
+        limit: u64,
+        timeout: Duration,
+        trace: bool,
+    ) -> io::Result<Vec<u8>> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| io::Error::other("service timeout exceeds the host clock range"))?;
+        let mut stderr = io::stderr().lock();
+        match self.run_until(
+            limit,
+            &mut io::sink(),
+            &mut stderr,
+            trace,
+            Boundary::ServiceReply {
+                service,
+                message,
+                deadline,
+            },
+        )? {
+            Completion::ServiceReply(reply) => Ok(reply),
+            _ => Err(io::Error::other("guest stopped before its service replied")),
+        }
+    }
+
+    pub(crate) fn read_service_memory(&self, address: u32, output: &mut [u8]) -> bool {
+        self.cpu.mem.read_raw(address, output)
+    }
+
+    pub(crate) fn into_firmware(mut self) -> Option<Firmware> {
+        self.firmware.take()
     }
 
     pub fn run_to_display_frame(
@@ -489,11 +544,33 @@ impl Process {
             Boundary::Address(entry) | Boundary::TimedAddress(entry, _) => Some(entry),
             _ => None,
         };
+        let mut service_reply = None;
         loop {
             if matches!(boundary, Boundary::Display(_))
                 && (self.gles.has_frame() || self.mach.has_display_frame())
             {
                 return Ok(Completion::Display);
+            }
+            if let Boundary::ServiceReply {
+                service, message, ..
+            } = boundary
+            {
+                if service_reply.is_none() {
+                    service_reply = self
+                        .mach
+                        .request_guest_service(service, message, &mut self.cpu.mem, &mut self.vm)
+                        .map_err(|status| {
+                            io::Error::other(format!(
+                                "cannot send request to {:?}: {status:#x}",
+                                String::from_utf8_lossy(service)
+                            ))
+                        })?;
+                }
+                if let Some(reply) =
+                    service_reply.and_then(|receiver| self.mach.take_service_reply(receiver))
+                {
+                    return Ok(Completion::ServiceReply(reply));
+                }
             }
             check_deadline(deadline)?;
             if self.parked {
@@ -715,8 +792,15 @@ impl Process {
                 6 | 399 => self.files.close(args[0]),
                 10 => bsd::unlink(&self.cpu.mem, self.firmware.as_ref(), args[0]),
                 15 => bsd::chmod(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
+                16 => bsd::chown(
+                    &self.cpu.mem,
+                    self.firmware.as_ref(),
+                    args[0],
+                    args[1],
+                    args[2],
+                ),
                 20 => Ok(PID),
-                24 | 25 | 43 | 47 => Ok(501), // Guest mobile user and group.
+                24 | 25 | 43 | 47 => Ok(bsd::MOBILE_ID),
                 29 | 403 => self.files.socket_transfer(
                     &mut self.cpu.mem,
                     args[..5].try_into().unwrap(),
@@ -795,6 +879,7 @@ impl Process {
                     .files
                     .mkdir(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 137 => bsd::rmdir(&self.cpu.mem, self.firmware.as_ref(), args[0]),
+                142 => bsd::gethostuuid(&mut self.cpu.mem, args[0], args[1]),
                 153 | 154 | 414 | 415 => self.files.positioned_io(
                     &mut self.cpu.mem,
                     args[..5].try_into().unwrap(),
@@ -842,6 +927,12 @@ impl Process {
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
                     args[..5].try_into().unwrap(),
+                ),
+                234..=241 => self.files.extended_attribute(
+                    &mut self.cpu.mem,
+                    self.firmware.as_ref(),
+                    number,
+                    args[..6].try_into().unwrap(),
                 ),
                 242 => bsd::guest_path(&self.cpu.mem, args[0])
                     .and_then(|name| {
@@ -967,7 +1058,8 @@ impl Process {
                     Ok(self.scheduler.current.id)
                 }
                 381 => bsd::guest_path(&self.cpu.mem, args[0]).and(Err(ENOSYS)),
-                428 => Ok(0), // The guest has no audit session.
+                428 => Ok(0),        // The guest has no audit session.
+                435 => Err(ENOTSUP), // pid_hibernate requires a system process freezer.
                 441 => self.files.guarded_open(
                     &self.cpu.mem,
                     self.firmware.as_ref(),

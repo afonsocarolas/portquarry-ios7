@@ -292,11 +292,16 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = true
+        let environment = ProcessInfo.processInfo.environment
+        if environment["PQ_NATIVE_HOME"] == "1" {
+            homeCanBeSaved = false
+            runRustGuest(firmware, source: .executable("/System/Library/CoreServices/SpringBoard.app/SpringBoard"), title: "iOS 6")
+            return
+        }
         var command: [String: Any] = ["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path,
                                       "network": network, "sound": sound, "apps": applications.map(\.path),
                                       "data_dir": dataDirectory.path]
         // Automated runs start SpringBoard from the beginning unless they ask for the saved one.
-        let environment = ProcessInfo.processInfo.environment
         let automated = environment["PQ_AUTORUN"] != nil || environment["PQ_SCRIPT"] != nil
         homeCanBeSaved = !automated || environment["PQ_SAVED_HOME"] != nil
         if homeCanBeSaved {

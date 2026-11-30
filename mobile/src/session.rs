@@ -1,15 +1,18 @@
-use portquarry_runtime::{Firmware, Process, TouchPhase};
+use portquarry_runtime::{prepare_launch_services, Firmware, Process, TouchPhase};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
 
 const GUEST_BUDGET: u64 = 600_000_000;
+const HOME_BUDGET: u64 = 4_000_000_000;
+const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
 
 pub struct GuestSession {
     process: Process,
     _bundle: Option<TempDir>,
     uses_gl: bool,
+    budget: u64,
 }
 
 pub struct ScreenFrame {
@@ -45,15 +48,22 @@ impl GuestSession {
         bundle: Option<TempDir>,
         autoplay: bool,
     ) -> io::Result<Self> {
+        let home = executable == Path::new(SPRINGBOARD);
+        let firmware = if home {
+            prepare_launch_services(firmware, false)?
+        } else {
+            firmware
+        };
         let image = firmware.executable(executable)?;
         let entry = image
             .entry
             .ok_or_else(|| io::Error::other("guest executable has no entry point"))?;
-        let args: &[&[u8]] = &[
-            executable.as_os_str().as_encoded_bytes(),
-            b"-RegisterForSystemEvents",
-            b"YES",
-        ];
+        let program = executable.as_os_str().as_encoded_bytes();
+        let args: &[&[u8]] = if home {
+            &[program]
+        } else {
+            &[program, b"-RegisterForSystemEvents", b"YES"]
+        };
         let environment: &[&[u8]] = if autoplay {
             &[b"BUZZBEE_AUTOPLAY=1"]
         } else {
@@ -71,6 +81,7 @@ impl GuestSession {
             process,
             uses_gl: bundle.is_some(),
             _bundle: bundle,
+            budget: if home { HOME_BUDGET } else { GUEST_BUDGET },
         })
     }
 
@@ -81,7 +92,7 @@ impl GuestSession {
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
         let output = if self.uses_gl {
             self.process.run_to_display_frame(
-                GUEST_BUDGET,
+                self.budget,
                 timeout,
                 &mut io::sink(),
                 &mut io::sink(),
@@ -89,7 +100,7 @@ impl GuestSession {
             )
         } else {
             self.process.run_to_uikit_frame(
-                GUEST_BUDGET,
+                self.budget,
                 timeout,
                 &mut io::sink(),
                 &mut io::sink(),

@@ -97,9 +97,10 @@ impl Mach {
                             16 => {
                                 self.move_member(name, 0);
                             }
-                            19 | 20 => {
+                            19 => {
                                 self.issue_send(name);
                             }
+                            20 => self.make_send(name),
                             21 => name = self.make_send_once(name),
                             _ => {}
                         }

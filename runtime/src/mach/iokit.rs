@@ -24,6 +24,7 @@ enum Device {
     Battery,
     Display,
     Surface,
+    KeyStore,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,7 @@ enum Connection {
     Surfaces,
     Surface(u32),
     Power,
+    KeyStore,
 }
 
 #[derive(Default)]
@@ -71,6 +73,7 @@ impl IoKit {
                 Device::Battery,
                 Device::Display,
                 Device::Surface,
+                Device::KeyStore,
             ]
             .iter()
             .any(|device| self.registry.get(device) == Some(&port)),
@@ -299,6 +302,7 @@ impl Mach {
                 b"IODeviceTree:/" => Some(Device::Root),
                 b"IODeviceTree:/chosen" => Some(Device::Chosen),
                 b"IOPower:/IOPowerConnection/IOPMrootDomain" => Some(Device::Power),
+                b"IOService:/IOResources/AppleKeyStore" => Some(Device::KeyStore),
                 b"AppleM2CLCD" => Some(Device::Display),
                 b"IOCoreSurfaceRoot" => Some(Device::Surface),
                 b"IOPMPowerSource" => Some(Device::Battery),
@@ -376,6 +380,7 @@ impl Mach {
                 Connection::Surface(id)
             }
             (Device::Power | Device::Battery, 0) => Connection::Power,
+            (Device::KeyStore, 0) => Connection::KeyStore,
             _ => return Ok((false, status(NOT_SUPPORTED))),
         };
         let port = self.allocate_name().ok_or(SEND_INVALID_DATA)?;
@@ -444,6 +449,14 @@ impl Mach {
                 let iokit = &mut self.iokit;
                 Ok(match connection {
                     Connection::Power => status(NOT_SUPPORTED),
+                    Connection::KeyStore => match method.selector {
+                        0 if method.empty() && method.scalars_out == 0 && method.bytes_out == 0 => {
+                            method.reply(&[], &[])
+                        }
+                        // The freshly created virtual device has no passcode and its keybag is unlocked.
+                        17 if method.empty() => method.reply(&[3], &[]),
+                        _ => status(NOT_SUPPORTED),
+                    },
                     Connection::Display => {
                         iokit
                             .display

@@ -484,6 +484,7 @@ dependencies = [
 name = "portquarry-runtime"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "libc",
  "libloading",
  "plist",

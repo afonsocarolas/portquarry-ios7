@@ -1,0 +1,158 @@
+use portquarry_runtime::{prepare_launch_services, DisplayFrame, Firmware, Process, TouchPhase};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const EXECUTABLE: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
+const WIDTH: usize = 640;
+const HEIGHT: usize = 960;
+const FIRST_FRAME_BUDGET: u64 = 4_000_000_000;
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [root, output] = args.as_slice() else {
+        return Err(io::Error::other(
+            "usage: springboard-smoke FIRMWARE_ROOT OUTPUT_DIRECTORY",
+        ));
+    };
+    let output = Path::new(output);
+    fs::create_dir_all(output)?;
+    let scratch = tempfile::Builder::new()
+        .prefix("device-")
+        .tempdir_in(output)?;
+    let mut firmware = Firmware::read(Path::new(root))?;
+    firmware.mount_user_data(&scratch.path().join("data"))?;
+    let firmware = prepare_launch_services(firmware, false)?;
+    let image = firmware.executable(Path::new(EXECUTABLE))?;
+    let entry = image
+        .entry
+        .ok_or_else(|| io::Error::other("SpringBoard has no Mach-O entry"))?;
+    let mut guest = Process::load_from_firmware(firmware, &image, &[EXECUTABLE.as_bytes()], &[])?;
+    guest.start_ios6_window_server(
+        entry,
+        120_000_000,
+        &mut io::sink(),
+        &mut io::stderr(),
+        false,
+    )?;
+
+    let lock = capture(&mut guest, Duration::from_secs(90))?;
+    save(&output.join("lock.ppm"), &lock)?;
+    if !shows_lock(&lock) {
+        return Err(io::Error::other(
+            "SpringBoard did not draw the stock clock and unlock slider",
+        ));
+    }
+
+    let _ = capture(&mut guest, Duration::from_secs(10))?;
+    touch(&mut guest, TouchPhase::Down, 50.0)?;
+    let _ = capture(&mut guest, Duration::from_secs(10))?;
+    for point in [70.0, 95.0, 125.0, 155.0, 185.0, 215.0, 245.0] {
+        touch(&mut guest, TouchPhase::Move, point)?;
+        let _ = capture(&mut guest, Duration::from_secs(10))?;
+    }
+    touch(&mut guest, TouchPhase::Up, 245.0)?;
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut last = None;
+    while Instant::now() < deadline {
+        match capture(&mut guest, Duration::from_secs(3)) {
+            Ok(frame) if shows_home(&frame) => {
+                save(&output.join("home.ppm"), &frame)?;
+                println!("PASS: original SpringBoard unlocked and drew the stock Home icons");
+                return Ok(());
+            }
+            Ok(frame) => last = Some(frame),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(frame) = last {
+        save(&output.join("last.ppm"), &frame)?;
+    }
+    Err(io::Error::other(
+        "SpringBoard did not draw its stock Home icons after unlocking",
+    ))
+}
+
+fn capture(guest: &mut Process, timeout: Duration) -> io::Result<DisplayFrame> {
+    let frame = guest.run_to_uikit_frame(
+        FIRST_FRAME_BUDGET,
+        timeout,
+        &mut io::sink(),
+        &mut io::stderr(),
+        false,
+    )?;
+    if (frame.width, frame.height, frame.rgb.len())
+        != (WIDTH as u32, HEIGHT as u32, WIDTH * HEIGHT * 3)
+    {
+        return Err(io::Error::other(
+            "SpringBoard returned an invalid Retina frame",
+        ));
+    }
+    Ok(frame)
+}
+
+fn touch(guest: &mut Process, phase: TouchPhase, x: f32) -> io::Result<()> {
+    if !guest.queue_touch(phase, x, 430.0) {
+        return Err(io::Error::other(
+            "SpringBoard could not queue the unlock drag",
+        ));
+    }
+    Ok(())
+}
+
+fn shows_lock(frame: &DisplayFrame) -> bool {
+    let white = |[red, green, blue]: [u8; 3]| {
+        let low = red.min(green).min(blue);
+        let high = red.max(green).max(blue);
+        low > 188 && high - low < 14
+    };
+    matching_pixels(frame, [170, 60, 475, 177], white) >= 800
+        && matching_pixels(frame, [56, 830, 145, 898], white) >= 2200
+        && matching_pixels(frame, [544, 853, 591, 879], white) >= 350
+}
+
+fn shows_home(frame: &DisplayFrame) -> bool {
+    // Use distinctive colors in six stock icons to distinguish the home grid from placeholders.
+    matching_pixels(frame, [34, 75, 148, 175], |[r, g, b]| {
+        g > r.saturating_add(55) && g > b.saturating_add(55)
+    }) >= 2000
+        && matching_pixels(frame, [344, 74, 448, 170], |[r, g, b]| {
+            r > 160 && g > 105 && r > g.saturating_add(10) && g > b.saturating_add(45)
+        }) >= 2000
+        && matching_pixels(frame, [517, 93, 581, 151], |[r, g, b]| {
+            b > 25 && b < 160 && b > r.saturating_add(20) && b > g.saturating_add(10)
+        }) >= 400
+        && matching_pixels(frame, [34, 428, 148, 525], |[r, g, b]| {
+            r > 160 && g > 140 && r.min(g) > b.saturating_add(30)
+        }) >= 2000
+        && matching_pixels(frame, [340, 603, 453, 700], |[r, g, b]| {
+            b > r.saturating_add(45) && g > r.saturating_add(10)
+        }) >= 2000
+        && matching_pixels(frame, [490, 809, 602, 915], |[r, g, b]| {
+            r > 140 && r > g.saturating_add(30) && g > b.saturating_add(20)
+        }) >= 2000
+}
+
+fn matching_pixels(
+    frame: &DisplayFrame,
+    [x0, y0, x1, y1]: [usize; 4],
+    accept: impl Fn([u8; 3]) -> bool,
+) -> usize {
+    frame
+        .rgb
+        .chunks_exact(WIDTH * 3)
+        .skip(y0)
+        .take(y1 - y0)
+        .flat_map(|row| row[x0 * 3..x1 * 3].as_chunks::<3>().0)
+        .filter(|pixel| accept(**pixel))
+        .count()
+}
+
+fn save(path: &Path, frame: &DisplayFrame) -> io::Result<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    writeln!(file, "P6\n{} {}\n255", frame.width, frame.height)?;
+    file.write_all(&frame.rgb)?;
+    file.flush()
+}

@@ -5,6 +5,7 @@ use crate::mach::Mach;
 use crate::macho::word;
 use crate::shared_memory::{self, SharedMemory};
 use crate::vm::Vm;
+use crate::xattr::Attributes;
 use crate::Firmware;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::HashMap;
@@ -36,6 +37,11 @@ const ENOTDIR: u32 = 20;
 const ENODEV: u32 = 19;
 const ENOTSOCK: u32 = 38;
 const ENOPROTOOPT: u32 = 42;
+pub(crate) const MOBILE_ID: u32 = 501;
+// UUIDv5 of the guest's device model in the URL namespace. Matches the original PortQuarry device.
+const PLATFORM_UUID: [u8; 16] = [
+    0x11, 0x02, 0x42, 0xa9, 0x0d, 0x57, 0x56, 0x9e, 0xba, 0x72, 0xa7, 0xb6, 0x26, 0xbc, 0x37, 0xd4,
+];
 const O_CLOEXEC: u32 = 0x01000000;
 const O_DIRECTORY: u32 = 0x100000;
 const O_NOFOLLOW: u32 = 0x100;
@@ -55,6 +61,7 @@ pub(crate) struct Files {
     shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
     controls: HashMap<u32, DescriptorControl>,
     locks: Locks,
+    attributes: Attributes,
     pub(crate) shared: SharedMemory,
     creation_mask: u32,
 }
@@ -68,6 +75,7 @@ impl Default for Files {
             shared_descriptors: HashMap::new(),
             controls: HashMap::new(),
             locks: Locks::default(),
+            attributes: Attributes::default(),
             shared: SharedMemory::default(),
             creation_mask: 0o022,
         }
@@ -113,6 +121,43 @@ struct DirectoryEntry {
 }
 
 impl Files {
+    pub(crate) fn extended_attribute(
+        &mut self,
+        memory: &mut Memory,
+        firmware: Option<&Firmware>,
+        syscall: u32,
+        args: [u32; 6],
+    ) -> BsdResult {
+        let changed = matches!(syscall, 236..=239);
+        let metadata = if syscall % 2 == 1 {
+            let descriptor = self.descriptors.get(&args[0]).ok_or(EBADF)?;
+            if changed && !descriptor.writable_volume {
+                return Err(EROFS);
+            }
+            descriptor.file.metadata().map_err(errno)?
+        } else {
+            let firmware = firmware.ok_or(ENOENT)?;
+            let path = guest_path(memory, args[0])?;
+            let options = match syscall {
+                238 => args[2],
+                240 => args[3],
+                _ => args[5],
+            };
+            let follow = options & 1 == 0;
+            let host = if changed {
+                firmware.writable(&path, follow)
+            } else if follow {
+                firmware.resolve(&path)
+            } else {
+                firmware.resolve_link(&path)
+            }
+            .map_err(errno)?;
+            host.symlink_metadata().map_err(errno)?
+        };
+        self.attributes
+            .access(memory, (metadata.dev(), metadata.ino()), syscall, args)
+    }
+
     pub(crate) fn umask(&mut self, mask: u32) -> BsdResult {
         Ok(std::mem::replace(&mut self.creation_mask, mask & 0o777))
     }
@@ -724,17 +769,13 @@ impl Files {
                 Err(EFAULT)
             };
         }
-        let info = if descriptor < 3 {
-            Path::new("/dev/null").metadata()
+        let (info, owner) = if descriptor < 3 {
+            (Path::new("/dev/null").metadata(), 0)
         } else {
-            self.descriptors
-                .get(&descriptor)
-                .ok_or(EBADF)?
-                .file
-                .metadata()
-        }
-        .map_err(errno)?;
-        write_stat64(memory, address, &info)
+            let file = self.descriptors.get(&descriptor).ok_or(EBADF)?;
+            (file.file.metadata(), guest_owner(file.writable_volume))
+        };
+        write_stat64(memory, address, &info.map_err(errno)?, owner)
     }
 
     pub(crate) fn shm_open(&mut self, memory: &Memory, name: u32, flags: u32) -> BsdResult {
@@ -1045,6 +1086,33 @@ pub(crate) fn chmod(
         .map_err(errno)
 }
 
+pub(crate) fn chown(
+    memory: &Memory,
+    firmware: Option<&Firmware>,
+    pointer: u32,
+    user: u32,
+    group: u32,
+) -> BsdResult {
+    if !matches!(user, MOBILE_ID | u32::MAX) || !matches!(group, MOBILE_ID | u32::MAX) {
+        return Err(EPERM);
+    }
+    let guest = guest_path(memory, pointer)?;
+    let firmware = firmware.ok_or(ENOENT)?;
+    firmware
+        .writable(&guest, true)
+        .and_then(fs::metadata)
+        .map_err(errno)?;
+    // The data volume always presents mobile ownership. Host IDs stay private to the host.
+    Ok(0)
+}
+
+pub(crate) fn gethostuuid(memory: &mut Memory, output: u32, timeout: u32) -> BsdResult {
+    if !memory.read_raw(timeout, &mut [0; 8]) || !memory.write_raw(output, &PLATFORM_UUID) {
+        return Err(EFAULT);
+    }
+    Ok(0)
+}
+
 fn mkdir(memory: &Memory, firmware: Option<&Firmware>, pointer: u32, mode: u32) -> BsdResult {
     let path = guest_path(memory, pointer)?;
     let firmware = firmware.ok_or(ENOENT)?;
@@ -1143,15 +1211,19 @@ pub(crate) fn stat64(
 ) -> BsdResult {
     let name = guest_path(memory, path)?;
     let firmware = firmware.ok_or(ENOENT)?;
-    let info = if follow_final {
-        firmware.resolve(&name).and_then(std::fs::metadata)
+    let host = if follow_final {
+        firmware.resolve(&name)
     } else {
-        firmware
-            .resolve_link(&name)
-            .and_then(std::fs::symlink_metadata)
+        firmware.resolve_link(&name)
     }
     .map_err(errno)?;
-    write_stat64(memory, output, &info)
+    let info = host.symlink_metadata().map_err(errno)?;
+    write_stat64(
+        memory,
+        output,
+        &info,
+        guest_owner(firmware.on_writable_data(&host)),
+    )
 }
 
 pub(crate) fn readlink(
@@ -1286,9 +1358,10 @@ pub(crate) fn getattrlist(
     if common & 0x4000 != 0 {
         record.extend([0; 32]);
     }
+    let owner = guest_owner(firmware.on_writable_data(&host));
     for (flag, value) in [
-        (0x8000, info.uid()),
-        (0x10000, info.gid()),
+        (0x8000, owner),
+        (0x10000, owner),
         (0x20000, info.mode()),
         (0x40000, 0),
         (0x200000, 5),
@@ -1372,14 +1445,27 @@ pub(crate) fn access(
     Ok(0)
 }
 
-fn write_stat64(memory: &mut Memory, output: u32, info: &std::fs::Metadata) -> BsdResult {
+fn guest_owner(writable_volume: bool) -> u32 {
+    if writable_volume {
+        MOBILE_ID
+    } else {
+        0
+    }
+}
+
+fn write_stat64(
+    memory: &mut Memory,
+    output: u32,
+    info: &std::fs::Metadata,
+    owner: u32,
+) -> BsdResult {
     let mut bytes = [0; 108];
     bytes[0..4].copy_from_slice(&(info.dev() as u32).to_le_bytes());
     bytes[4..6].copy_from_slice(&(info.mode() as u16).to_le_bytes());
     bytes[6..8].copy_from_slice(&(info.nlink() as u16).to_le_bytes());
     bytes[8..16].copy_from_slice(&info.ino().to_le_bytes());
-    bytes[16..20].copy_from_slice(&info.uid().to_le_bytes());
-    bytes[20..24].copy_from_slice(&info.gid().to_le_bytes());
+    bytes[16..20].copy_from_slice(&owner.to_le_bytes());
+    bytes[20..24].copy_from_slice(&owner.to_le_bytes());
     bytes[24..28].copy_from_slice(&(info.rdev() as u32).to_le_bytes());
     let times = [
         (info.atime(), info.atime_nsec()),
@@ -1608,6 +1694,7 @@ mod tests {
         assert!(memory.write_raw(0x1300, b"/var/outside/test\0"));
         assert!(memory.write_raw(0x1400, b"/tmp/saved\0"));
         assert!(memory.write_raw(0x1500, b"ab"));
+        assert!(memory.write_raw(0x1600, b"com.apple.test\0"));
 
         let mut files = Files::default();
         assert_eq!(
@@ -1628,9 +1715,30 @@ mod tests {
         );
         assert_eq!(files.seek(descriptor, 0, 1), Ok(0));
         assert_eq!(files.fsync(descriptor), Ok(0));
+        assert_eq!(
+            files.extended_attribute(
+                &mut memory,
+                Some(&firmware),
+                237,
+                [descriptor, 0x1600, 0x1500, 2, 0, 0],
+            ),
+            Ok(0)
+        );
         assert_eq!(files.close(descriptor), Ok(0));
         assert_eq!(rename(&memory, Some(&firmware), 0x1000, 0x1100), Ok(0));
         assert_eq!(fs::read(data.join("tmp/saved"))?, b"\0ab");
+        assert_eq!(
+            files.extended_attribute(
+                &mut memory,
+                Some(&firmware),
+                234,
+                [0x1400, 0x1600, 0x1700, 2, 0, 0],
+            ),
+            Ok(2)
+        );
+        let mut attribute = [0; 2];
+        assert!(memory.read_raw(0x1700, &mut attribute));
+        assert_eq!(&attribute, b"ab");
         assert_eq!(
             firmware.resolve(Path::new("/tmp/saved"))?,
             data.join("tmp/saved").canonicalize()?

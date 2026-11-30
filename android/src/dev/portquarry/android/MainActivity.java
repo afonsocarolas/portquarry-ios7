@@ -39,7 +39,6 @@ public final class MainActivity extends Activity {
     private static final String TAG = "PortQuarry";
     private static final int OPEN_ARCHIVE = 1;
     private static final String FIRMWARE_KEY = "firmware";
-    private static final String SETTINGS = "/Applications/Preferences.app/Preferences";
     private static final int PIXEL_WIDTH = 640;
     private static final int PIXEL_HEIGHT = 960;
     private static final int GUEST_WIDTH = 320;
@@ -52,6 +51,7 @@ public final class MainActivity extends Activity {
     private ScreenView screen;
     private TextView status;
     private Button importButton;
+    private Button homeButton;
     private Button settingsButton;
     private Button buzzbeeButton;
     private boolean foreground;
@@ -59,7 +59,21 @@ public final class MainActivity extends Activity {
     private boolean busy;
     private boolean destroyed;
     private boolean running;
-    private String guestTitle;
+    private Guest activeGuest;
+
+    private enum Guest {
+        HOME("iOS 6", "/System/Library/CoreServices/SpringBoard.app/SpringBoard"),
+        SETTINGS("iOS 6 Settings", "/Applications/Preferences.app/Preferences"),
+        BUZZBEE("BuzzBee", null);
+
+        final String title;
+        final String executable;
+
+        Guest(String title, String executable) {
+            this.title = title;
+            this.executable = executable;
+        }
+    }
 
     @Override
     public void onCreate(Bundle state) {
@@ -89,17 +103,21 @@ public final class MainActivity extends Activity {
         LinearLayout controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER_VERTICAL);
         importButton = new Button(this);
-        importButton.setText("Import firmware");
+        importButton.setText("Import");
         importButton.setOnClickListener(view -> pickArchive());
+        homeButton = new Button(this);
+        homeButton.setText("Home");
+        homeButton.setOnClickListener(view -> openGuest(Guest.HOME));
         settingsButton = new Button(this);
-        settingsButton.setText("Open Settings");
-        settingsButton.setOnClickListener(view -> openGuest(false));
+        settingsButton.setText("Settings");
+        settingsButton.setOnClickListener(view -> openGuest(Guest.SETTINGS));
         buzzbeeButton = new Button(this);
         buzzbeeButton.setText("BuzzBee");
-        buzzbeeButton.setOnClickListener(view -> openGuest(true));
-        controls.addView(importButton, new LinearLayout.LayoutParams(0, -2, 1));
-        controls.addView(settingsButton, new LinearLayout.LayoutParams(0, -2, 1));
-        controls.addView(buzzbeeButton, new LinearLayout.LayoutParams(0, -2, 1));
+        buzzbeeButton.setOnClickListener(view -> openGuest(Guest.BUZZBEE));
+        for (Button button : new Button[] {importButton, homeButton, settingsButton, buzzbeeButton}) {
+            button.setPadding(dp(2), 0, dp(2), 0);
+            controls.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         layout.addView(controls);
 
         status = new TextView(this);
@@ -249,10 +267,10 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void openGuest(boolean buzzbee) {
+    private void openGuest(Guest guest) {
         File root = firmwareRoot();
         if (root == null) return;
-        String name = buzzbee ? "BuzzBee" : "iOS 6 Settings";
+        String name = guest.title;
         busy = true;
         screen.clear();
         updateControls("Starting " + name + "…");
@@ -260,15 +278,15 @@ public final class MainActivity extends Activity {
             closeGuest();
             try {
                 String data = new File(getFilesDir(), "ios6-data").getAbsolutePath();
-                if (buzzbee) {
+                if (guest == Guest.BUZZBEE) {
                     File archive = copyBuzzBee();
                     NativeRuntime.nativeOpenIpa(root.getAbsolutePath(), archive.getAbsolutePath(), getCacheDir().getAbsolutePath(), data);
                 } else {
-                    NativeRuntime.nativeOpen(root.getAbsolutePath(), SETTINGS, data);
+                    NativeRuntime.nativeOpen(root.getAbsolutePath(), guest.executable, data);
                 }
                 int[] first = NativeRuntime.nativeRender(45_000);
                 if (first == null) throw new IOException("Timed out waiting for the first iOS frame");
-                guestTitle = name;
+                activeGuest = guest;
                 guestOpen = true;
                 onUi(() -> {
                     screen.show(first);
@@ -299,10 +317,10 @@ public final class MainActivity extends Activity {
         try {
             int[] frame = NativeRuntime.nativeRender(20);
             if (frame != null) onUi(() -> screen.show(frame));
-            scheduleFrame(guestTitle.equals("BuzzBee") ? 0 : 16);
+            scheduleFrame(activeGuest == Guest.BUZZBEE ? 0 : 16);
         } catch (IOException error) {
             closeGuest();
-            fail(guestTitle, true, error);
+            fail(activeGuest.title, true, error);
         }
     }
 
@@ -334,6 +352,7 @@ public final class MainActivity extends Activity {
         status.setText(message);
         importButton.setEnabled(!busy);
         settingsButton.setEnabled(!busy && firmwareRoot() != null);
+        homeButton.setEnabled(settingsButton.isEnabled());
         buzzbeeButton.setEnabled(settingsButton.isEnabled());
     }
 

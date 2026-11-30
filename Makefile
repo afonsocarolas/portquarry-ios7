@@ -186,6 +186,12 @@ rust-buzzbee-smoke: buzzbee
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example buzzbee-smoke -- \
 		"$(FIRMWARE_ROOT)" build/rust-buzzbee/Payload/BuzzBee.app build/rust-buzzbee
 
+.PHONY: rust-springboard-smoke
+rust-springboard-smoke:
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example springboard-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-springboard
+
 buzzbee-smoke: cpu | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_buzzbee.py --root "$(FIRMWARE_ROOT)"

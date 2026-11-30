@@ -6,9 +6,13 @@ use pqcpu::mem::Memory;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod installation;
 mod iokit;
 mod local;
+mod plist15;
+mod port_notifications;
 mod status_bar;
+mod wifi;
 
 const HOST_PORT: u32 = 0x103;
 const TASK_PORT: u32 = 0x10b;
@@ -23,6 +27,7 @@ const HOST_GET_IO_MASTER: u32 = 205;
 const HOST_GET_CLOCK_SERVICE: u32 = 206;
 const TASK_THREADS: u32 = 3402;
 const MACH_PORTS_LOOKUP: u32 = 3404;
+const MACH_PORT_REQUEST_NOTIFICATION: u32 = 3213;
 const TASK_GET_SPECIAL_PORT: u32 = 3409;
 const TASK_GET_EXCEPTION_PORTS: u32 = 3414;
 const SEMAPHORE_CREATE: u32 = 3418;
@@ -75,6 +80,7 @@ struct ReceivePort {
     queue_limit: usize,
     sequence: u32,
     context: u64,
+    made_sends: u32,
 }
 
 struct QueuedMessage {
@@ -90,6 +96,7 @@ impl ReceivePort {
             queue_limit: QUEUE_LIMIT,
             sequence: 0,
             context: 0,
+            made_sends: 0,
         }
     }
 
@@ -117,6 +124,9 @@ pub(crate) struct Mach {
     timers: BTreeMap<u32, Option<u64>>,
     iokit: iokit::IoKit,
     status_bar: Option<status_bar::StatusBar>,
+    wifi: wifi::Wifi,
+    port_notifications: port_notifications::Requests,
+    installation: Option<installation::Installation>,
 }
 
 impl Mach {
@@ -149,6 +159,9 @@ impl Mach {
             timers: BTreeMap::new(),
             iokit: iokit::IoKit::default(),
             status_bar: None,
+            wifi: wifi::Wifi::default(),
+            port_notifications: port_notifications::Requests::default(),
+            installation: None,
         }
     }
 
@@ -241,7 +254,7 @@ impl Mach {
                 {
                     KERN_INVALID_ARGUMENT
                 } else {
-                    self.issue_send(port);
+                    self.make_send(port);
                     0
                 }
             }
@@ -385,7 +398,11 @@ impl Mach {
     }
 
     fn destroy_port(&mut self, name: u32, keep_refs: bool) -> u32 {
-        if self.port_sets.remove(&name).is_some() || self.dead_names.remove(&name).is_some() {
+        if self.port_sets.remove(&name).is_some() {
+            return 0;
+        }
+        if self.dead_names.remove(&name).is_some() {
+            self.port_notifications_retire(name, false);
             return 0;
         }
         if self.replies.remove(&name).is_none() {
@@ -398,6 +415,7 @@ impl Mach {
         if let Some(rights) = self.send_rights.remove(&name).filter(|_| keep_refs) {
             self.dead_names.insert(name, rights);
         }
+        self.port_notifications_retire(name, keep_refs);
         self.send_once.retain(|_, receiver| *receiver != name);
         self.timers.remove(&name);
         for group in self.port_sets.values_mut() {
@@ -405,6 +423,9 @@ impl Mach {
         }
         self.notify.remove_port(name);
         self.iokit.remove_destination(name);
+        if let Some(installation) = &mut self.installation {
+            installation.remove_port(name);
+        }
         for port in self.services.values_mut().filter(|port| **port == name) {
             *port = 0;
         }
@@ -456,6 +477,36 @@ impl Mach {
 
     pub(crate) fn service_is_active(&self, name: &[u8]) -> bool {
         self.services.get(name).is_some_and(|&port| port != 0)
+    }
+
+    pub(crate) fn request_guest_service(
+        &mut self,
+        name: &[u8],
+        message: u32,
+        memory: &mut Memory,
+        vm: &mut Vm,
+    ) -> Result<Option<u32>, u32> {
+        let Some(&service) = self
+            .services
+            .get(name)
+            .filter(|port| self.replies.contains_key(port))
+        else {
+            return Ok(None);
+        };
+        let receiver = self.allocate_receive().ok_or(KERN_RESOURCE_SHORTAGE)?;
+        self.issue_send(service);
+        let packet: Vec<_> = [0x1513, HEADER_SIZE as u32, service, receiver, 0, message]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        self.send_local(&packet, memory, vm)?;
+        Ok(Some(receiver))
+    }
+
+    pub(crate) fn take_service_reply(&mut self, receiver: u32) -> Option<Vec<u8>> {
+        let message = self.replies.get_mut(&receiver)?.messages.pop_front()?;
+        self.destroy_port(receiver, false);
+        Some(message.bytes)
     }
 
     pub(crate) fn uses_ios6_input(&self) -> bool {
@@ -553,6 +604,13 @@ impl Mach {
         port
     }
 
+    fn make_send(&mut self, port: u32) {
+        if let Some(receiver) = self.replies.get_mut(&port) {
+            receiver.made_sends = receiver.made_sends.saturating_add(1);
+        }
+        self.issue_send(port);
+    }
+
     fn deallocate_send(&mut self, task: u32, port: u32) -> u32 {
         if task == TASK_PORT && self.send_once.remove(&port).is_some() {
             return 0;
@@ -599,6 +657,8 @@ impl Mach {
             table.remove(&port);
             if right == 0 {
                 self.iokit.release(port);
+                self.wifi.release(port);
+                self.notify_no_senders(port);
             }
         } else {
             *rights = remaining;
@@ -724,7 +784,9 @@ impl Mach {
         } else {
             return Some(RECEIVE_INVALID_NAME);
         };
-        let Some(port) = receive_port.and_then(|port| self.replies.get_mut(&port)) else {
+        let Some((port_name, port)) =
+            receive_port.and_then(|name| self.replies.get_mut(&name).map(|port| (name, port)))
+        else {
             return deadline
                 .filter(|deadline| *deadline <= Instant::now())
                 .map(|_| RECEIVE_TIMED_OUT);
@@ -741,6 +803,7 @@ impl Mach {
             let size = word(reply, 4).to_le_bytes();
             if options & RECEIVE_LARGE == 0 {
                 port.dequeue();
+                self.notify_send_possible(port_name);
             }
             if capacity >= 8
                 && !address
@@ -774,6 +837,7 @@ impl Mach {
             return Some(RECEIVE_INVALID_DATA);
         }
         port.dequeue();
+        self.notify_send_possible(port_name);
         Some(0)
     }
 
@@ -785,6 +849,13 @@ impl Mach {
         thread_state: impl Fn(u32) -> Option<State>,
     ) -> Result<(), u32> {
         let destination = word(request, 8);
+        if self
+            .installation
+            .as_ref()
+            .is_some_and(|installation| installation.owns(destination))
+        {
+            return self.installation_message(destination, request, memory, vm);
+        }
         if self.replies.contains_key(&destination) || self.send_once.contains_key(&destination) {
             return self.send_local(request, memory, vm);
         }
@@ -797,11 +868,25 @@ impl Mach {
         }
         let route = (destination, message_id);
         let request_bits = word(request, 0);
+        if self.wifi.owns(destination) && word(request, 12) == 0 {
+            return self.wifi_oneway(
+                destination,
+                message_id,
+                request_bits,
+                &request[HEADER_SIZE..],
+                memory,
+            );
+        }
         let expected_bits = if route == (TASK_PORT, SEMAPHORE_DESTROY)
             || route == (BOOTSTRAP_PORT, 403)
-            || destination == TASK_PORT && matches!(message_id, 3812 | 3814 | 3826 | 4811 | 4813)
+            || destination == TASK_PORT
+                && matches!(
+                    message_id,
+                    MACH_PORT_REQUEST_NOTIFICATION | 3812 | 3814 | 3826 | 4811 | 4813
+                )
             || destination == NOTIFY_PORT && request_bits & 0x80000000 != 0
             || self.iokit.expects_complex(destination, message_id)
+            || self.wifi.expects_complex(destination, message_id)
         {
             0x80001513
         } else {
@@ -845,6 +930,13 @@ impl Mach {
             self.issue_send(IO_MASTER_PORT);
             reply_bits |= 0x80000000;
             append_port(&mut reply, IO_MASTER_PORT, 17);
+        } else if self.wifi.owns(destination) {
+            let (complex, payload) =
+                self.wifi_request(destination, message_id, body, memory, vm)?;
+            if complex {
+                reply_bits |= 0x80000000;
+            }
+            reply.extend(payload);
         } else if destination == IO_MASTER_PORT || self.iokit.owns(destination) {
             let (complex, payload) =
                 self.iokit_request(destination, message_id, body, memory, vm)?;
@@ -890,6 +982,27 @@ impl Mach {
                 reply.extend(NDR);
                 reply.extend(4u32.to_le_bytes());
             }
+        } else if route == (TASK_PORT, MACH_PORT_REQUEST_NOTIFICATION) {
+            match self.request_port_notification(body)? {
+                Ok(previous) => {
+                    reply_bits |= 0x80000000;
+                    append_port(&mut reply, previous, 18);
+                }
+                Err(status) => {
+                    reply.extend(NDR);
+                    reply.extend(status.to_le_bytes());
+                }
+            }
+        } else if route == (BOOTSTRAP_PORT, 416)
+            && body.len() == 24
+            && body[..8] == NDR
+            && word(body, 8) == 0
+            && word(body, 12) == 5
+        {
+            // vproc_swap_integer(VPROC_GSK_IS_MANAGED): this guest has no launchd job.
+            reply.extend(NDR);
+            reply.extend(0u32.to_le_bytes());
+            reply.extend(0u64.to_le_bytes());
         } else if destination == BOOTSTRAP_PORT && (402..=404).contains(&message_id) {
             let (complex, body) = self.bootstrap(message_id, body).ok_or(SEND_INVALID_DATA)?;
             if complex {
@@ -1415,6 +1528,32 @@ mod tests {
         assert_eq!(mach.deallocate_send(TASK_PORT, port), 0);
         assert_eq!(mach.change_port_refs(TASK_PORT, port, 4, -1), 0);
         assert_eq!(mach.deallocate_send(TASK_PORT, port), KERN_INVALID_NAME);
+    }
+
+    #[test]
+    fn no_senders_notification_reports_the_make_send_count_once() {
+        let mut mach = Mach::new(true);
+        let port = mach.allocate_receive().unwrap();
+        let receiver = mach.allocate_receive().unwrap();
+        mach.make_send(port);
+        mach.issue_send(port);
+        let mut body = Vec::new();
+        append_port(&mut body, receiver, 21);
+        body.extend(NDR);
+        for value in [port, 70, 1] {
+            body.extend(value.to_le_bytes());
+        }
+        assert_eq!(mach.request_port_notification(&body), Ok(Ok(0)));
+        assert_eq!(mach.deallocate_send(TASK_PORT, port), 0);
+        assert!(mach.replies[&receiver].messages.is_empty());
+        assert_eq!(mach.deallocate_send(TASK_PORT, port), 0);
+        let message = &mach.replies[&receiver].messages[0];
+        assert!(message.kernel);
+        assert_eq!(word(&message.bytes, 20), 70);
+        assert_eq!(word(&message.bytes, 32), 1);
+        mach.make_send(port);
+        assert_eq!(mach.deallocate_send(TASK_PORT, port), 0);
+        assert_eq!(mach.replies[&receiver].messages.len(), 1);
     }
 
     #[test]
