@@ -33,6 +33,16 @@ rust-runtime-smoke: $(GUEST) build/workqueue-probe
 	cargo run --manifest-path runtime/Cargo.toml --release -- run $(GUEST)
 	cargo run --manifest-path runtime/Cargo.toml --release -- run build/workqueue-probe
 
+.PHONY: rust-memory-entry-smoke
+rust-memory-entry-smoke: build/memory-entry-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release -- run-firmware \
+		--image $< "$(FIRMWARE_ROOT)" /usr/bin/memory-entry-probe
+
+build/memory-entry-probe: guest/memory-entry-probe.c guest/link/libSystem-vm.tbd | build
+	xcrun clang -target armv7-apple-ios6.0 -isysroot /var/empty -marm -O2 -ffreestanding \
+		-fno-stack-protector -nostdlib -Wno-incompatible-sysroot $^ -o $@
+
 .PHONY: rust-firmware-entry-smoke rust-firmware-render-smoke rust-window-server-smoke rust-settings-touch-smoke
 rust-firmware-entry-smoke:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
@@ -143,6 +153,12 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-photos-persistence-smoke
 firmware-photos-persistence-smoke:
 	uv run --with unicorn==2.1.4 python tests/check_photos_persistence.py --root "$(FIRMWARE_ROOT)" --output build/ios6-photos-persistence
+
+.PHONY: rust-photos-smoke
+rust-photos-smoke:
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example photos-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-photos
 
 .PHONY: firmware-wifi-persistence-smoke
 firmware-wifi-persistence-smoke:

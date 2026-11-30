@@ -10,6 +10,7 @@ mod configd;
 mod installation;
 mod iokit;
 mod local;
+mod memory_entry;
 mod photos;
 mod plist15;
 mod port_notifications;
@@ -141,6 +142,7 @@ pub(crate) struct Mach {
     web_bookmarks: Option<web_bookmarks::WebBookmarks>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
+    memory_entries: HashMap<u32, memory_entry::MemoryEntry>,
     pub(crate) pid: u32,
 }
 
@@ -182,6 +184,7 @@ impl Mach {
             web_bookmarks: None,
             workspace: None,
             photo_proxy: None,
+            memory_entries: HashMap::new(),
             pid: crate::process::PID,
         }
     }
@@ -423,6 +426,11 @@ impl Mach {
             return 0;
         }
         if self.dead_names.remove(&name).is_some() {
+            self.port_notifications_retire(name, false);
+            return 0;
+        }
+        if self.memory_entries.remove(&name).is_some() {
+            self.send_rights.remove(&name);
             self.port_notifications_retire(name, false);
             return 0;
         }
@@ -770,6 +778,7 @@ impl Mach {
         if remaining == 0 {
             table.remove(&port);
             if right == 0 {
+                self.memory_entries.remove(&port);
                 self.iokit.release(port);
                 self.wifi.release(port);
                 self.configd.release(port);
@@ -1021,7 +1030,7 @@ impl Mach {
             || destination == TASK_PORT
                 && matches!(
                     message_id,
-                    MACH_PORT_REQUEST_NOTIFICATION | 3812 | 3814 | 3826 | 4811 | 4813
+                    MACH_PORT_REQUEST_NOTIFICATION | 3812 | 3814 | 3825 | 3826 | 4811 | 4813
                 )
             || destination == NOTIFY_PORT && request_bits & 0x80000000 != 0
             || self.iokit.expects_complex(destination, message_id)
@@ -1167,9 +1176,22 @@ impl Mach {
                 self.post_notification(port, token);
             }
             reply.extend(result.body);
+        } else if route == (TASK_PORT, 3825) {
+            match self.make_memory_entry(body, memory).ok_or(SEND_INVALID_DATA)? {
+                Ok((port, size)) => {
+                    reply_bits |= 0x80000000;
+                    append_port(&mut reply, port, 17);
+                    reply.extend(NDR);
+                    reply.extend(size.to_le_bytes());
+                }
+                Err(status) => {
+                    reply.extend(NDR);
+                    reply.extend(status.to_le_bytes());
+                }
+            }
         } else if destination == TASK_PORT && matches!(message_id, 3812 | 3826 | 4811) {
             reply.extend(NDR);
-            match vm_map(message_id, body, memory, vm).ok_or(SEND_INVALID_DATA)? {
+            match vm_map(self, message_id, body, memory, vm).ok_or(SEND_INVALID_DATA)? {
                 Ok(address) => {
                     reply.extend(0u32.to_le_bytes());
                     reply.extend(address.to_le_bytes());
@@ -1630,7 +1652,13 @@ fn vm_remap(
     Some(vm.remap(memory, request, flags, source, copy != 0))
 }
 
-fn vm_map(id: u32, body: &[u8], memory: &mut Memory, vm: &mut Vm) -> Option<Result<u32, u32>> {
+fn vm_map(
+    mach: &Mach,
+    id: u32,
+    body: &[u8],
+    memory: &mut Memory,
+    vm: &mut Vm,
+) -> Option<Result<u32, u32>> {
     let expected = match id {
         3812 => 60,
         3826 => 64,
@@ -1663,10 +1691,19 @@ fn vm_map(id: u32, body: &[u8], memory: &mut Memory, vm: &mut Vm) -> Option<Resu
         _ => u64_at(52),
     };
     let tail = expected - 16;
-    if word(body, 4) != 0 || offset != 0 || u32_at(tail) > 1 || u32_at(tail + 12) > 2 {
+    let port = word(body, 4);
+    let copy = u32_at(tail);
+    if (port == 0 && offset != 0) || copy > 1 || u32_at(tail + 12) > 2 {
         return Some(Err(KERN_INVALID_ARGUMENT));
     }
-    Some(vm.mach_map(memory, args, [flags, u32_at(tail + 4), u32_at(tail + 8)]))
+    let options = [flags, u32_at(tail + 4), u32_at(tail + 8)];
+    Some(if port == 0 {
+        vm.mach_map(memory, args, options)
+    } else {
+        mach.memory_entry(port)
+            .ok_or(KERN_INVALID_ARGUMENT)
+            .and_then(|entry| entry.map(memory, vm, args, options, offset, copy != 0))
+    })
 }
 
 #[cfg(test)]

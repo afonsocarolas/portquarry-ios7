@@ -270,6 +270,20 @@ impl Files {
         if matches!(command, 0 | 67) {
             return self.duplicate(descriptor, value, command == 67);
         }
+        if matches!(command, 63 | 64) {
+            let descriptor = self.descriptors.get(&descriptor).ok_or(EBADF)?;
+            if command == 63 {
+                return if descriptor.writable_volume {
+                    crate::xattr::protection_class(&descriptor.file)
+                } else {
+                    Err(ENOTSUP)
+                };
+            }
+            if !descriptor.writable_volume {
+                return Err(EROFS);
+            }
+            return crate::xattr::set_protection_class(&descriptor.file, value);
+        }
         if let Some(socket) = self.network_sockets.get(&descriptor) {
             if command == 3 {
                 return Ok(socket.status().get());

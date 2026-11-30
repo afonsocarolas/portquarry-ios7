@@ -3,6 +3,7 @@
 use crate::bsd::{EINVAL, ENOMEM};
 use crate::shared_memory::{Backing, FileView};
 use pqcpu::mem::{Memory, PAGE_SIZE};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
@@ -21,7 +22,16 @@ pub(crate) struct Vm {
 
 struct Purgeable {
     range: Range<u64>,
-    state: u32,
+    state: PurgeableState,
+}
+
+#[derive(Clone)]
+enum PurgeableState {
+    Private(u32),
+    Entry {
+        backing: Rc<Backing>,
+        state: Rc<Cell<u32>>,
+    },
 }
 
 struct SharedView {
@@ -251,6 +261,39 @@ impl Vm {
         Ok(address)
     }
 
+    pub(crate) fn mach_map_backing(
+        &mut self,
+        memory: &mut Memory,
+        request: [u64; 3],
+        options: [u32; 3],
+        backing: Rc<Backing>,
+        offset: u64,
+        copy: bool,
+    ) -> Result<u32, u32> {
+        let length = request[1].checked_next_multiple_of(PAGE).ok_or(4u32)?;
+        let source = backing.pointer_to_view(offset, length).map_err(|_| 4u32)?;
+        let address = self.mach_map(memory, request, options)?;
+        let result = if copy {
+            // The destination is a fresh anonymous mapping and cannot alias the backing.
+            let bytes = unsafe { std::slice::from_raw_parts(source, length as usize) };
+            memory.write_raw(address, bytes).then_some(()).ok_or(1u32)
+        } else {
+            let start = u64::from(address);
+            self.replace_with_view(
+                memory,
+                start..start + length,
+                backing,
+                offset,
+                options[1],
+            )
+        };
+        if let Err(error) = result {
+            let _ = self.deallocate(memory, address, length as u32);
+            return Err(error);
+        }
+        Ok(address)
+    }
+
     pub(crate) fn deallocate(
         &mut self,
         memory: &mut Memory,
@@ -299,7 +342,7 @@ impl Vm {
             if removed.end < range.end {
                 tails.push(Purgeable {
                     range: removed.end..range.end,
-                    state: mapping.state,
+                    state: mapping.state.clone(),
                 });
             }
             range.end = removed.start;
@@ -418,7 +461,7 @@ impl Vm {
         if flags & 2 != 0 && length != 0 {
             self.purgeable.push(Purgeable {
                 range: u64::from(address)..end,
-                state: 0,
+                state: PurgeableState::Private(0),
             });
         }
         0
@@ -439,20 +482,51 @@ impl Vm {
             .iter_mut()
             .find(|mapping| mapping.range.contains(&u64::from(address)))
             .ok_or(4u32)?;
-        let old = mapping.state;
+        let old = match &mapping.state {
+            PurgeableState::Private(state) => *state,
+            PurgeableState::Entry { state, .. } => state.get(),
+        };
         if operation == 0 {
             let state = state & 3;
-            if state == 2 && old != 2 {
-                let zero = [0; PAGE_SIZE as usize];
-                for page in mapping.range.clone().step_by(PAGE_SIZE as usize) {
-                    if !memory.write_raw(page as u32, &zero) {
-                        return Err(1); // KERN_INVALID_ADDRESS
+            let empty = state == 2 && old != 2;
+            match &mut mapping.state {
+                PurgeableState::Private(current) => {
+                    if empty {
+                        let zero = [0; PAGE_SIZE as usize];
+                        for page in mapping.range.clone().step_by(PAGE_SIZE as usize) {
+                            if !memory.write_raw(page as u32, &zero) {
+                                return Err(1); // KERN_INVALID_ADDRESS
+                            }
+                        }
                     }
+                    *current = state;
+                }
+                PurgeableState::Entry {
+                    backing,
+                    state: current,
+                } => {
+                    if empty {
+                        backing.clear();
+                    }
+                    current.set(state);
                 }
             }
-            mapping.state = state;
         }
         Ok(old)
+    }
+
+    pub(crate) fn track_purgeable_entry(
+        &mut self,
+        address: u32,
+        length: u64,
+        backing: Rc<Backing>,
+        state: Rc<Cell<u32>>,
+    ) {
+        let start = u64::from(address);
+        self.purgeable.push(Purgeable {
+            range: start..start + length,
+            state: PurgeableState::Entry { backing, state },
+        });
     }
 
     pub(crate) fn remap(

@@ -224,9 +224,12 @@ final class GuestSession: ObservableObject {
                     Thread.sleep(forTimeInterval: Double(parts.last ?? "1") ?? 1)
                 case "tap":
                     let point = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
-                    guard point.count == 2 else { continue }
+                    guard point.count == 2 || point.count == 3 else { continue }
+                    // A third value holds the test touch for that many milliseconds.
+                    let hold = point.count == 3 ? Double(point[2]) / 1000 : 0.15
+                    guard (0...10).contains(hold) else { continue }
                     touch("down", point[0], point[1])
-                    Thread.sleep(forTimeInterval: 0.15)
+                    Thread.sleep(forTimeInterval: hold)
                     touch("up", point[0], point[1])
                 case "swipe":
                     // swipe:x1,y1,x2,y2 drags in a straight line, as when sliding to unlock.

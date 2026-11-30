@@ -1,4 +1,7 @@
-use super::{xpc, Mach, HEADER_SIZE, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT};
+use super::{
+    memory_entry::MemoryEntry, xpc, Mach, HEADER_SIZE, SEND_INVALID_DATA, SEND_INVALID_DEST,
+    SEND_TIMED_OUT, TASK_PORT,
+};
 use crate::macho::word;
 use crate::vm::Vm;
 use pqcpu::mem::Memory;
@@ -18,9 +21,29 @@ enum Request {
     Message {
         channel: u32,
         reply: Option<u32>,
-        body: Vec<u8>,
-        out_of_line: bool,
+        payload: Payload,
     },
+}
+
+enum Payload {
+    Inline(Vec<u8>),
+    OutOfLine(Vec<u8>),
+    WithEntries(Vec<u8>, Vec<MemoryEntry>),
+}
+
+impl Payload {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Inline(body) | Self::OutOfLine(body) => body.len(),
+            Self::WithEntries(body, entries) => {
+                body.len()
+                    + entries
+                        .iter()
+                        .map(|entry| entry.size as usize)
+                        .sum::<usize>()
+            }
+        }
+    }
 }
 
 impl Request {
@@ -33,7 +56,7 @@ impl Request {
     fn bytes(&self) -> usize {
         match self {
             Self::Connect(_) => 0,
-            Self::Message { body, .. } => body.len(),
+            Self::Message { payload, .. } => payload.bytes(),
         }
     }
 }
@@ -121,15 +144,14 @@ impl Mach {
             (0x1513, port) if self.replies.contains_key(&port) => Some(port),
             _ => return Err(INVALID_REPLY),
         };
-        let out_of_line = bits & 0x80000000 != 0;
         let queued = proxy.pending.iter().map(Request::bytes).sum::<usize>();
-        let body = if out_of_line {
-            if data.len() != 16
-                || word(data, 0) != 1
-                || data[15] != 1
-                || data[12] > 1
-                || data[13] > 1
-            {
+        let payload = if bits & 0x80000000 == 0 {
+            if queued + data.len() > MAX_PENDING_BYTES || !dictionary(data, MAX_INLINE, true) {
+                return Err(SEND_INVALID_DATA);
+            }
+            Payload::Inline(data.to_vec())
+        } else if data.len() == 16 && data[15] == 1 {
+            if word(data, 0) != 1 || data[15] != 1 || data[12] > 1 || data[13] > 1 {
                 return Err(SEND_INVALID_DATA);
             }
             let size = word(data, 8) as usize;
@@ -148,12 +170,9 @@ impl Mach {
             if data[12] == 1 {
                 vm.mach_deallocate(memory, u64::from(address), size as u64);
             }
-            body
+            Payload::OutOfLine(body)
         } else {
-            if queued + data.len() > MAX_PENDING_BYTES || !dictionary(data, MAX_INLINE, true) {
-                return Err(SEND_INVALID_DATA);
-            }
-            data.to_vec()
+            self.photo_memory_payload(data, queued)?
         };
         self.photo_proxy
             .as_mut()
@@ -162,10 +181,43 @@ impl Mach {
             .push_back(Request::Message {
                 channel: destination,
                 reply,
-                body,
-                out_of_line,
+                payload,
             });
         Ok(())
+    }
+
+    fn photo_memory_payload(&mut self, data: &[u8], queued: usize) -> Result<Payload, u32> {
+        if data.len() < 4 {
+            return Err(SEND_INVALID_DATA);
+        }
+        let count = word(data, 0) as usize;
+        if !(1..=8).contains(&count) || data.len() < 4 + 12 * count {
+            return Err(SEND_INVALID_DATA);
+        }
+        let (descriptors, body) = data[4..].split_at(12 * count);
+        if !dictionary(body, MAX_INLINE, true) {
+            return Err(SEND_INVALID_DATA);
+        }
+        let mut names = Vec::with_capacity(count);
+        let mut entries = Vec::with_capacity(count);
+        let mut total = queued + body.len();
+        for descriptor in descriptors.as_chunks::<12>().0 {
+            let name = word(descriptor, 0);
+            if descriptor[10..12] != [17, 0] || names.contains(&name) {
+                return Err(SEND_INVALID_DATA);
+            }
+            let entry = self.memory_entry(name).ok_or(SEND_INVALID_DATA)?;
+            total += entry.size as usize;
+            if total > MAX_PENDING_BYTES {
+                return Err(SEND_TIMED_OUT);
+            }
+            names.push(name);
+            entries.push(entry.clone());
+        }
+        for name in names {
+            self.deallocate_send(TASK_PORT, name);
+        }
+        Ok(Payload::WithEntries(body.to_vec(), entries))
     }
 
     fn room_for_photo_message(&self, name: u32) -> bool {
@@ -255,12 +307,7 @@ impl PhotoRelay {
                     self.channels.insert(channel, ports);
                 }
                 Request::Connect(_) => (),
-                Request::Message {
-                    reply,
-                    body,
-                    out_of_line,
-                    ..
-                } => {
+                Request::Message { reply, payload, .. } => {
                     if let Some(reply) = reply {
                         if !client.replies.contains_key(&reply) {
                             continue;
@@ -274,15 +321,7 @@ impl PhotoRelay {
                         } else {
                             0
                         };
-                        match forward(
-                            daemon,
-                            memory,
-                            vm,
-                            destination,
-                            remote_reply,
-                            &body,
-                            out_of_line,
-                        ) {
+                        match forward(daemon, memory, vm, destination, remote_reply, payload) {
                             Ok(()) => {
                                 daemon.stamp_photo_message(destination, client.pid);
                                 if let Some(reply) = reply {
@@ -385,23 +424,45 @@ fn forward(
     vm: &mut Vm,
     destination: u32,
     reply: u32,
-    body: &[u8],
-    out_of_line: bool,
+    payload: Payload,
 ) -> Result<(), u32> {
-    let (address, size, complex, payload) = if out_of_line {
-        let size = body.len() as u32;
-        let address = vm.allocate(memory, size, 3)?;
-        if !memory.write_raw(address, body) {
-            let _ = vm.deallocate(memory, address, size);
-            return Err(SEND_INVALID_DATA);
+    let mut mapped = None;
+    let mut names = Vec::new();
+    let (complex, payload) = match payload {
+        Payload::Inline(body) => (0, body),
+        Payload::OutOfLine(body) => {
+            let size = body.len() as u32;
+            let address = vm.allocate(memory, size, 3)?;
+            if !memory.write_raw(address, &body) {
+                let _ = vm.deallocate(memory, address, size);
+                return Err(SEND_INVALID_DATA);
+            }
+            let transfer: Vec<_> = [1, address, size, 0x01000101]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            mapped = Some((address, size));
+            (0x80000000, transfer)
         }
-        let transfer: Vec<_> = [1, address, size, 0x01000101]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        (address, size, 0x80000000, transfer)
-    } else {
-        (0, 0, 0, body.to_vec())
+        Payload::WithEntries(body, entries) => {
+            let mut transfer = Vec::from((entries.len() as u32).to_le_bytes());
+            for entry in entries {
+                let name = match daemon.register_memory_entry(entry) {
+                    Ok(name) => name,
+                    Err(error) => {
+                        for name in names {
+                            daemon.deallocate_send(TASK_PORT, name);
+                        }
+                        return Err(error);
+                    }
+                };
+                names.push(name);
+                transfer.extend(name.to_le_bytes());
+                transfer.extend([0, 0, 0, 0, 0, 0, 17, 0]);
+            }
+            transfer.extend(body);
+            (0x80000000, transfer)
+        }
     };
     let bits = if reply == 0 { 0x13 } else { 0x1513 };
     let mut packet: Vec<_> = [
@@ -417,8 +478,82 @@ fn forward(
     .collect();
     packet.extend(payload);
     let sent = daemon.send_local(&packet, memory, vm);
-    if sent.is_err() && out_of_line {
-        let _ = vm.deallocate(memory, address, size);
+    if sent.is_err() {
+        if let Some((address, size)) = mapped {
+            let _ = vm.deallocate(memory, address, size);
+        }
+        for name in names {
+            daemon.deallocate_send(TASK_PORT, name);
+        }
     }
     sent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn photo_memory_entries_move_to_the_daemon_and_outlive_the_clients_mapping() {
+        let source = 0x4000u32;
+        let mut memory = Memory::new();
+        assert!(memory.map(source, 4096, 3));
+        assert!(memory.write_raw(source + 32, b"image-data"));
+        let mut client = Mach::new(true);
+        let mut request = Vec::new();
+        super::super::append_port(&mut request, 0, 19);
+        request.extend(super::super::NDR);
+        request.extend(10u64.to_le_bytes());
+        request.extend(u64::from(source + 32).to_le_bytes());
+        request.extend(1u32.to_le_bytes());
+        let (port, size) = client
+            .make_memory_entry(&request, &memory)
+            .unwrap()
+            .unwrap();
+        assert_eq!(size, 4096);
+        assert!(memory.unmap(source, 4096));
+
+        let dictionary = xpc::message(&[]);
+        let payload = |ports: &[u32]| {
+            let mut message = Vec::from((ports.len() as u32).to_le_bytes());
+            for port in ports {
+                message.extend(port.to_le_bytes());
+                message.extend([0, 0, 0, 0, 0, 0, 17, 0]);
+            }
+            message.extend(&dictionary);
+            message
+        };
+        assert!(matches!(
+            client.photo_memory_payload(&payload(&[port, port]), 0),
+            Err(SEND_INVALID_DATA)
+        ));
+        assert!(client.memory_entry(port).is_some());
+        let transfer = client.photo_memory_payload(&payload(&[port]), 0).unwrap();
+        assert!(client.memory_entry(port).is_none());
+
+        let mut daemon = Mach::new(true);
+        let destination = daemon.allocate_receive().unwrap();
+        daemon.issue_send(destination);
+        let mut memory = Memory::new();
+        let mut vm = Vm::default();
+        forward(&mut daemon, &mut memory, &mut vm, destination, 0, transfer).unwrap();
+        let packet = &daemon.replies[&destination].messages[0].bytes;
+        assert_eq!(word(packet, 0), 0x80001100);
+        assert_eq!(word(packet, 24), 1);
+        assert_eq!(&packet[40..], &dictionary);
+        let received = word(packet, 28);
+        let entry = daemon.memory_entry(received).unwrap();
+        let shared = entry
+            .map(&mut memory, &mut vm, [0, size, 0], [1, 3, 3], 0, false)
+            .unwrap();
+        let copy = entry
+            .map(&mut memory, &mut vm, [0, size, 0], [1, 1, 1], 0, true)
+            .unwrap();
+        assert_eq!(daemon.deallocate_send(TASK_PORT, received), 0);
+        assert!(daemon.memory_entry(received).is_none());
+        assert!(memory.write_raw(shared + 32, b"new"));
+        let mut bytes = [0; 10];
+        assert!(memory.read_raw(copy + 32, &mut bytes));
+        assert_eq!(&bytes, b"image-data");
+    }
 }

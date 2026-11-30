@@ -1,7 +1,7 @@
 use crate::bsd::{errno, EBUSY, EINVAL, ENOENT, ENOMEM};
 use crate::file_lock::Key;
 use crate::vm::MEMORY_SIZE;
-use pqcpu::mem::PAGE_SIZE;
+use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
@@ -83,6 +83,26 @@ impl FileMappings {
 }
 
 impl Backing {
+    pub(crate) fn zeroed(length: u64) -> Result<Rc<Self>, u32> {
+        Self::allocate(length).map(Rc::new)
+    }
+
+    pub(crate) fn from_guest(memory: &Memory, address: u32, length: u64) -> Result<Rc<Self>, u32> {
+        let backing = Self::allocate(length).map_err(|_| 3u32)?;
+        // The new allocation has no aliases until it is registered with the guest VM.
+        let contents = unsafe { std::slice::from_raw_parts_mut(backing.address.as_ptr(), length as usize) };
+        if !memory.read_raw(address, contents) {
+            return Err(1);
+        }
+        Ok(Rc::new(backing))
+    }
+
+    pub(crate) fn clear(&self) {
+        // The VM clears anonymous purgeable backing while the guest CPUs are stopped.
+        debug_assert!(self.file.is_none());
+        unsafe { ptr::write_bytes(self.address.as_ptr(), 0, self.length as usize) };
+    }
+
     fn allocate(length: u64) -> Result<Self, u32> {
         if length == 0 {
             return Err(EINVAL);
