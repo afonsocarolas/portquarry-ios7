@@ -1,8 +1,8 @@
 # PortQuarry
 
-PortQuarry 是一个早期 iOS 用户态模拟实验。在 Apple Silicon 上，通过 Unicorn 执行 iPhone 4（GSM）的 ARM 用户态程序，复用原版固件的 `dyld` 和共享缓存。Python 实现启动栈、部分 Darwin BSD 调用、Mach 端口和系统服务消息。iOS 5.0（9A334）提供可操作的锁屏和主屏，iOS 6.0（10A403）正在接入。
+PortQuarry 在 ARM64 宿主上运行 iPhone 4（GSM）的 iOS 用户态程序，使用原版固件的 `dyld`、共享缓存和应用。Rust 实现 ARMv7 解释器、Darwin BSD 调用、Mach 端口和来宾系统服务的兼容层。Android APK 和纯 Rust iOS 构建使用这套运行时启动 iOS 6.0（10A403）。
 
-除 Unicorn 外，仓库自带一个 Rust 写的 ARMv7 解释器，不依赖 JIT。它让同一套内核层运行在 iOS 应用里：原版 iOS 6「设置」和 Flappy Bird 已在实体 iPhone 14 和 iOS 模拟器中运行。iOS 应用自带一个本项目原创、从源码构建的 iOS 6 小游戏 [BuzzBee](games/buzzbee/README.md)。详见 [ARMv7 解释器](docs/interpreter.md) 和 [iOS 应用](docs/ios-app.md)。
+ARMv7 解释器无需 JIT。两端都内置本项目从源码构建的 iOS 6 小游戏 BuzzBee。旧 Python 运行时仍服务于常规 iOS 兼容构建和部分桌面测试，也覆盖 iOS 5.0（9A334）的锁屏和主屏。详见 [BuzzBee](games/buzzbee/README.md)、[ARMv7 解释器](docs/interpreter.md) 和 [iOS 应用](docs/ios-app.md)。
 
 ## 新用户：在 iPhone 或 iPad 上运行起来
 
@@ -90,7 +90,7 @@ SpringBoard、launchd 和各应用分别运行在独立的来宾进程环境里�
 | 通讯录提示「此应用无权访问通讯录」 | 固件自带的通讯录类应用获得通讯录授权（`guest_photo_privacy.py`） |
 | 邮件启动即崩溃 | 允许应用登记以自己的包标识命名的服务；邮件固定带上虚拟网络和网络配置存储（`system_app.py`） |
 | 解锁后 SpringBoard 在后台自动启动邮件，把它当成了前台应用 | 后台挂起式的启动请求一律回报失败（`guest_workspace.py`） |
-| 相机启动后退出，没有取景画面，也拍不了照 | 相机和「照片」一样与原版图库守护进程一起运行；宿主提供画面，来宾在自己的主线程上被告知预览已开始并把画面放进取景层；快门改为把当前画面交给原版图库保存（`guest_camera.py`）。为此内核层补了：对已有内存创建内存对象、把大消息和内存对象转交给图库守护进程、`link()`、扩展属性、`open()` 的加锁标志、带地址提示的 `mmap`、映射到文件末页的共享映射 |
+| 相机启动后退出，没有取景画面，也拍不了照 | Rust 在来宾相机的主线程上安装 IOSurface 取景层，接入 iOS 和 Android 的宿主画面。快门把当前帧交给来宾 UIKit 编码，原版 `assetsd` 保存 JPEG 并登记照片库。用 `make camera-smoke FIRMWARE_ROOT=…` 验证取景、保存和重开相机胶卷。 |
 
 ## 反馈
 
@@ -251,4 +251,4 @@ REA 静态证据 `ev_056ea5746fdc214b207cb200a1ee947a213d5bdd8a9701ee98dfdb2c691
 
 ## 许可证
 
-PortQuarry 的源码以 [Apache License 2.0](LICENSE) 发布，包括 ARMv7 解释器、内核层、iOS 应用和 BuzzBee。iOS 应用内附带的 CPython 及其依赖库（OpenSSL、libffi、mpdecimal、bzip2、XZ、Zstandard）各有自己的许可证，版本和全文见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)，也随应用一起分发。iOS 6 固件属于 Apple，不随本项目分发，由应用从 Apple 的服务器下载。
+PortQuarry 的源码以 [Apache License 2.0](LICENSE) 发布，包括 ARMv7 解释器、内核层、移动应用和 BuzzBee。包含 CPython 的 iOS 兼容构建也会分发 CPython 及其依赖的许可证，版本和全文见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)。iOS 6 固件属于 Apple，用户单独获取并导入。

@@ -25,7 +25,7 @@ enum FrameSource {
 
 struct Foreground {
     process: Process,
-    startup_deadline: Option<Instant>,
+    startup_remaining: Option<Duration>,
     snapshot: Option<DisplayFrame>,
 }
 
@@ -83,7 +83,8 @@ impl GuestSession {
     ) -> io::Result<Self> {
         let firmware = Self::mount_firmware(firmware_root, data, network)?;
         let executable = firmware.application_executable(identifier)?;
-        let mut session = Self::launch(firmware, &executable, Vec::new(), FrameSource::UIKit, false)?;
+        let mut session =
+            Self::launch(firmware, &executable, Vec::new(), FrameSource::UIKit, false)?;
         if let Some(url) = url {
             session.process.queue_open_url(url)?;
         }
@@ -192,6 +193,30 @@ impl GuestSession {
             .queue_touch(phase, x, y)
     }
 
+    pub fn wants_camera(&self) -> bool {
+        self.returning_home.is_none()
+            && self
+                .foreground
+                .as_ref()
+                .map(|app| &app.process)
+                .unwrap_or(&self.process)
+                .wants_camera()
+    }
+
+    pub fn camera_frame(&mut self, pixels: Option<&[u8]>) -> bool {
+        let process = self
+            .foreground
+            .as_mut()
+            .map(|app| &mut app.process)
+            .unwrap_or(&mut self.process);
+        if let Some(pixels) = pixels {
+            process.offer_camera_frame(pixels)
+        } else {
+            process.clear_camera_frame();
+            true
+        }
+    }
+
     pub fn return_home(&mut self) -> io::Result<bool> {
         let Some(app) = self.foreground.as_mut() else {
             if self.home {
@@ -199,7 +224,7 @@ impl GuestSession {
             }
             return Ok(self.home);
         };
-        if app.startup_deadline.is_some() {
+        if app.startup_remaining.is_some() {
             self.process
                 .finish_workspace_launch(&mut app.process, false)?;
             self.foreground = None;
@@ -233,7 +258,7 @@ impl GuestSession {
             }
             frame
         } else if let Some(app) = self.foreground.as_mut() {
-            if app.startup_deadline.is_none() {
+            if app.startup_remaining.is_none() {
                 match self.process.run_to_uikit_frame(
                     HOME_BUDGET,
                     timeout.min(Duration::from_millis(2)),
@@ -251,6 +276,7 @@ impl GuestSession {
             } else {
                 Process::run_to_uikit_frame
             };
+            let render_start = Instant::now();
             let frame = capture(
                 &mut app.process,
                 GUEST_BUDGET,
@@ -261,7 +287,7 @@ impl GuestSession {
             );
             match &frame {
                 Ok(_) => {
-                    if app.startup_deadline.take().is_some() {
+                    if app.startup_remaining.take().is_some() {
                         self.process
                             .finish_workspace_launch(&mut app.process, true)?;
                     }
@@ -269,10 +295,14 @@ impl GuestSession {
                 Err(error)
                     if error.kind() == io::ErrorKind::TimedOut
                         && app
-                            .startup_deadline
-                            .is_none_or(|deadline| Instant::now() < deadline) =>
+                            .startup_remaining
+                            .is_none_or(|remaining| remaining > render_start.elapsed()) =>
                 {
-                    ()
+                    // The Android permission dialog and backgrounding pause this worker.
+                    // Only time spent running the guest counts toward workspace startup.
+                    if let Some(remaining) = &mut app.startup_remaining {
+                        *remaining = remaining.saturating_sub(render_start.elapsed());
+                    }
                 }
                 Err(error) => {
                     #[cfg(target_os = "android")]
@@ -300,14 +330,22 @@ impl GuestSession {
             )
         };
         if self.foreground.is_none() {
+            let mut diagnostics = Vec::new();
             self.foreground = self
                 .process
-                .open_workspace_application(&mut io::stderr())?
+                .open_workspace_application(&mut diagnostics)?
                 .map(|process| Foreground {
                     process,
-                    startup_deadline: Some(Instant::now() + Duration::from_secs(25)),
+                    startup_remaining: Some(Duration::from_secs(25)),
                     snapshot: None,
                 });
+            if !diagnostics.is_empty() {
+                let message = String::from_utf8_lossy(&diagnostics);
+                #[cfg(target_os = "android")]
+                crate::jni::log_guest_error(message.trim_end());
+                #[cfg(not(target_os = "android"))]
+                eprint!("{message}");
+            }
         }
         match output {
             Ok(frame) => {

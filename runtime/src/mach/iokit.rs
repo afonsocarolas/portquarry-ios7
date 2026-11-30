@@ -115,6 +115,14 @@ impl Mach {
         self.iokit.surfaces.snapshot(surface, frame, vm, memory)
     }
 
+    pub(crate) fn camera_preview_surface(
+        &mut self,
+        vm: &mut Vm,
+        memory: &mut Memory,
+    ) -> Result<(u32, u32), u32> {
+        self.iokit.surfaces.preview(vm, memory)
+    }
+
     pub(crate) fn install_backboard_display(&mut self) -> Option<()> {
         let port = self.allocate_name()?;
         let check_in = self.allocate_name()?;

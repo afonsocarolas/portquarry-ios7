@@ -19,14 +19,20 @@ const PHOTOS_SHA256: &str = "0f8ee34d952491514437b7463a9d3410f065ece26ad954a831f
 const SETTINGS: &[u8] = b"/Applications/Preferences.app/Preferences";
 const SETTINGS_SHA256: &str = "099154cdbc65d7b7f590400fe451ae5652bb5fd036329351e87d9d0370156e06";
 
+#[derive(Clone, Copy)]
 pub(crate) enum Client {
     Photos,
+    Camera,
     Settings,
 }
 
 pub(crate) fn client(program: &[u8], image: &[u8]) -> Option<Client> {
     let (client, expected) = match program {
         PHOTOS => (Client::Photos, PHOTOS_SHA256),
+        b"/Applications/Camera.app/Camera" => (
+            Client::Camera,
+            "8c006a0c5fa70f72c1a50776a322115ed763c1fb7b0f0af38ef14cc767f45e8d",
+        ),
         SETTINGS => (Client::Settings, SETTINGS_SHA256),
         _ => return None,
     };

@@ -211,6 +211,27 @@ impl Surfaces {
         Ok(identifier)
     }
 
+    pub(super) fn preview(
+        &mut self,
+        vm: &mut Vm,
+        memory: &mut Memory,
+    ) -> Result<(u32, u32), u32> {
+        let (width, height) = (crate::camera::WIDTH as u32, crate::camera::HEIGHT as u32);
+        let id = self.allocate(
+            Layout {
+                width,
+                height,
+                stride: width * 4,
+                element: 4,
+                format: BGRA,
+                size: width * height * 4,
+            },
+            vm,
+            memory,
+        )?;
+        Ok((id, self.entries[&id].address))
+    }
+
     pub(super) fn read_rgb(
         &self,
         identifier: u32,

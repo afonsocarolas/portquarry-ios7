@@ -19,6 +19,7 @@ final class RustGuest {
     private var touches: [Touch] = []
     private var stopping = false
     private var returningHome = false
+    private var cameraEnabled = true
     private let frame: (UnsafeRawPointer, Int, Int) -> Void
 
     init(frame: @escaping (UnsafeRawPointer, Int, Int) -> Void) {
@@ -66,6 +67,12 @@ final class RustGuest {
         lock.unlock()
     }
 
+    func setCameraEnabled(_ enabled: Bool) {
+        lock.lock()
+        cameraEnabled = enabled
+        lock.unlock()
+    }
+
     private func run(firmware: URL, data: URL, legacyData: URL, source: Source) -> String? {
         var error = [CChar](repeating: 0, count: 512)
         let files = FileManager.default
@@ -103,16 +110,41 @@ final class RustGuest {
             Unmanaged<RustGuest>.fromOpaque(context).takeUnretainedValue().frame(pixels, Int(width), Int(height))
         }
         var firstFrame = true
+        var cameraPixels: [UInt8] = []
+        var nextCameraFrame = TimeInterval.zero
+        defer {
+            if !cameraPixels.isEmpty { CameraFeed.shared.stop() }
+        }
         while true {
             lock.lock()
             let stop = stopping
             let home = returningHome
+            let allowCamera = cameraEnabled
             returningHome = false
             let input = touches
             touches.removeAll(keepingCapacity: true)
             lock.unlock()
             if stop { return nil }
             if home { _ = pq_guest_return_home() }
+            if allowCamera && pq_guest_wants_camera() {
+                if cameraPixels.isEmpty {
+                    cameraPixels = [UInt8](repeating: 0, count: CameraFeed.width * CameraFeed.height * 4)
+                    nextCameraFrame = 0
+                }
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= nextCameraFrame {
+                    nextCameraFrame = now + 0.1
+                    cameraPixels.withUnsafeMutableBufferPointer { pixels in
+                        guard let base = pixels.baseAddress,
+                              CameraFeed.shared.copy(into: base, capacity: pixels.count) else { return }
+                        _ = pq_guest_camera_frame(base, pixels.count)
+                    }
+                }
+            } else if !cameraPixels.isEmpty {
+                CameraFeed.shared.stop()
+                _ = pq_guest_camera_frame(nil, 0)
+                cameraPixels.removeAll()
+            }
             for touch in input {
                 _ = pq_guest_touch(touch.phase, touch.x, touch.y)
             }

@@ -235,10 +235,13 @@ native-spans-check: cpu
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_native_spans.py --root "$(FIRMWARE_ROOT)"
 
-# The original Camera with the host's picture; on the interpreter, which carries the late hooks.
-camera-smoke: cpu | build
-	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
-	PYTHONPATH="$(INTERPRETER_PATH):tests" uv run python tests/check_camera.py --root "$(FIRMWARE_ROOT)" --output build/ios6-camera
+# The original Camera saves a picture through the original assetsd.
+.PHONY: camera-smoke rust-camera-smoke
+rust-camera-smoke: camera-smoke
+camera-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the iPhone 4 GSM iOS 6.0 firmware root" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example camera-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-camera
 
 settings-wifi-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }

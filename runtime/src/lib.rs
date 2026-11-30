@@ -1,5 +1,6 @@
 mod brightness;
 mod bsd;
+mod camera;
 mod checkpoint;
 mod data_volume;
 mod dns;
@@ -32,6 +33,7 @@ mod workspace_snapshot;
 mod xattr;
 
 pub use checkpoint::prepare_photo_device;
+pub use camera::{FRAME_BYTES as CAMERA_FRAME_BYTES, HEIGHT as CAMERA_HEIGHT, WIDTH as CAMERA_WIDTH};
 pub use firmware::Firmware;
 pub use input::TouchPhase;
 pub use launch_services::prepare_launch_services;

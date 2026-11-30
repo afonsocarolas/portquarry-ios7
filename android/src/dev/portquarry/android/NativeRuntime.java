@@ -1,6 +1,7 @@
 package dev.portquarry.android;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 
 final class NativeRuntime {
     static {
@@ -19,6 +20,12 @@ final class NativeRuntime {
     static native void nativeOpenHome(String firmwareRoot, String archive, String scratch, String data) throws IOException;
     static native int[] nativeRender(int timeoutMillis) throws IOException;
     static native void nativeTouch(int phase, float x, float y);
+    static native boolean nativeWantsCamera();
+    static native void nativeCameraFrame(int width, int height, int rotation,
+                                         ByteBuffer y, int yRow, int yPixel,
+                                         ByteBuffer u, int uRow, int uPixel,
+                                         ByteBuffer v, int vRow, int vPixel);
+    static native void nativeClearCamera();
     static native boolean nativeReturnHome() throws IOException;
     static native void nativeClose();
 }

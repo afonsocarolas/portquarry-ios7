@@ -327,6 +327,34 @@ extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32) -> bool {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_wants_camera() -> bool {
+    SESSION.with(|session| {
+        session
+            .borrow()
+            .as_ref()
+            .is_some_and(GuestSession::wants_camera)
+    })
+}
+
+#[no_mangle]
+unsafe extern "C" fn pq_guest_camera_frame(pixels: *const u8, count: usize) -> bool {
+    if !pixels.is_null() && count != portquarry_runtime::CAMERA_FRAME_BYTES {
+        return false;
+    }
+    let pixels = if pixels.is_null() {
+        None
+    } else {
+        Some(slice::from_raw_parts(pixels, count))
+    };
+    SESSION.with(|session| {
+        session
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|guest| guest.camera_frame(pixels))
+    })
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_return_home() -> bool {
     SESSION.with(|session| {
         session

@@ -14,6 +14,7 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     private var latest = [UInt8](repeating: 0, count: CameraFeed.width * CameraFeed.height * 4)
     private var fresh = false
     private var state = State.idle
+    private var generation = 0
 
     /// Copies the newest frame into `target` if there is one the guest has not seen. The first
     /// call starts the camera, which is when iOS asks the user for permission.
@@ -22,8 +23,9 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         defer { lock.unlock() }
         if state == .idle {
             state = .starting
+            let request = generation
             AVCaptureDevice.requestAccess(for: .video) { granted in
-                self.queue.async { self.configure(granted: granted) }
+                self.queue.async { self.configure(granted: granted, request: request) }
             }
         }
         guard fresh, capacity >= latest.count else { return false }
@@ -33,20 +35,25 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 
     func stop() {
+        lock.lock()
+        generation += 1
+        state = .idle
+        fresh = false
         queue.async {
             if self.session.isRunning { self.session.stopRunning() }
-            self.lock.lock()
-            if self.state == .running { self.state = .idle }
-            self.fresh = false
-            self.lock.unlock()
         }
+        lock.unlock()
     }
 
-    private func configure(granted: Bool) {
+    private func configure(granted: Bool, request: Int) {
+        lock.lock()
+        let active = request == generation
+        lock.unlock()
+        guard active else { return }
         var ready = false
         defer {
             lock.lock()
-            state = ready ? .running : .unavailable
+            if request == generation { state = ready ? .running : .unavailable }
             lock.unlock()
         }
         // For unattended checks: PQ_CAMERA=front picks the camera facing the user and PQ_CAMERA=torch
@@ -91,12 +98,13 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         let rows = min(CVPixelBufferGetHeight(pixels), Self.height)
         let bytes = min(CVPixelBufferGetWidth(pixels), Self.width) * 4
         lock.lock()
+        defer { lock.unlock() }
+        guard state == .running else { return }
         latest.withUnsafeMutableBytes { target in
             for row in 0..<rows {
                 memcpy(target.baseAddress! + row * Self.width * 4, base + row * stride, bytes)
             }
         }
         fresh = true
-        lock.unlock()
     }
 }

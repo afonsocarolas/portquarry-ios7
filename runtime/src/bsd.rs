@@ -1636,6 +1636,9 @@ pub(crate) fn errno(error: io::Error) -> u32 {
     if error.raw_os_error() == Some(libc::ELOOP) {
         return 62;
     }
+    if error.raw_os_error() == Some(libc::EXDEV) {
+        return 18;
+    }
     match error.kind() {
         io::ErrorKind::NotFound => ENOENT,
         io::ErrorKind::PermissionDenied => 13,
@@ -1651,6 +1654,23 @@ pub(crate) fn errno(error: io::Error) -> u32 {
         io::ErrorKind::OutOfMemory => ENOMEM,
         _ => EIO,
     }
+}
+
+pub(crate) fn link(
+    memory: &Memory,
+    firmware: Option<&Firmware>,
+    source: u32,
+    target: u32,
+) -> BsdResult {
+    let source = guest_path(memory, source)?;
+    let target = guest_path(memory, target)?;
+    let firmware = firmware.ok_or(ENOENT)?;
+    let source = firmware.writable(&source, true).map_err(errno)?;
+    let target = firmware.writable(&target, false).map_err(errno)?;
+    if source.metadata().map_err(errno)?.is_dir() {
+        return Err(EPERM);
+    }
+    fs::hard_link(source, target).map(|()| 0).map_err(errno)
 }
 
 pub(crate) fn unlink(memory: &Memory, firmware: Option<&Firmware>, pointer: u32) -> BsdResult {

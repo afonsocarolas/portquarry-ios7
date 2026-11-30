@@ -77,6 +77,7 @@ final class GuestSession: ObservableObject {
     /// The app has left the screen. If it stays away for `delay` seconds, the Home screen session
     /// closes the guest's apps, saves SpringBoard and stands still; coming back sooner changes nothing.
     func putAway(after delay: TimeInterval = 10) {
+        rustGuest?.setCameraEnabled(false)
         guard homeCanBeSaved, case .running = phase, awayTask == .invalid else { return }
         awayTask = UIApplication.shared.beginBackgroundTask(withName: "Save the Home screen") { [weak self] in
             self?.endAwayTask()
@@ -90,6 +91,7 @@ final class GuestSession: ObservableObject {
 
     /// The app is back: the guest runs on, and what was saved no longer describes it.
     func takeUp() {
+        rustGuest?.setCameraEnabled(true)
         guard homeCanBeSaved else { return }
         awayWork?.cancel()
         awayWork = nil

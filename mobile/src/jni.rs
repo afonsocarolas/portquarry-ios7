@@ -1,8 +1,8 @@
 use crate::{install_firmware, ipsw, GuestSession, InstallStage};
-use jni::objects::{JClass, JObject, JString, JValue};
+use jni::objects::{JByteBuffer, JClass, JObject, JString, JValue};
 use jni::sys::{jfloat, jint, jintArray};
 use jni::JNIEnv;
-use portquarry_runtime::TouchPhase;
+use portquarry_runtime::{TouchPhase, CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 thread_local! {
     static SESSION: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
+    static CAMERA_PIXELS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
 #[link(name = "log")]
@@ -174,6 +175,156 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTouch(
     SESSION.with(|session| {
         if let Some(guest) = session.borrow_mut().as_mut() {
             guest.touch(phase, x, y);
+        }
+    });
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeWantsCamera(
+    _: JNIEnv,
+    _: JClass,
+) -> jni::sys::jboolean {
+    SESSION.with(|session| {
+        session
+            .borrow()
+            .as_ref()
+            .is_some_and(GuestSession::wants_camera)
+            .into()
+    })
+}
+
+struct CameraPlane<'image> {
+    bytes: &'image [u8],
+    row: usize,
+    pixel: usize,
+}
+
+impl<'image> CameraPlane<'image> {
+    fn read(
+        env: &JNIEnv,
+        buffer: &'image JByteBuffer,
+        rows: usize,
+        columns: usize,
+        row: jint,
+        pixel: jint,
+    ) -> Option<Self> {
+        let row = usize::try_from(row).ok().filter(|&value| value != 0)?;
+        let pixel = usize::try_from(pixel).ok().filter(|&value| value != 0)?;
+        let last = (rows - 1)
+            .checked_mul(row)?
+            .checked_add((columns - 1).checked_mul(pixel)?)?;
+        let required = last.checked_add(1)?;
+        if env.get_direct_buffer_capacity(buffer).ok()? < required {
+            return None;
+        }
+        let ptr = env.get_direct_buffer_address(buffer).ok()?;
+        // The Java Image holds the direct buffers until this JNI call returns.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, required) };
+        Some(Self { bytes, row, pixel })
+    }
+
+    fn sample(&self, x: usize, y: usize) -> i32 {
+        i32::from(self.bytes[y * self.row + x * self.pixel])
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeCameraFrame(
+    env: JNIEnv,
+    _: JClass,
+    width: jint,
+    height: jint,
+    rotation: jint,
+    y: JByteBuffer,
+    y_row: jint,
+    y_pixel: jint,
+    u: JByteBuffer,
+    u_row: jint,
+    u_pixel: jint,
+    v: JByteBuffer,
+    v_row: jint,
+    v_pixel: jint,
+) {
+    if !(2..=8192).contains(&width) || !(2..=8192).contains(&height) {
+        return;
+    }
+    let (width, height) = (width as usize, height as usize);
+    let (chroma_width, chroma_height) = (width.div_ceil(2), height.div_ceil(2));
+    let (Some(y), Some(u), Some(v)) = (
+        CameraPlane::read(&env, &y, height, width, y_row, y_pixel),
+        CameraPlane::read(&env, &u, chroma_height, chroma_width, u_row, u_pixel),
+        CameraPlane::read(&env, &v, chroma_height, chroma_width, v_row, v_pixel),
+    ) else {
+        return;
+    };
+    SESSION.with(|session| {
+        let mut session = session.borrow_mut();
+        let Some(guest) = session.as_mut().filter(|guest| guest.wants_camera()) else {
+            return;
+        };
+        CAMERA_PIXELS.with(|pixels| {
+            let mut pixels = pixels.borrow_mut();
+            pixels.resize(CAMERA_FRAME_BYTES, 0);
+            convert_camera_frame(&mut pixels, [y, u, v], width, height, rotation);
+            guest.camera_frame(Some(&pixels));
+        });
+    });
+}
+
+fn convert_camera_frame(
+    pixels: &mut [u8],
+    [luma, blue_chroma, red_chroma]: [CameraPlane<'_>; 3],
+    width: usize,
+    height: usize,
+    rotation: jint,
+) {
+    let rotation = rotation.rem_euclid(360);
+    let (upright_width, upright_height) = if matches!(rotation, 90 | 270) {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let crop_width = upright_width
+        .min(upright_height * CAMERA_WIDTH / CAMERA_HEIGHT)
+        .max(1);
+    let crop_height = upright_height
+        .min(upright_width * CAMERA_HEIGHT / CAMERA_WIDTH)
+        .max(1);
+    let left = (upright_width - crop_width) / 2;
+    let top = (upright_height - crop_height) / 2;
+    for (row, output) in pixels.chunks_exact_mut(CAMERA_WIDTH * 4).enumerate() {
+        let y = top + row * crop_height / CAMERA_HEIGHT;
+        for (column, pixel) in output.chunks_exact_mut(4).enumerate() {
+            let x = left + column * crop_width / CAMERA_WIDTH;
+            let (x, y) = match rotation {
+                90 => (y, height - 1 - x),
+                180 => (width - 1 - x, height - 1 - y),
+                270 => (width - 1 - y, x),
+                _ => (x, y),
+            };
+            let luma = luma.sample(x, y);
+            let blue = blue_chroma.sample(x / 2, y / 2) - 128;
+            let red = red_chroma.sample(x / 2, y / 2) - 128;
+            // Camera2's default JFIF full-range YUV to RGB conversion.
+            pixel.copy_from_slice(&[
+                (luma + ((454 * blue) >> 8)).clamp(0, 255) as u8,
+                (luma - ((88 * blue + 183 * red) >> 8)).clamp(0, 255) as u8,
+                (luma + ((359 * red) >> 8)).clamp(0, 255) as u8,
+                255,
+            ]);
+        }
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeClearCamera(
+    _: JNIEnv,
+    _: JClass,
+) {
+    CAMERA_PIXELS.with(|pixels| *pixels.borrow_mut() = Vec::new());
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.camera_frame(None);
         }
     });
 }

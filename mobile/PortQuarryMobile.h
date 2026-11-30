@@ -33,6 +33,9 @@ bool pq_guest_open_application(const char *root, const char *application, const 
 int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *context,
                         char *error, size_t capacity);
 bool pq_guest_touch(uint32_t phase, float x, float y);
+bool pq_guest_wants_camera(void);
+/// Offers a 480 × 640 BGRA frame. A null pointer clears the last frame.
+bool pq_guest_camera_frame(const uint8_t *pixels, size_t count);
 bool pq_guest_return_home(void);
 void pq_guest_close(void);
 

@@ -1,4 +1,5 @@
 use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOTSUP, MAX_IO};
+use crate::camera::Camera;
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
 use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
@@ -142,6 +143,7 @@ pub struct Process {
     workspace_launch: Option<WorkspaceLaunch>,
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
+    camera: Option<Camera>,
     network_online: bool,
     parked: bool,
 }
@@ -323,6 +325,7 @@ impl Process {
             workspace_launch: None,
             next_workspace_pid: PID + 1,
             photo_session,
+            camera: None,
             network_online,
             parked: false,
         })
@@ -338,6 +341,21 @@ impl Process {
 
     pub fn queue_touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
         self.input.touch(phase, x, y)
+    }
+
+    pub fn wants_camera(&self) -> bool {
+        self.camera.is_some()
+    }
+
+    /// Stages one 480 × 640 BGRA frame for the guest Camera preview.
+    pub fn offer_camera_frame(&mut self, pixels: &[u8]) -> bool {
+        self.camera.as_mut().is_some_and(|camera| camera.offer_frame(pixels))
+    }
+
+    pub fn clear_camera_frame(&mut self) {
+        if let Some(camera) = &mut self.camera {
+            camera.clear_frame();
+        }
     }
 
     pub fn queue_open_url(&mut self, url: &str) -> io::Result<()> {
@@ -598,6 +616,9 @@ impl Process {
         stderr: &mut dyn Write,
         trace: bool,
     ) -> io::Result<DisplayFrame> {
+        if self.camera.is_some() {
+            return self.run_to_application_frame(limit, timeout, stdout, stderr, trace);
+        }
         self.capture_windows(limit, timeout, stdout, stderr, trace, false)
     }
 
@@ -682,7 +703,9 @@ impl Process {
         trace: bool,
         allow_surfaces: bool,
     ) -> io::Result<Option<u32>> {
-        use crate::uikit::{observer_code, APPLICATION_MAIN, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE};
+        use crate::uikit::{
+            observer_code, APPLICATION_MAIN, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE, OBSERVER_ENTRY,
+        };
         let start = self.cpu.executed;
         if self.uikit_observer.is_none() {
             let all_windows = self.capture_all_windows();
@@ -751,6 +774,9 @@ impl Process {
             ));
         }
         self.uikit_observer.as_mut().unwrap().interrupted = None;
+        if let Some(camera) = &mut self.camera {
+            camera.set_observer(&mut self.cpu, address + OBSERVER_ENTRY);
+        }
         Ok(Some(address))
     }
 
@@ -807,6 +833,13 @@ impl Process {
         crate::uikit::install_compositor_routines(&mut self.cpu);
         crate::system_sound::install(&mut self.cpu);
         Gles::install(&mut self.cpu);
+        if self
+            .photo_session
+            .as_ref()
+            .is_some_and(|session| matches!(session.client, photos::Client::Camera))
+        {
+            self.camera = Some(Camera::install(&mut self.cpu, &mut self.mach, &mut self.vm)?);
+        }
         let address = self
             .vm
             .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
@@ -984,6 +1017,11 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if let Some(camera) = &mut self.camera {
+                    if camera.on_break(&mut self.cpu, self.scheduler.current.id)? {
+                        continue;
+                    }
+                }
                 if let Some(snapshot) = &mut self.workspace_snapshot {
                     if snapshot.on_break(
                         &mut self.cpu,
@@ -1196,6 +1234,7 @@ impl Process {
                     args[2],
                 ),
                 6 | 399 => self.files.close(args[0]),
+                9 => bsd::link(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 10 => bsd::unlink(&self.cpu.mem, self.firmware.as_ref(), args[0]),
                 15 => bsd::chmod(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 16 => bsd::chown(

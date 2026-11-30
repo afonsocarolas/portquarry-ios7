@@ -69,6 +69,7 @@ public final class MainActivity extends Activity {
     private final HandlerThread guestThread = new HandlerThread("PortQuarry guest");
     private final Runnable tick = this::renderNext;
     private Handler worker;
+    private CameraFeed camera;
     private SharedPreferences preferences;
     private ScreenView screen;
     private LinearLayout placeholder;
@@ -90,6 +91,7 @@ public final class MainActivity extends Activity {
         preferences = getSharedPreferences("portquarry", MODE_PRIVATE);
         guestThread.start();
         worker = new Handler(guestThread.getLooper());
+        camera = new CameraFeed(this, worker);
         FrameLayout layout = new FrameLayout(this);
         layout.setBackgroundColor(BACKGROUND);
         layout.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -324,6 +326,7 @@ public final class MainActivity extends Activity {
         worker.post(() -> {
             foreground = false;
             worker.removeCallbacks(tick);
+            camera.stop();
         });
         super.onPause();
     }
@@ -332,8 +335,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         worker.post(() -> {
-            worker.removeCallbacks(tick);
-            NativeRuntime.nativeClose();
+            closeGuest();
             guestThread.quitSafely();
         });
         super.onDestroy();
@@ -527,6 +529,7 @@ public final class MainActivity extends Activity {
         long started = SystemClock.uptimeMillis();
         try {
             int[] frame = NativeRuntime.nativeRender(20);
+            camera.update(NativeRuntime.nativeWantsCamera());
             if (frame != null) onUi(() -> screen.show(frame));
             scheduleFrame(frame == null ? 0 : Math.max(0, 16 - (SystemClock.uptimeMillis() - started)));
         } catch (IOException error) {
@@ -542,6 +545,7 @@ public final class MainActivity extends Activity {
 
     private void closeGuest() {
         worker.removeCallbacks(tick);
+        camera.stop();
         NativeRuntime.nativeClose();
         guestOpen = false;
     }
