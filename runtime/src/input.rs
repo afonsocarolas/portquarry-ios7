@@ -46,9 +46,33 @@ pub(crate) struct Input {
     down_taken: Option<Instant>,
     wake: Option<Instant>,
     home_button: Option<Option<Instant>>,
+    pending_url: Option<Vec<u8>>,
 }
 
 impl Input {
+    pub(crate) fn open_url(&mut self, url: &str) -> bool {
+        let target = url
+            .strip_prefix("http://")
+            .or_else(|| url.strip_prefix("https://"));
+        let host = target
+            .and_then(|rest| rest.split(['/', '?', '#']).next())
+            .and_then(|authority| authority.rsplit('@').next());
+        if !host.is_some_and(|host| !host.is_empty() && !host.starts_with(':'))
+            || url.len() > 4096
+            || !url.bytes().all(|byte| (33..=126).contains(&byte))
+        {
+            return false;
+        }
+        // GraphicsServices adds two unused words before the NUL-terminated URL.
+        let mut event = vec![0; 52 + 8];
+        event[..4].copy_from_slice(&2006u32.to_le_bytes());
+        event[48..52].copy_from_slice(&(url.len() as u32 + 9).to_le_bytes());
+        event.extend(url.as_bytes());
+        event.push(0);
+        self.pending_url = Some(event);
+        true
+    }
+
     pub(crate) fn press_home(&mut self) {
         if self.home_button.is_none() {
             self.home_button = Some(None);
@@ -82,6 +106,14 @@ impl Input {
     pub(crate) fn deliver(&mut self, mach: &mut Mach) {
         self.wake = None;
         let now = Instant::now();
+        if let Some(event) = &mut self.pending_url {
+            event[28..36].copy_from_slice(&mach.monotonic_ticks().to_le_bytes());
+            if !mach.post_input(event) {
+                self.wake = Some(now + Duration::from_millis(2));
+                return;
+            }
+            self.pending_url = None;
+        }
         if let Some(release) = self.home_button {
             if let Some(release_at) = release.filter(|&release_at| now < release_at) {
                 self.wake = Some(release_at);
@@ -129,7 +161,10 @@ impl Input {
     }
 
     pub(crate) fn drained(&self, mach: &Mach) -> bool {
-        self.pending.is_empty() && self.home_button.is_none() && mach.input_queue_idle()
+        self.pending.is_empty()
+            && self.home_button.is_none()
+            && self.pending_url.is_none()
+            && mach.input_queue_idle()
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {

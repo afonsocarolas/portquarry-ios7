@@ -47,6 +47,7 @@ const PLATFORM_UUID: [u8; 16] = [
 const O_CLOEXEC: u32 = 0x01000000;
 const O_DIRECTORY: u32 = 0x100000;
 const O_NOFOLLOW: u32 = 0x100;
+const O_NONBLOCK: u32 = 0x4;
 const O_CREAT: u32 = 0x200;
 const O_TRUNC: u32 = 0x400;
 const O_EXCL: u32 = 0x800;
@@ -214,7 +215,36 @@ impl Files {
             || self.shared_descriptors.contains_key(&descriptor)
     }
 
-    pub(crate) fn ioctl(&self, descriptor: u32) -> BsdResult {
+    pub(crate) fn ioctl(
+        &mut self,
+        memory: &mut Memory,
+        [descriptor, command, argument]: [u32; 3],
+    ) -> BsdResult {
+        if let Some(socket) = self.network_sockets.get_mut(&descriptor) {
+            match command {
+                0x8004667e => {
+                    // FIONBIO.
+                    let mut mode = [0; 4];
+                    if !memory.read_raw(argument, &mut mode) {
+                        return Err(EFAULT);
+                    }
+                    let flag = if word(&mode, 0) != 0 { O_NONBLOCK } else { 0 };
+                    socket
+                        .status()
+                        .set((socket.status().get() & !O_NONBLOCK) | flag);
+                    return Ok(0);
+                }
+                0x4004667f => {
+                    // FIONREAD.
+                    let count = socket.option(0xffff, 0x1020, None)?;
+                    if !memory.write_raw(argument, &count.to_le_bytes()) {
+                        return Err(EFAULT);
+                    }
+                    return Ok(0);
+                }
+                _ => (),
+            }
+        }
         if self.has_descriptor(descriptor) {
             return Err(25); // ENOTTY. None of these guest devices expose ioctl operations.
         }
@@ -234,11 +264,25 @@ impl Files {
         if matches!(command, 7..=9) {
             return self.record_lock(memory, descriptor, command, value);
         }
+        if matches!(command, 0 | 67) {
+            return self.duplicate(descriptor, value, command == 67);
+        }
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            if command == 3 {
+                return Ok(socket.status().get());
+            }
+            if command == 4 {
+                let mutable = O_NONBLOCK | 0x8 | 0x40;
+                socket
+                    .status()
+                    .set((socket.status().get() & !mutable) | (value & mutable));
+                return Ok(0);
+            }
+        }
         let control = self.controls.entry(descriptor).or_insert_with(|| {
             DescriptorControl::from_flags(u32::from(matches!(descriptor, 1 | 2)))
         });
         match command {
-            0 | 67 if control.guard.is_some() => Err(EPERM), // F_DUPFD / F_DUPFD_CLOEXEC
             1 => Ok(u32::from(control.close_on_exec)),
             2 => {
                 if control.guard.is_some() && value & 1 == 0 {
@@ -249,7 +293,7 @@ impl Files {
             }
             3 => Ok(control.access),
             4 => {
-                let mutable = 0x4 | 0x8 | 0x40; // O_NONBLOCK, O_APPEND, O_ASYNC.
+                let mutable = O_NONBLOCK | 0x8 | 0x40; // O_NONBLOCK, O_APPEND, O_ASYNC.
                 control.access = (control.access & !mutable) | (value & mutable);
                 Ok(0)
             }
@@ -333,6 +377,37 @@ impl Files {
         (3..FD_LIMIT)
             .find(|&fd| !self.has_descriptor(fd))
             .ok_or(EMFILE)
+    }
+
+    pub(crate) fn duplicate(
+        &mut self,
+        source: u32,
+        minimum: u32,
+        close_on_exec: bool,
+    ) -> BsdResult {
+        if !self.has_descriptor(source) {
+            return Err(EBADF);
+        }
+        if minimum >= FD_LIMIT {
+            return Err(EINVAL);
+        }
+        if self
+            .controls
+            .get(&source)
+            .is_some_and(|control| control.guard.is_some())
+        {
+            return Err(EPERM);
+        }
+        let original = self.network_sockets.get(&source).ok_or(ENOTSUP)?;
+        let destination = (minimum.max(3)..FD_LIMIT)
+            .find(|&descriptor| !self.has_descriptor(descriptor))
+            .ok_or(EMFILE)?;
+        self.network_sockets
+            .insert(destination, original.duplicate());
+        let mut control = DescriptorControl::from_flags(2);
+        control.close_on_exec = close_on_exec;
+        self.controls.insert(destination, control);
+        Ok(destination)
     }
 
     pub(crate) fn kqueue(&mut self) -> BsdResult {
@@ -506,13 +581,16 @@ impl Files {
         memory: &mut Memory,
         [family, kind, protocol, output]: [u32; 4],
     ) -> BsdResult {
-        if (family, kind, protocol) != (1, 1, 0) {
-            return Err(ENOTSUP);
+        if family != 1 {
+            return Err(crate::network::EAFNOSUPPORT);
+        }
+        if protocol != 0 {
+            return Err(43); // EPROTONOSUPPORT.
         }
         let mut free = (3..FD_LIMIT).filter(|&descriptor| !self.has_descriptor(descriptor));
         let left = free.next().ok_or(EMFILE)?;
         let right = free.next().ok_or(EMFILE)?;
-        let (left_socket, right_socket) = NetworkSocket::pair()?;
+        let (left_socket, right_socket) = NetworkSocket::pair(kind)?;
         let mut descriptors = [0; 8];
         descriptors[..4].copy_from_slice(&left.to_le_bytes());
         descriptors[4..].copy_from_slice(&right.to_le_bytes());
@@ -715,12 +793,8 @@ impl Files {
 
     pub(crate) fn socket_wait(&self, call: u32, args: [u32; 6], error: u32) -> Option<SocketWait> {
         let descriptor = args[0];
-        let socket_id = self.network_sockets.get(&descriptor)?.id;
-        if self
-            .controls
-            .get(&descriptor)
-            .is_some_and(|control| control.access & 4 != 0)
-        {
+        let socket = self.network_sockets.get(&descriptor)?;
+        if socket.status().get() & O_NONBLOCK != 0 {
             return None;
         }
         let direction = match (call, error) {
@@ -736,7 +810,7 @@ impl Files {
             call,
             args,
             direction,
-            socket_id,
+            socket_id: socket.id,
         })
     }
 

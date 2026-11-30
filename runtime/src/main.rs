@@ -42,6 +42,12 @@ fn command() -> io::Result<u8> {
             [flag, rest @ ..] if flag == "--network" => (true, rest),
             _ => (false, args),
         };
+        let (url, args) = match args {
+            [flag, url, rest @ ..] if flag == "--open-url" => {
+                (Some(url.to_str().ok_or_else(usage)?), rest)
+            }
+            _ => (None, args),
+        };
         let (capture, args) = match args {
             [flag, path, rest @ ..]
                 if flag == "--capture-frame" || flag == "--capture-uikit-frame" =>
@@ -150,10 +156,11 @@ fn command() -> io::Result<u8> {
             .chain(rest.iter().map(|arg| arg.as_os_str()))
             .map(|value| value.as_encoded_bytes())
             .collect();
-        return run(
-            Process::load_from_firmware(firmware, &image, &argv, &[])?,
-            startup,
-        );
+        let mut process = Process::load_from_firmware(firmware, &image, &argv, &[])?;
+        if let Some(url) = url {
+            process.queue_open_url(url)?;
+        }
+        return run(process, startup);
     }
     let [path, guest_args @ ..] = args else {
         return Err(usage());
@@ -250,6 +257,6 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--network] [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y ...]] [--data DIRECTORY] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [--network] [STARTUP OPTION] [--data DIRECTORY] --bundle APP ROOT [ARG ...]",
+        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--network] [--open-url URL] [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y ...]] [--data DIRECTORY] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [--network] [--open-url URL] [STARTUP OPTION] [--data DIRECTORY] --bundle APP ROOT [ARG ...]",
     )
 }

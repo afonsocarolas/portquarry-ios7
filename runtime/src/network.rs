@@ -1,11 +1,13 @@
 use crate::bsd::{self, EINVAL, ENOTSUP};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use std::cell::Cell;
 use std::io;
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const AF_INET: u32 = 2;
@@ -25,10 +27,16 @@ static NEXT_SOCKET: AtomicU64 = AtomicU64::new(1);
 struct Control([u8; 64]);
 
 pub(crate) struct NetworkSocket {
-    host: Socket,
     pub(crate) id: u64,
+    socket: Rc<SocketState>,
+}
+
+struct SocketState {
+    host: Socket,
     family: u32,
-    no_sigpipe: bool,
+    kind: Type,
+    no_sigpipe: Cell<bool>,
+    status: Cell<u32>,
     dns: bool,
 }
 
@@ -46,36 +54,63 @@ impl NetworkSocket {
             _ => return Err(44),          // ESOCKTNOSUPPORT.
         };
         let host = Socket::new(domain, kind, Some(protocol)).map_err(socket_error)?;
-        Self::from_host(host, family, false, false)
+        Self::from_host(host, family, kind, false, false)
     }
 
     pub(crate) fn resolver(host: Socket, no_sigpipe: bool) -> Result<Self, u32> {
-        Self::from_host(host, 1, no_sigpipe, true)
+        Self::from_host(host, 1, Type::STREAM, no_sigpipe, true)
     }
 
-    pub(crate) fn pair() -> Result<(Self, Self), u32> {
-        let (left, right) = Socket::pair(Domain::UNIX, Type::STREAM, None).map_err(socket_error)?;
+    pub(crate) fn pair(kind: u32) -> Result<(Self, Self), u32> {
+        let kind = match kind {
+            1 => Type::STREAM,
+            2 => Type::DGRAM,
+            _ => return Err(43), // EPROTONOSUPPORT.
+        };
+        let (left, right) = Socket::pair(Domain::UNIX, kind, None).map_err(socket_error)?;
         Ok((
-            Self::from_host(left, 1, false, false)?,
-            Self::from_host(right, 1, false, false)?,
+            Self::from_host(left, 1, kind, false, false)?,
+            Self::from_host(right, 1, kind, false, false)?,
         ))
     }
 
-    fn from_host(host: Socket, family: u32, no_sigpipe: bool, dns: bool) -> Result<Self, u32> {
+    fn from_host(
+        host: Socket,
+        family: u32,
+        kind: Type,
+        no_sigpipe: bool,
+        dns: bool,
+    ) -> Result<Self, u32> {
         host.set_nonblocking(true).map_err(socket_error)?;
         #[cfg(target_vendor = "apple")]
         host.set_nosigpipe(true).map_err(socket_error)?;
         Ok(Self {
-            host,
             id: NEXT_SOCKET.fetch_add(1, Ordering::Relaxed),
-            family,
-            no_sigpipe,
-            dns,
+            socket: Rc::new(SocketState {
+                host,
+                family,
+                kind,
+                no_sigpipe: Cell::new(no_sigpipe),
+                status: Cell::new(2),
+                dns,
+            }),
         })
     }
 
+    pub(crate) fn duplicate(&self) -> Self {
+        Self {
+            id: NEXT_SOCKET.fetch_add(1, Ordering::Relaxed),
+            socket: Rc::clone(&self.socket),
+        }
+    }
+
+    pub(crate) fn status(&self) -> &Cell<u32> {
+        &self.socket.status
+    }
+
     pub(crate) fn connect(&self, raw: &[u8]) -> Result<u32, u32> {
-        self.host
+        self.socket
+            .host
             .connect(&self.address(raw)?)
             .map_err(socket_error)?;
         Ok(0)
@@ -109,7 +144,7 @@ impl NetworkSocket {
             .filter(|(bit, _)| directions & bit != 0)
             .fold(0, |events, (_, flag)| events | flag);
         let mut poll = libc::pollfd {
-            fd: self.host.as_raw_fd(),
+            fd: self.socket.host.as_raw_fd(),
             events,
             revents: 0,
         };
@@ -138,23 +173,26 @@ impl NetworkSocket {
         if !address.ip().is_loopback() {
             return Err(49); // EADDRNOTAVAIL. Guest listeners stay on the host loopback.
         }
-        self.host.bind(&address.into()).map_err(socket_error)?;
+        self.socket
+            .host
+            .bind(&address.into())
+            .map_err(socket_error)?;
         Ok(0)
     }
 
     pub(crate) fn local_address(&self) -> Result<Vec<u8>, u32> {
-        if self.family == 1 {
+        if self.socket.family == 1 {
             return Ok(vec![2, 1]);
         }
-        let address = self.host.local_addr().map_err(socket_error)?;
+        let address = self.socket.host.local_addr().map_err(socket_error)?;
         encode_address(&address)
     }
 
     pub(crate) fn peer_address(&self) -> Result<Vec<u8>, u32> {
-        if self.family == 1 {
+        if self.socket.family == 1 {
             return Ok(vec![2, 1]);
         }
-        let address = self.host.peer_addr().map_err(socket_error)?;
+        let address = self.socket.host.peer_addr().map_err(socket_error)?;
         encode_address(&address)
     }
 
@@ -167,6 +205,7 @@ impl NetworkSocket {
         let flags = message_flags(flags)?;
         if peer {
             let (count, source) = self
+                .socket
                 .host
                 .recv_from_with_flags(buffer, flags)
                 .map_err(socket_error)?;
@@ -175,6 +214,7 @@ impl NetworkSocket {
             Ok((count, source))
         } else {
             let count = self
+                .socket
                 .host
                 .recv_with_flags(buffer, flags)
                 .map_err(socket_error)?;
@@ -190,10 +230,11 @@ impl NetworkSocket {
     ) -> Result<u32, u32> {
         let flags = send_flags(flags)?;
         let count = if let Some(destination) = destination {
-            self.host
+            self.socket
+                .host
                 .send_to_with_flags(bytes, &self.address(destination)?, flags)
         } else {
-            self.host.send_with_flags(bytes, flags)
+            self.socket.host.send_with_flags(bytes, flags)
         };
         count.map(|length| length as u32).map_err(socket_error)
     }
@@ -206,7 +247,12 @@ impl NetworkSocket {
     ) -> Result<u32, u32> {
         // The only right that crosses the emulated Unix socket is the resolver's private
         // status channel. Guest network and host file descriptors are never transferable.
-        if !self.dns || status.family != 1 || status.dns || buffer.is_empty() {
+        if !self.socket.dns
+            || status.socket.family != 1
+            || status.socket.kind != Type::STREAM
+            || status.socket.dns
+            || buffer.is_empty()
+        {
             return Err(ENOTSUP);
         }
         let flags = send_flags(flags)?;
@@ -228,9 +274,9 @@ impl NetworkSocket {
             (*header).cmsg_len = libc::CMSG_LEN(fd_size) as _;
             ptr::write_unaligned(
                 libc::CMSG_DATA(header).cast::<RawFd>(),
-                status.host.as_raw_fd(),
+                status.socket.host.as_raw_fd(),
             );
-            libc::sendmsg(self.host.as_raw_fd(), &message, flags)
+            libc::sendmsg(self.socket.host.as_raw_fd(), &message, flags)
         };
         if sent < 0 {
             return Err(socket_error(io::Error::last_os_error()));
@@ -245,16 +291,16 @@ impl NetworkSocket {
             2 => Shutdown::Both,
             _ => return Err(EINVAL),
         };
-        self.host.shutdown(how).map_err(socket_error)?;
+        self.socket.host.shutdown(how).map_err(socket_error)?;
         Ok(0)
     }
 
     pub(crate) fn option(&mut self, level: u32, name: u32, value: Option<i32>) -> Result<i32, u32> {
         if (level, name) == (SOL_SOCKET, SO_NOSIGPIPE) {
             if let Some(value) = value {
-                self.no_sigpipe = value != 0;
+                self.socket.no_sigpipe.set(value != 0);
             }
-            return Ok(i32::from(self.no_sigpipe));
+            return Ok(i32::from(self.socket.no_sigpipe.get()));
         }
         if (level, name) == (SOL_SOCKET, SO_NREAD) {
             if value.is_some() {
@@ -263,7 +309,7 @@ impl NetworkSocket {
             return self.pending_bytes();
         }
         let (host_level, host_option) = socket_option(level, name).ok_or(ENOPROTOOPT)?;
-        let fd = self.host.as_raw_fd();
+        let fd = self.socket.host.as_raw_fd();
         let size = size_of::<i32>() as libc::socklen_t;
         if let Some(value) = value {
             let status = unsafe {
@@ -291,7 +337,8 @@ impl NetworkSocket {
 
     fn pending_bytes(&self) -> Result<i32, u32> {
         let mut waiting = 0i32;
-        let result = unsafe { libc::ioctl(self.host.as_raw_fd(), libc::FIONREAD, &mut waiting) };
+        let result =
+            unsafe { libc::ioctl(self.socket.host.as_raw_fd(), libc::FIONREAD, &mut waiting) };
         syscall_result(result).map(|()| waiting)
     }
 
@@ -299,10 +346,10 @@ impl NetworkSocket {
         if raw.len() < 2 {
             return Err(EINVAL);
         }
-        if u32::from(raw[1]) != self.family {
+        if u32::from(raw[1]) != self.socket.family {
             return Err(EAFNOSUPPORT);
         }
-        let address = match self.family {
+        let address = match self.socket.family {
             AF_INET if raw.len() >= 16 => {
                 let port = u16::from_be_bytes(raw[2..4].try_into().unwrap());
                 let ip = Ipv4Addr::from(<[u8; 4]>::try_from(&raw[4..8]).unwrap());

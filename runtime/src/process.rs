@@ -312,6 +312,26 @@ impl Process {
         self.input.touch(phase, x, y)
     }
 
+    pub fn queue_open_url(&mut self, url: &str) -> io::Result<()> {
+        if !self
+            .firmware
+            .as_ref()
+            .is_some_and(|firmware| firmware.commpage == 0xffff1000 && firmware.network_enabled)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "opening a URL requires iOS 6 and guest network access",
+            ));
+        }
+        if !self.input.open_url(url) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected an absolute ASCII HTTP or HTTPS URL",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn press_home_button(&mut self, frame: Option<DisplayFrame>) {
         if let Some(snapshot) = &mut self.workspace_snapshot {
             snapshot.frame = frame;
@@ -1131,9 +1151,12 @@ impl Process {
                     number == 31,
                 ),
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
+                41 => self.files.duplicate(args[0], 0, false),
                 46 => self.sigaction(args[0], args[1], args[2]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
-                54 => self.files.ioctl(args[0]),
+                54 => self
+                    .files
+                    .ioctl(&mut self.cpu.mem, args[..3].try_into().unwrap()),
                 58 => bsd::readlink(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
