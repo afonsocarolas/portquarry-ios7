@@ -71,6 +71,7 @@ fn main() -> io::Result<()> {
                     }
                 }
                 println!("PASS: original SpringBoard unlocked and drew the stock Home icons");
+                open_settings(&mut guest, output)?;
                 return Ok(());
             }
             Ok(frame) => last = Some(frame),
@@ -84,6 +85,68 @@ fn main() -> io::Result<()> {
     Err(io::Error::other(
         "SpringBoard did not draw its stock Home icons after unlocking",
     ))
+}
+
+fn open_settings(guest: &mut Process, output: &Path) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    if !guest.queue_touch(TouchPhase::Down, 274.0, 326.0)
+        || !guest.queue_touch(TouchPhase::Up, 274.0, 326.0)
+    {
+        return Err(io::Error::other(
+            "could not tap the SpringBoard Settings icon",
+        ));
+    }
+    while Instant::now() < deadline {
+        match capture(guest, Duration::from_secs(1)) {
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+            Err(error) => return Err(error),
+        }
+        if let Some(mut app) = guest.open_workspace_application(&mut io::stderr())? {
+            let settings = capture(&mut app, Duration::from_secs(20))?;
+            save(&output.join("settings.ppm"), &settings)?;
+            if pixel(&settings, 278, 86).iter().any(|&value| value < 220)
+                || pixel(&settings, 118, 193).iter().any(|&value| value > 50)
+            {
+                return Err(io::Error::other(
+                    "the workspace application did not show the Settings title and Airplane Mode row",
+                ));
+            }
+            guest.finish_workspace_launch(&mut app, true)?;
+            let settled = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < settled {
+                match capture(guest, settled.saturating_duration_since(Instant::now())) {
+                    Ok(_) => (),
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            guest.press_home_button(Some(settings));
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while Instant::now() < deadline {
+                match capture(guest, Duration::from_secs(2)) {
+                    Ok(home) => {
+                        save(&output.join("home-after-settings.ppm"), &home)?;
+                        if !guest.workspace_application_active() && shows_home(&home) {
+                            println!("PASS: tapped Settings on SpringBoard and returned to the original Home");
+                            return Ok(());
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(io::Error::other("SpringBoard did not return to Home"));
+        }
+    }
+    Err(io::Error::other(
+        "SpringBoard did not launch Settings from its icon",
+    ))
+}
+
+fn pixel(frame: &DisplayFrame, x: usize, y: usize) -> &[u8] {
+    let offset = (y * WIDTH + x) * 3;
+    &frame.rgb[offset..offset + 3]
 }
 
 fn capture(guest: &mut Process, timeout: Duration) -> io::Result<DisplayFrame> {

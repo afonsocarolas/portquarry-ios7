@@ -1,8 +1,7 @@
 //! The guest's 32-bit address space. These addresses are independent of the host page size.
 
-use crate::bsd::{EBUSY, EINVAL, ENOMEM};
-use crate::file_lock::Key;
-use crate::shared_memory::Backing;
+use crate::bsd::{EINVAL, ENOMEM};
+use crate::shared_memory::{Backing, FileView};
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -29,6 +28,28 @@ struct SharedView {
     range: Range<u64>,
     offset: u64,
     backing: Rc<Backing>,
+    file_view: Option<Rc<FileView>>,
+}
+
+impl SharedView {
+    fn new(range: Range<u64>, offset: u64, backing: Rc<Backing>) -> Self {
+        let file_view = backing.track_file_view(offset + range.end - range.start);
+        Self {
+            range,
+            offset,
+            backing,
+            file_view,
+        }
+    }
+
+    fn trim_end(&mut self, end: u64) {
+        if let Some(file_view) = &self.file_view {
+            file_view
+                .end
+                .set(file_view.end.get() - (self.range.end - end));
+        }
+        self.range.end = end;
+    }
 }
 
 impl Default for Vm {
@@ -134,25 +155,10 @@ impl Vm {
         }
         self.next = address + length as u32;
         let start = u64::from(address);
-        self.shared.push(SharedView {
-            range: start..start + length,
-            offset,
-            backing,
-        });
+        self.shared
+            .push(SharedView::new(start..start + length, offset, backing));
         self.set_maximum(start..start + length, maximum);
         Ok(address)
-    }
-
-    pub(crate) fn check_file_resize(&self, identity: Key, length: u64) -> Result<(), u32> {
-        // Keep all live host pages within the file when the guest shrinks it.
-        if self.shared.iter().any(|view| {
-            view.backing.file_offset(identity).is_some_and(|start| {
-                length < start + view.offset + view.range.end - view.range.start
-            })
-        }) {
-            return Err(EBUSY);
-        }
-        Ok(())
     }
 
     pub(crate) fn sync(
@@ -317,13 +323,13 @@ impl Vm {
                 return true;
             }
             if range.end < view.range.end {
-                tails.push(SharedView {
-                    range: range.end..view.range.end,
-                    offset: view.offset + range.end - view.range.start,
-                    backing: Rc::clone(&view.backing),
-                });
+                tails.push(SharedView::new(
+                    range.end..view.range.end,
+                    view.offset + range.end - view.range.start,
+                    Rc::clone(&view.backing),
+                ));
             }
-            view.range.end = range.start;
+            view.trim_end(range.start);
             true
         });
         self.shared.extend(tails);
@@ -556,11 +562,7 @@ impl Vm {
         if !memory.unmap(start, length) || !memory.map_ptr(start, length, protection, pointer) {
             return Err(3);
         }
-        self.shared.push(SharedView {
-            range,
-            offset,
-            backing,
-        });
+        self.shared.push(SharedView::new(range, offset, backing));
         Ok(())
     }
 

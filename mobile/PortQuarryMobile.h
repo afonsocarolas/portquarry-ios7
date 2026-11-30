@@ -28,6 +28,7 @@ bool pq_guest_open_ipa(const char *root, const char *archive, const char *scratc
 int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *context,
                         char *error, size_t capacity);
 bool pq_guest_touch(uint32_t phase, float x, float y);
+bool pq_guest_return_home(void);
 void pq_guest_close(void);
 
 #endif

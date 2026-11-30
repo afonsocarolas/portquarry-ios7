@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
         importButton.setOnClickListener(view -> pickArchive());
         homeButton = new Button(this);
         homeButton.setText("Home");
-        homeButton.setOnClickListener(view -> openGuest(Guest.HOME));
+        homeButton.setOnClickListener(view -> returnHome());
         settingsButton = new Button(this);
         settingsButton.setText("Settings");
         settingsButton.setOnClickListener(view -> openGuest(Guest.SETTINGS));
@@ -265,6 +265,21 @@ public final class MainActivity extends Activity {
         } catch (android.system.ErrnoException error) {
             if (error.errno != android.system.OsConstants.ENOENT) Log.w(TAG, "Firmware cleanup", error);
         }
+    }
+
+    private void returnHome() {
+        worker.post(() -> {
+            try {
+                if (guestOpen && activeGuest == Guest.HOME) {
+                    NativeRuntime.nativeReturnHome();
+                    return;
+                }
+                onUi(() -> openGuest(Guest.HOME));
+            } catch (IOException error) {
+                closeGuest();
+                fail(Guest.HOME.title, true, error);
+            }
+        });
     }
 
     private void openGuest(Guest guest) {

@@ -3,12 +3,13 @@ use crate::events;
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
 use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
-use crate::mach::{Mach, MessageResult};
+use crate::mach::{Mach, MessageResult, WorkspaceLaunch};
 use crate::macho::{word, FileType, Image};
 use crate::process_info::ProcessInfo;
 use crate::semaphore;
 use crate::threads::{Action, Scheduler};
 use crate::vm::Vm;
+use crate::workspace_snapshot::WorkspaceSnapshot;
 use pqcpu::cpu::{Cpu, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
@@ -108,12 +109,15 @@ pub struct Process {
     window_server_started: bool,
     uikit_observer: Option<u32>,
     input: Input,
+    workspace_snapshot: Option<WorkspaceSnapshot>,
+    workspace_launch: Option<WorkspaceLaunch>,
+    next_workspace_pid: u32,
     parked: bool,
 }
 
 impl Process {
     pub fn load(image: &Image, args: &[&[u8]], environment: &[&[u8]]) -> io::Result<Self> {
-        Self::prepare(image, None, args, environment)
+        Self::prepare(image, None, args, environment, PID)
     }
 
     pub fn load_from_firmware(
@@ -122,7 +126,7 @@ impl Process {
         args: &[&[u8]],
         environment: &[&[u8]],
     ) -> io::Result<Self> {
-        Self::prepare(image, Some(firmware), args, environment)
+        Self::prepare(image, Some(firmware), args, environment, PID)
     }
 
     fn prepare(
@@ -130,6 +134,7 @@ impl Process {
         firmware: Option<Firmware>,
         args: &[&[u8]],
         environment: &[&[u8]],
+        pid: u32,
     ) -> io::Result<Self> {
         if image.file_type != FileType::Executable {
             return Err(io::Error::new(
@@ -165,6 +170,7 @@ impl Process {
                 .as_ref()
                 .is_some_and(|version| version.commpage == 0xffff1000),
         );
+        mach.pid = pid;
         let standalone = args
             .windows(2)
             .any(|pair| pair == [b"-RegisterForSystemEvents".as_slice(), b"YES"]);
@@ -198,7 +204,7 @@ impl Process {
             }
             mach.declare_services(services, prefix);
         }
-        let mut files = Files::default();
+        let mut files = Files::for_firmware(firmware.as_ref());
         if let Some(firmware) = &firmware {
             if firmware.commpage == 0xffff1000
                 && (args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
@@ -219,11 +225,15 @@ impl Process {
             cache: None,
             scheduler,
             vm: Vm::default(),
-            info: ProcessInfo::new(PID, args[0]),
+            info: ProcessInfo::new(pid, args[0]),
             signals: [[0, 0, 0, 2]; 32], // Default handler, trampoline, mask, and SA_RESTART.
             window_server_started: false,
             uikit_observer: None,
             input: Input::default(),
+            workspace_snapshot: WorkspaceSnapshot::supports(args[0], image.bytes())
+                .then(WorkspaceSnapshot::default),
+            workspace_launch: None,
+            next_workspace_pid: PID + 1,
             parked: false,
         })
     }
@@ -238,6 +248,90 @@ impl Process {
 
     pub fn queue_touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
         self.input.touch(phase, x, y)
+    }
+
+    pub fn press_home_button(&mut self, frame: Option<DisplayFrame>) {
+        if let Some(snapshot) = &mut self.workspace_snapshot {
+            snapshot.frame = frame;
+        }
+        self.input.press_home();
+    }
+
+    pub fn workspace_application_active(&self) -> bool {
+        self.mach.workspace_application_active()
+    }
+
+    pub fn open_workspace_application(
+        &mut self,
+        stderr: &mut dyn Write,
+    ) -> io::Result<Option<Self>> {
+        let Some(launch) = self.mach.workspace_launch_requested() else {
+            return Ok(None);
+        };
+        let pid = self.next_workspace_pid;
+        self.next_workspace_pid = if pid == 32767 { PID + 1 } else { pid + 1 };
+        match self.load_workspace_application(&launch.bundle, pid) {
+            Ok(mut app) => {
+                app.workspace_launch = Some(launch);
+                Ok(Some(app))
+            }
+            Err(error) => {
+                writeln!(stderr, "{}: {error}", launch.bundle)?;
+                self.mach
+                    .workspace_failed(launch)
+                    .map_err(workspace_error)?;
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn finish_workspace_launch(&mut self, app: &mut Self, visible: bool) -> io::Result<()> {
+        let Some(launch) = app.workspace_launch.take() else {
+            return Ok(());
+        };
+        if visible {
+            self.mach
+                .workspace_ready(launch, app.info.pid())
+                .map_err(workspace_error)
+        } else {
+            self.mach.workspace_failed(launch).map_err(workspace_error)
+        }
+    }
+
+    fn load_workspace_application(&self, bundle: &str, pid: u32) -> io::Result<Self> {
+        let firmware = self
+            .firmware
+            .as_ref()
+            .ok_or_else(|| io::Error::other("workspace requires firmware"))?;
+        let applications = firmware.application_inventory()?;
+        let info = applications
+            .get(bundle)
+            .and_then(plist::Value::as_dictionary)
+            .ok_or_else(|| {
+                io::Error::other("workspace application is missing from LaunchServices")
+            })?;
+        let property = |name| {
+            info.get(name)
+                .and_then(plist::Value::as_string)
+                .ok_or_else(|| io::Error::other("invalid LaunchServices application entry"))
+        };
+        let executable = Path::new(property("Path")?).join(property("CFBundleExecutable")?);
+        let image = firmware.executable(&executable)?;
+        let entry = image
+            .entry
+            .ok_or_else(|| io::Error::other("workspace application has no entry"))?;
+        let args: &[&[u8]] = &[
+            executable.as_os_str().as_bytes(),
+            b"-RegisterForSystemEvents",
+            b"YES",
+        ];
+        let mut app = Self::prepare(&image, Some(firmware.clone()), args, &[], pid)?;
+        app.start_ios6_window_server(entry, 120_000_000, &mut io::sink(), &mut io::sink(), false)?;
+        Ok(app)
+    }
+
+    pub fn close_workspace_application(&mut self) -> io::Result<()> {
+        self.mach.workspace_closed(0).map_err(workspace_error)
     }
 
     pub fn run(
@@ -370,17 +464,19 @@ impl Process {
             )?;
             // The bitmap hook is a Thumb NOP. Resume at the following instruction to close the context.
             self.cpu.st.r[15] += 2;
-            if self.input.drained(&self.mach) {
-                break;
+            if !self.input.drained(&self.mach) {
+                continue;
+            }
+            let stride = self.cpu.st.r[7];
+            if stride != 640 * 4 || self.cpu.st.r[5] == 0 {
+                return Err(io::Error::other("UIKit returned an invalid window bitmap"));
+            }
+            let frame = DisplayFrame::read_bgra(&self.cpu.mem, self.cpu.st.r[5], 640, 960, stride)
+                .ok_or_else(|| io::Error::other("UIKit returned an unreadable window bitmap"))?;
+            if frame.rgb.iter().any(|&byte| byte != 0) {
+                return Ok(frame);
             }
         }
-        let stride = self.cpu.st.r[7];
-        if stride != 640 * 4 || self.cpu.st.r[5] == 0 {
-            return Err(io::Error::other("UIKit returned an invalid window bitmap"));
-        }
-        DisplayFrame::read_bgra(&self.cpu.mem, self.cpu.st.r[5], 640, 960, stride)
-            .filter(|frame| frame.rgb.iter().any(|&byte| byte != 0))
-            .ok_or_else(|| io::Error::other("UIKit did not draw a visible window"))
     }
 
     fn install_uikit_observer(
@@ -444,6 +540,9 @@ impl Process {
             .as_ref()
             .ok_or_else(|| io::Error::other("the window server requires firmware"))?;
         firmware.validate_ios6_window_server_cache()?;
+        if let Some(snapshot) = &mut self.workspace_snapshot {
+            snapshot.install(&mut self.cpu, &mut self.vm)?;
+        }
         self.mach.declare_service(WINDOW_SERVER.to_vec());
         self.mach.declare_service(b"PurpleSystemAppPort".to_vec());
         self.mach
@@ -456,6 +555,9 @@ impl Process {
             self.mach
                 .install_backboard_display()
                 .ok_or_else(|| io::Error::other("cannot allocate a display service port"))?;
+            self.mach
+                .install_workspace()
+                .ok_or_else(|| io::Error::other("cannot allocate a workspace service port"))?;
         }
         let start = self.cpu.executed;
         if !matches!(
@@ -599,6 +701,16 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if let Some(snapshot) = &mut self.workspace_snapshot {
+                    if snapshot.on_break(
+                        &mut self.cpu,
+                        &mut self.mach,
+                        &mut self.vm,
+                        self.scheduler.current.id,
+                    )? {
+                        continue;
+                    }
+                }
                 let result = self.gles.invoke(&mut self.cpu, self.scheduler.current.id)?;
                 if trace {
                     writeln!(
@@ -793,7 +905,6 @@ impl Process {
                 }
                 5 | 398 => self.files.open(
                     &self.cpu.mem,
-                    &self.vm,
                     self.firmware.as_ref(),
                     args[0],
                     args[1],
@@ -809,7 +920,7 @@ impl Process {
                     args[1],
                     args[2],
                 ),
-                20 => Ok(PID),
+                20 => Ok(self.info.pid()),
                 24 | 25 | 43 | 47 => Ok(bsd::MOBILE_ID),
                 29 | 403 => self.files.socket_transfer(
                     &mut self.cpu.mem,
@@ -861,7 +972,9 @@ impl Process {
                 100 => match (args[0], args[1]) {
                     (PRIO_DARWIN_THREAD, 0) => Ok(u32::from(self.scheduler.current.background)),
                     (PRIO_DARWIN_THREAD, _) => Err(EINVAL),
-                    (PRIO_DARWIN_PROCESS, 0 | PID) => Ok(0),
+                    (PRIO_DARWIN_PROCESS, pid) if matches!(pid, 0) || pid == self.info.pid() => {
+                        Ok(0)
+                    }
                     (PRIO_DARWIN_PROCESS, _) => Err(3), // ESRCH
                     _ => Err(ENOTSUP),
                 },
@@ -925,11 +1038,9 @@ impl Process {
                             position as u32
                         })
                 }
-                201 => self.files.ftruncate(
-                    &self.vm,
-                    args[0],
-                    u64::from(args[1]) | (u64::from(args[2]) << 32),
-                ),
+                201 => self
+                    .files
+                    .ftruncate(args[0], u64::from(args[1]) | (u64::from(args[2]) << 32)),
                 202 => bsd::sysctl(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
@@ -1087,7 +1198,6 @@ impl Process {
                 435 => Err(ENOTSUP), // pid_hibernate requires a system process freezer.
                 441 => self.files.guarded_open(
                     &self.cpu.mem,
-                    &self.vm,
                     self.firmware.as_ref(),
                     args[..5].try_into().unwrap(),
                 ),
@@ -1388,6 +1498,12 @@ fn check_deadline(deadline: Option<Instant>) -> io::Result<()> {
 fn shared_error(errno: u32) -> io::Error {
     io::Error::other(format!(
         "guest shared memory failed with Darwin errno {errno}"
+    ))
+}
+
+fn workspace_error(status: u32) -> io::Error {
+    io::Error::other(format!(
+        "BackBoard workspace failed with Mach status {status:#010x}"
     ))
 }
 

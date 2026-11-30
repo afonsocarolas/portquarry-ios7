@@ -1,13 +1,13 @@
-use crate::bsd::{errno, EINVAL, ENOENT, ENOMEM};
+use crate::bsd::{errno, EBUSY, EINVAL, ENOENT, ENOMEM};
 use crate::file_lock::Key;
 use crate::vm::MEMORY_SIZE;
 use pqcpu::mem::PAGE_SIZE;
-use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
 use std::os::fd::AsRawFd;
 use std::ptr::{self, NonNull};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 const EEXIST: u32 = 17;
 const ENAMETOOLONG: u32 = 63;
@@ -23,7 +23,63 @@ pub(crate) struct Backing {
     length: u32,
     capacity: usize,
     prefix: usize,
-    file: Option<(Key, u64)>,
+    file: Option<FileBacking>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct FileMappings(Rc<RefCell<HashMap<Key, Vec<Weak<FileView>>>>>);
+
+pub(crate) struct FileView {
+    pub(crate) end: Cell<u64>,
+    identity: Key,
+    mappings: FileMappings,
+}
+
+impl Drop for FileView {
+    fn drop(&mut self) {
+        let mut files = self.mappings.0.borrow_mut();
+        let Some(views) = files.get_mut(&self.identity) else {
+            return;
+        };
+        views.retain(|view| view.strong_count() != 0);
+        if views.is_empty() {
+            files.remove(&self.identity);
+        }
+    }
+}
+
+struct FileBacking {
+    identity: Key,
+    offset: u64,
+    mappings: FileMappings,
+}
+
+impl FileMappings {
+    fn track(&self, identity: Key, end: u64) -> Rc<FileView> {
+        let view = Rc::new(FileView {
+            end: Cell::new(end),
+            identity,
+            mappings: self.clone(),
+        });
+        self.0
+            .borrow_mut()
+            .entry(identity)
+            .or_default()
+            .push(Rc::downgrade(&view));
+        view
+    }
+
+    pub(crate) fn check_resize(&self, identity: Key, length: u64) -> Result<(), u32> {
+        if self.0.borrow().get(&identity).is_some_and(|views| {
+            views
+                .iter()
+                .any(|view| view.upgrade().is_some_and(|view| view.end.get() > length))
+        }) {
+            // The host would raise SIGBUS on a subsequent access to a truncated page.
+            return Err(EBUSY);
+        }
+        Ok(())
+    }
 }
 
 impl Backing {
@@ -62,6 +118,7 @@ impl Backing {
     }
 
     pub(crate) fn map_file(
+        mappings: &FileMappings,
         file: &File,
         info: &Metadata,
         offset: u64,
@@ -101,14 +158,17 @@ impl Backing {
             length: size,
             capacity,
             prefix,
-            file: Some((Key::of_file(info), offset)),
+            file: Some(FileBacking {
+                identity: Key::of_file(info),
+                offset,
+                mappings: mappings.clone(),
+            }),
         }))
     }
 
-    pub(crate) fn file_offset(&self, identity: Key) -> Option<u64> {
-        self.file
-            .filter(|&(key, _)| key == identity)
-            .map(|(_, offset)| offset)
+    pub(crate) fn track_file_view(&self, backed_end: u64) -> Option<Rc<FileView>> {
+        let file = self.file.as_ref()?;
+        Some(file.mappings.track(file.identity, file.offset + backed_end))
     }
 
     pub(crate) fn sync(&self, asynchronous: bool) -> Result<(), u32> {

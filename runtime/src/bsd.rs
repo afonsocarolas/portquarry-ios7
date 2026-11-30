@@ -3,7 +3,7 @@ use crate::file_lock::{Key as LockKey, Locks};
 use crate::local_socket::Socket;
 use crate::mach::Mach;
 use crate::macho::word;
-use crate::shared_memory::{self, SharedMemory};
+use crate::shared_memory::{self, FileMappings, SharedMemory};
 use crate::vm::Vm;
 use crate::xattr::Attributes;
 use crate::Firmware;
@@ -64,6 +64,7 @@ pub(crate) struct Files {
     locks: Locks,
     attributes: Attributes,
     pub(crate) shared: SharedMemory,
+    file_mappings: FileMappings,
     creation_mask: u32,
 }
 
@@ -78,6 +79,7 @@ impl Default for Files {
             locks: Locks::default(),
             attributes: Attributes::default(),
             shared: SharedMemory::default(),
+            file_mappings: FileMappings::default(),
             creation_mask: 0o022,
         }
     }
@@ -122,6 +124,15 @@ struct DirectoryEntry {
 }
 
 impl Files {
+    pub(crate) fn for_firmware(firmware: Option<&Firmware>) -> Self {
+        Self {
+            file_mappings: firmware
+                .and_then(Firmware::file_mappings)
+                .unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn extended_attribute(
         &mut self,
         memory: &mut Memory,
@@ -315,7 +326,6 @@ impl Files {
     pub(crate) fn guarded_open(
         &mut self,
         memory: &Memory,
-        vm: &Vm,
         firmware: Option<&Firmware>,
         args: [u32; 5],
     ) -> BsdResult {
@@ -327,7 +337,7 @@ impl Files {
         if token == 0 {
             return Err(EINVAL);
         }
-        let descriptor = self.open(memory, vm, firmware, path, flags, mode)?;
+        let descriptor = self.open(memory, firmware, path, flags, mode)?;
         self.controls.get_mut(&descriptor).unwrap().guard = Some((token, policy));
         Ok(descriptor)
     }
@@ -484,7 +494,6 @@ impl Files {
     pub(crate) fn open(
         &mut self,
         memory: &Memory,
-        vm: &Vm,
         firmware: Option<&Firmware>,
         pointer: u32,
         flags: u32,
@@ -532,7 +541,8 @@ impl Files {
         };
         let info = file.metadata().map_err(errno)?;
         if flags & O_TRUNC != 0 && info.is_file() && info.len() != 0 {
-            vm.check_file_resize(LockKey::of_file(&info), 0)?;
+            self.file_mappings
+                .check_resize(LockKey::of_file(&info), 0)?;
             file.set_len(0).map_err(errno)?;
         }
         let is_data = firmware
@@ -796,7 +806,7 @@ impl Files {
         Ok(descriptor)
     }
 
-    pub(crate) fn ftruncate(&self, vm: &Vm, descriptor: u32, length: u64) -> BsdResult {
+    pub(crate) fn ftruncate(&self, descriptor: u32, length: u64) -> BsdResult {
         if let Some(object) = self.shared_descriptors.get(&descriptor) {
             return object.truncate(length);
         }
@@ -804,7 +814,8 @@ impl Files {
             if self.can_write(descriptor) && open.directory.is_none() && length <= i64::MAX as u64 {
                 let info = open.file.metadata().map_err(errno)?;
                 if length < info.len() {
-                    vm.check_file_resize(LockKey::of_file(&info), length)?;
+                    self.file_mappings
+                        .check_resize(LockKey::of_file(&info), length)?;
                 }
                 return open.file.set_len(length).map(|()| 0).map_err(errno);
             }
@@ -872,7 +883,13 @@ impl Files {
         }
         if flags == 1 {
             if open.writable_volume && access == 2 {
-                let backing = shared_memory::Backing::map_file(file, &info, offset, size)?;
+                let backing = shared_memory::Backing::map_file(
+                    &self.file_mappings,
+                    file,
+                    &info,
+                    offset,
+                    size,
+                )?;
                 return vm.map_shared(memory, backing, 0, size, protection, 7);
             }
             if protection & 2 != 0 {
@@ -1718,18 +1735,18 @@ mod tests {
         assert!(memory.write_raw(0x1500, b"ab"));
         assert!(memory.write_raw(0x1600, b"com.apple.test\0"));
 
-        let mut files = Files::default();
+        let mut files = Files::for_firmware(Some(&firmware));
         let mut vm = Vm::default();
         assert_eq!(
-            files.open(&memory, &vm, Some(&firmware), 0x1200, O_CREAT | 2, 0o644),
+            files.open(&memory, Some(&firmware), 0x1200, O_CREAT | 2, 0o644),
             Err(EROFS)
         );
         assert_eq!(
-            files.open(&memory, &vm, Some(&firmware), 0x1300, O_CREAT | 2, 0o644),
+            files.open(&memory, Some(&firmware), 0x1300, O_CREAT | 2, 0o644),
             Err(13)
         );
         let descriptor = files
-            .open(&memory, &vm, Some(&firmware), 0x1000, O_CREAT | 2, 0o644)
+            .open(&memory, Some(&firmware), 0x1000, O_CREAT | 2, 0o644)
             .unwrap();
         assert_eq!(access(&memory, Some(&firmware), 0x1000, 2), Ok(0));
         assert_eq!(
@@ -1738,10 +1755,7 @@ mod tests {
         );
         assert_eq!(files.seek(descriptor, 0, 1), Ok(0));
         assert_eq!(files.fsync(descriptor), Ok(0));
-        assert_eq!(
-            files.ftruncate(&vm, descriptor, u64::from(2 * PAGE_SIZE)),
-            Ok(0)
-        );
+        assert_eq!(files.ftruncate(descriptor, u64::from(2 * PAGE_SIZE)), Ok(0));
         let mapping = files
             .mmap_file(
                 &mut memory,
@@ -1761,9 +1775,14 @@ mod tests {
         assert!(memory.read_raw(alias + PAGE_SIZE, &mut shared));
         assert_eq!(&shared, b"cd");
         assert_eq!(vm.sync(&memory, mapping, PAGE_SIZE, 0x10), Ok(0));
-        assert_eq!(files.ftruncate(&vm, descriptor, 3), Err(EBUSY));
+        let second_firmware = firmware.clone();
+        let mut second = Files::for_firmware(Some(&second_firmware));
+        let second_descriptor = second
+            .open(&memory, Some(&second_firmware), 0x1000, 2, 0o644)
+            .unwrap();
+        assert_eq!(second.ftruncate(second_descriptor, 3), Err(EBUSY));
         assert_eq!(
-            files.open(&memory, &vm, Some(&firmware), 0x1000, O_TRUNC | 2, 0o644),
+            second.open(&memory, Some(&second_firmware), 0x1000, O_TRUNC | 2, 0o644),
             Err(EBUSY)
         );
         vm.deallocate(&mut memory, alias, 2 * PAGE_SIZE).unwrap();
@@ -1771,14 +1790,14 @@ mod tests {
         assert!(memory.read_raw(mapping, &mut shared));
         assert_eq!(&shared, b"cd");
         let descriptor = files
-            .open(&memory, &vm, Some(&firmware), 0x1000, 2, 0o644)
+            .open(&memory, Some(&firmware), 0x1000, 2, 0o644)
             .unwrap();
         vm.deallocate(&mut memory, mapping, PAGE_SIZE).unwrap();
         assert_eq!(
             &fs::read(data.join("tmp/file"))?[PAGE_SIZE as usize..][..2],
             b"cd"
         );
-        assert_eq!(files.ftruncate(&vm, descriptor, 3), Ok(0));
+        assert_eq!(second.ftruncate(second_descriptor, 3), Ok(0));
         assert_eq!(
             files.extended_attribute(
                 &mut memory,
@@ -1811,6 +1830,8 @@ mod tests {
         assert!(!system.join("private/var/tmp/file").exists());
         assert!(!core_services.join("test").exists());
         drop(firmware);
+        assert!(Firmware::read(&system)?.mount_data(&data).is_err());
+        drop(second_firmware);
         Firmware::read(&system)?.mount_data(&data)?;
         Ok(())
     }

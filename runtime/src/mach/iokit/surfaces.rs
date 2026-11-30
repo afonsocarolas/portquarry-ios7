@@ -172,6 +172,45 @@ impl Surfaces {
         Ok(identifier)
     }
 
+    pub(super) fn snapshot(
+        &mut self,
+        existing: Option<u32>,
+        frame: &DisplayFrame,
+        vm: &mut Vm,
+        memory: &mut Memory,
+    ) -> Result<u32, u32> {
+        if (frame.width, frame.height, frame.rgb.len()) != (640, 960, 640 * 960 * 3) {
+            return Err(BAD_ARGUMENT);
+        }
+        let identifier = match existing {
+            Some(identifier) => identifier,
+            None => self.allocate(
+                Layout {
+                    width: 640,
+                    height: 960,
+                    stride: 640 * 4,
+                    element: 4,
+                    format: BGRA,
+                    size: 640 * 960 * 4,
+                },
+                vm,
+                memory,
+            )?,
+        };
+        let surface = self.entries.get(&identifier).ok_or(BAD_ARGUMENT)?;
+        let pixels: Vec<_> = frame
+            .rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[red, green, blue]| [blue, green, red, 255])
+            .collect();
+        if !memory.write_raw(surface.address, &pixels) {
+            return Err(BAD_ARGUMENT);
+        }
+        Ok(identifier)
+    }
+
     pub(super) fn read_rgb(
         &self,
         identifier: u32,

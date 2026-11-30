@@ -235,6 +235,22 @@ extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32) -> bool {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_return_home() -> bool {
+    SESSION.with(|session| {
+        session
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|guest| match guest.return_home() {
+                Ok(returned) => returned,
+                Err(error) => {
+                    eprintln!("workspace: {error}");
+                    false
+                }
+            })
+    })
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_close() {
     SESSION.with(|session| session.replace(None));
 }

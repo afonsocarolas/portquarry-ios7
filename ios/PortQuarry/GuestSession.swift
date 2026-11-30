@@ -490,6 +490,10 @@ final class GuestSession: ObservableObject {
     }
 
     func button(_ name: String, down: Bool) {
+        if let rustGuest, name == "home" {
+            if !down { rustGuest.returnHome() }
+            return
+        }
         inputPipe.fileHandleForWriting.write("\(name) \(down ? "down" : "up")\n".data(using: .utf8)!)
     }
 

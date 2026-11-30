@@ -18,6 +18,10 @@ pub(crate) struct ProcessInfo {
 }
 
 impl ProcessInfo {
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
     pub(crate) fn new(pid: u32, argv0: &[u8]) -> Self {
         let mut path = argv0.to_vec();
         path.push(0);

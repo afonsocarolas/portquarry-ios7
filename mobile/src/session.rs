@@ -1,7 +1,7 @@
-use portquarry_runtime::{prepare_launch_services, Firmware, Process, TouchPhase};
+use portquarry_runtime::{prepare_launch_services, DisplayFrame, Firmware, Process, TouchPhase};
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const GUEST_BUDGET: u64 = 600_000_000;
@@ -10,9 +10,17 @@ const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBo
 
 pub struct GuestSession {
     process: Process,
+    foreground: Option<Foreground>,
     _bundle: Option<TempDir>,
     uses_gl: bool,
     budget: u64,
+    returning_home: Option<Instant>,
+}
+
+struct Foreground {
+    process: Process,
+    startup_deadline: Option<Instant>,
+    snapshot: Option<DisplayFrame>,
 }
 
 pub struct ScreenFrame {
@@ -79,18 +87,102 @@ impl GuestSession {
         )?;
         Ok(Self {
             process,
+            foreground: None,
             uses_gl: bundle.is_some(),
             _bundle: bundle,
             budget: if home { HOME_BUDGET } else { GUEST_BUDGET },
+            returning_home: None,
         })
     }
 
     pub fn touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
-        self.process.queue_touch(phase, x, y)
+        self.foreground
+            .as_mut()
+            .map(|app| &mut app.process)
+            .unwrap_or(&mut self.process)
+            .queue_touch(phase, x, y)
+    }
+
+    pub fn return_home(&mut self) -> io::Result<bool> {
+        let Some(app) = self.foreground.as_mut() else {
+            return Ok(false);
+        };
+        if app.startup_deadline.is_some() {
+            self.process
+                .finish_workspace_launch(&mut app.process, false)?;
+            self.foreground = None;
+            return Ok(true);
+        }
+        if self.returning_home.is_none() {
+            self.process.press_home_button(app.snapshot.take());
+            self.returning_home = Some(Instant::now() + Duration::from_secs(10));
+        }
+        Ok(true)
     }
 
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
-        let output = if self.uses_gl {
+        let rendering_app = self.foreground.is_some() && self.returning_home.is_none();
+        let output = if let Some(deadline) = self.returning_home {
+            let frame = self.process.run_to_uikit_frame(
+                self.budget,
+                timeout,
+                &mut io::sink(),
+                &mut io::sink(),
+                false,
+            );
+            if !self.process.workspace_application_active() {
+                self.foreground = None;
+                self.returning_home = None;
+            } else if Instant::now() >= deadline {
+                self.process.close_workspace_application()?;
+                self.foreground = None;
+                self.returning_home = None;
+            }
+            frame
+        } else if let Some(app) = self.foreground.as_mut() {
+            if app.startup_deadline.is_none() {
+                match self.process.run_to_uikit_frame(
+                    HOME_BUDGET,
+                    timeout.min(Duration::from_millis(2)),
+                    &mut io::sink(),
+                    &mut io::sink(),
+                    false,
+                ) {
+                    Ok(_) => (),
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            let frame = app.process.run_to_uikit_frame(
+                GUEST_BUDGET,
+                timeout,
+                &mut io::sink(),
+                &mut io::sink(),
+                false,
+            );
+            match &frame {
+                Ok(_) => {
+                    if app.startup_deadline.take().is_some() {
+                        self.process
+                            .finish_workspace_launch(&mut app.process, true)?;
+                    }
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::TimedOut
+                        && app
+                            .startup_deadline
+                            .is_none_or(|deadline| Instant::now() < deadline) =>
+                {
+                    ()
+                }
+                Err(error) => {
+                    eprintln!("workspace application: {error}");
+                    self.return_home()?;
+                    return Ok(None);
+                }
+            }
+            frame
+        } else if self.uses_gl {
             self.process.run_to_display_frame(
                 self.budget,
                 timeout,
@@ -107,18 +199,34 @@ impl GuestSession {
                 false,
             )
         };
+        if self.foreground.is_none() {
+            self.foreground = self
+                .process
+                .open_workspace_application(&mut io::stderr())?
+                .map(|process| Foreground {
+                    process,
+                    startup_deadline: Some(Instant::now() + Duration::from_secs(25)),
+                    snapshot: None,
+                });
+        }
         match output {
-            Ok(frame) => Ok(Some(ScreenFrame {
-                width: frame.width,
-                height: frame.height,
-                argb: frame
-                    .rgb
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|&[red, green, blue]| u32::from_be_bytes([255, red, green, blue]))
-                    .collect(),
-            })),
+            Ok(frame) => {
+                let screen = ScreenFrame {
+                    width: frame.width,
+                    height: frame.height,
+                    argb: frame
+                        .rgb
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .map(|&[red, green, blue]| u32::from_be_bytes([255, red, green, blue]))
+                        .collect(),
+                };
+                if rendering_app {
+                    self.foreground.as_mut().unwrap().snapshot = Some(frame);
+                }
+                Ok(Some(screen))
+            }
             Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
             Err(error) => Err(error),
         }

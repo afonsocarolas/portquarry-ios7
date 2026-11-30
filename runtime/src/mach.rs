@@ -14,7 +14,9 @@ mod port_notifications;
 mod status_bar;
 mod tcc;
 mod wifi;
+mod workspace;
 mod xpc;
+pub(crate) use workspace::Launch as WorkspaceLaunch;
 
 const HOST_PORT: u32 = 0x103;
 const TASK_PORT: u32 = 0x10b;
@@ -130,6 +132,8 @@ pub(crate) struct Mach {
     port_notifications: port_notifications::Requests,
     installation: Option<installation::Installation>,
     privacy: Option<tcc::Privacy>,
+    workspace: Option<workspace::Workspace>,
+    pub(crate) pid: u32,
 }
 
 impl Mach {
@@ -166,6 +170,8 @@ impl Mach {
             port_notifications: port_notifications::Requests::default(),
             installation: None,
             privacy: None,
+            workspace: None,
+            pid: crate::process::PID,
         }
     }
 
@@ -432,6 +438,14 @@ impl Mach {
         }
         if let Some(privacy) = &mut self.privacy {
             privacy.remove_port(name);
+        }
+        if let Some(workspace) = &mut self.workspace {
+            for (alias, reply) in workspace.remove_port(name) {
+                self.send_once.remove(&alias);
+                if reply != name {
+                    self.destroy_port(reply, false);
+                }
+            }
         }
         for port in self.services.values_mut().filter(|port| **port == name) {
             *port = 0;
@@ -828,7 +842,7 @@ impl Mach {
             trailer[4] = 1; // Kernel security token.
         } else {
             trailer[3..10].fill(501); // Effective, real and audit identities of the mobile guest.
-            trailer[10] = crate::process::PID;
+            trailer[10] = self.pid;
         }
         trailer[13] = port.context as u32;
         trailer[14] = (port.context >> 32) as u32;
@@ -856,6 +870,13 @@ impl Mach {
         thread_state: impl Fn(u32) -> Option<State>,
     ) -> Result<(), u32> {
         let destination = word(request, 8);
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.owns(destination))
+        {
+            return self.workspace_message(destination, request);
+        }
         if self
             .privacy
             .as_ref()

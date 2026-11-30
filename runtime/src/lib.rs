@@ -19,6 +19,7 @@ mod system_sound;
 mod threads;
 mod uikit;
 mod vm;
+mod workspace_snapshot;
 mod xattr;
 
 pub use firmware::Firmware;

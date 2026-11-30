@@ -16,6 +16,7 @@ final class RustGuest {
     private let lock = NSLock()
     private var touches: [Touch] = []
     private var stopping = false
+    private var returningHome = false
     private let frame: (UnsafeRawPointer, Int, Int) -> Void
 
     init(frame: @escaping (UnsafeRawPointer, Int, Int) -> Void) {
@@ -57,6 +58,12 @@ final class RustGuest {
         lock.unlock()
     }
 
+    func returnHome() {
+        lock.lock()
+        returningHome = true
+        lock.unlock()
+    }
+
     private func run(firmware: URL, data: URL, source: Source) -> String? {
         var error = [CChar](repeating: 0, count: 512)
         let opened: Bool
@@ -80,10 +87,13 @@ final class RustGuest {
         while true {
             lock.lock()
             let stop = stopping
+            let home = returningHome
+            returningHome = false
             let input = touches
             touches.removeAll(keepingCapacity: true)
             lock.unlock()
             if stop { return nil }
+            if home { _ = pq_guest_return_home() }
             for touch in input {
                 _ = pq_guest_touch(touch.phase, touch.x, touch.y)
             }

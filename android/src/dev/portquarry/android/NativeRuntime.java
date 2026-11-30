@@ -20,5 +20,6 @@ final class NativeRuntime {
     static native void nativeOpenIpa(String firmwareRoot, String archive, String scratch, String data) throws IOException;
     static native int[] nativeRender(int timeoutMillis) throws IOException;
     static native void nativeTouch(int phase, float x, float y);
+    static native boolean nativeReturnHome() throws IOException;
     static native void nativeClose();
 }

@@ -10,6 +10,7 @@ pub(super) const VERSION: u32 = 3;
 pub(super) const DICTIONARY: u32 = 0xf000;
 pub(super) const NULL: u32 = 0x1000;
 pub(super) const BOOL: u32 = 0x2000;
+pub(super) const INTEGER: u32 = 0x3000;
 pub(super) const STRING: u32 = 0x9000;
 
 pub(super) struct Dictionary<'a>(BTreeMap<&'a [u8], &'a [u8]>);
@@ -72,7 +73,7 @@ fn cell_length(bytes: &[u8]) -> Option<usize> {
     Some(match kind {
         NULL => 4,
         BOOL => 8,
-        0x3000 | 0x4000 | 0x5000 | 0x6000 => 12,
+        INTEGER | 0x4000 | 0x5000 | 0x6000 => 12,
         0xa000 => 20,
         0x8000 | STRING | 0xe000 | DICTIONARY => {
             let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
@@ -101,7 +102,14 @@ pub(super) fn boolean(value: bool) -> [u8; 8] {
 }
 
 pub(super) fn message(fields: &[(&[u8], &[u8])]) -> Vec<u8> {
-    let mut body: Vec<_> = [MAGIC, VERSION, DICTIONARY, 0, fields.len() as u32]
+    let mut body = Vec::from(MAGIC.to_le_bytes());
+    body.extend(VERSION.to_le_bytes());
+    body.extend(dictionary(fields));
+    body
+}
+
+pub(super) fn dictionary(fields: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let mut body: Vec<_> = [DICTIONARY, 0, fields.len() as u32]
         .into_iter()
         .flat_map(u32::to_le_bytes)
         .collect();
@@ -110,9 +118,24 @@ pub(super) fn message(fields: &[(&[u8], &[u8])]) -> Vec<u8> {
         body.resize((body.len() + 1).next_multiple_of(4), 0);
         body.extend(cell);
     }
-    let dictionary_size = body.len() as u32 - 16;
-    body[12..16].copy_from_slice(&dictionary_size.to_le_bytes());
+    let dictionary_size = body.len() as u32 - 8;
+    body[4..8].copy_from_slice(&dictionary_size.to_le_bytes());
     body
+}
+
+pub(super) fn integer(value: i64) -> [u8; 12] {
+    let mut cell = [0; 12];
+    cell[..4].copy_from_slice(&INTEGER.to_le_bytes());
+    cell[4..].copy_from_slice(&value.to_le_bytes());
+    cell
+}
+
+pub(super) fn string(value: &[u8]) -> Vec<u8> {
+    let mut cell = Vec::from(STRING.to_le_bytes());
+    cell.extend((value.len() as u32 + 1).to_le_bytes());
+    cell.extend(value);
+    cell.resize((cell.len() + 1).next_multiple_of(4), 0);
+    cell
 }
 
 impl Mach {
@@ -135,6 +158,10 @@ impl Mach {
                     .is_some_and(|service| service.owns(port))
                     || self
                         .privacy
+                        .as_ref()
+                        .is_some_and(|service| service.owns(port))
+                    || self
+                        .workspace
                         .as_ref()
                         .is_some_and(|service| service.owns(port))
             })

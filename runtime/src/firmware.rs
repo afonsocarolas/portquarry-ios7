@@ -1,4 +1,5 @@
 use crate::macho::{word, Image};
+use crate::shared_memory::FileMappings;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -9,15 +10,17 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const CACHE_PATH: &str = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7";
 const BOARD_PROFILE: &str = "/System/Library/CoreServices/SpringBoard.app/N90AP.plist";
 pub(crate) const CAPABILITIES: &[u8] = b"GSCapabilities";
 
+#[derive(Clone)]
 pub struct Firmware {
     root: PathBuf,
-    data: Option<MountedData>,
+    data: Option<Rc<MountedData>>,
     bundles: Vec<MountedBundle>,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
@@ -27,8 +30,10 @@ pub struct Firmware {
 struct MountedData {
     root: PathBuf,
     _lock: File,
+    file_mappings: FileMappings,
 }
 
+#[derive(Clone)]
 struct MountedBundle {
     guest_root: PathBuf,
     host_root: PathBuf,
@@ -114,11 +119,16 @@ impl Firmware {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        self.data = Some(MountedData {
+        self.data = Some(Rc::new(MountedData {
             root: volume,
             _lock: lock,
-        });
+            file_mappings: FileMappings::default(),
+        }));
         Ok(())
+    }
+
+    pub(crate) fn file_mappings(&self) -> Option<FileMappings> {
+        self.data.as_ref().map(|data| data.file_mappings.clone())
     }
 
     fn check_data_location(&self, volume: &Path) -> io::Result<()> {

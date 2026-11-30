@@ -45,9 +45,16 @@ pub(crate) struct Input {
     down_delivered: bool,
     down_taken: Option<Instant>,
     wake: Option<Instant>,
+    home_button: Option<Option<Instant>>,
 }
 
 impl Input {
+    pub(crate) fn press_home(&mut self) {
+        if self.home_button.is_none() {
+            self.home_button = Some(None);
+        }
+    }
+
     pub(crate) fn touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
         if !(0.0..320.0).contains(&x)
             || !(0.0..480.0).contains(&y)
@@ -75,6 +82,26 @@ impl Input {
     pub(crate) fn deliver(&mut self, mach: &mut Mach) {
         self.wake = None;
         let now = Instant::now();
+        if let Some(release) = self.home_button {
+            if let Some(release_at) = release.filter(|&release_at| now < release_at) {
+                self.wake = Some(release_at);
+                return;
+            }
+            let mut event = [0; 52];
+            event[..4].copy_from_slice(&(1000u32 + u32::from(release.is_some())).to_le_bytes());
+            event[28..36].copy_from_slice(&mach.monotonic_ticks().to_le_bytes());
+            if !mach.post_input(&event) {
+                self.wake = Some(now + Duration::from_millis(2));
+                return;
+            }
+            if release.is_none() {
+                let time = now + Duration::from_millis(100);
+                self.home_button = Some(Some(time));
+                self.wake = Some(time);
+                return;
+            }
+            self.home_button = None;
+        }
         while let Some(&touch) = self.pending.front() {
             if self.down_delivered && touch.phase != TouchPhase::Down {
                 if !mach.input_queue_empty() {
@@ -102,7 +129,7 @@ impl Input {
     }
 
     pub(crate) fn drained(&self, mach: &Mach) -> bool {
-        self.pending.is_empty() && mach.input_queue_idle()
+        self.pending.is_empty() && self.home_button.is_none() && mach.input_queue_idle()
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {

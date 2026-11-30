@@ -1,0 +1,539 @@
+use super::{xpc, Mach, HEADER_SIZE, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT};
+use crate::macho::word;
+use std::collections::{BTreeMap, HashMap};
+
+const SERVICE: &[u8] = b"com.apple.backboard.workspaceserverconnection";
+const SPRINGBOARD: &[u8] = b"com.apple.springboard";
+const NULL: [u8; 4] = xpc::NULL.to_le_bytes();
+
+#[derive(Default)]
+struct Client {
+    receiver: u32,
+    registered: bool,
+    locked: bool,
+    suspended: bool,
+}
+
+pub(crate) struct Launch {
+    channel: u32,
+    pub(crate) bundle: String,
+    token: Vec<u8>,
+}
+
+pub(super) struct Workspace {
+    manager: u32,
+    clients: HashMap<u32, Client>,
+    pending: Option<Launch>,
+    foreground: Option<(u32, String)>,
+    retired: Option<(u32, String)>,
+    handoffs: HashMap<u32, Handoff>,
+}
+
+struct Handoff {
+    channel: u32,
+    reply_port: u32,
+    will_resume: bool,
+}
+
+impl Workspace {
+    pub(super) fn owns(&self, port: u32) -> bool {
+        port == self.manager
+            || self.clients.contains_key(&port)
+            || self.handoffs.contains_key(&port)
+    }
+
+    pub(super) fn remove_port(&mut self, port: u32) -> Vec<(u32, u32)> {
+        self.clients
+            .retain(|channel, client| *channel != port && client.receiver != port);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| !self.clients.contains_key(&pending.channel))
+        {
+            self.pending = None;
+        }
+        if self
+            .foreground
+            .as_ref()
+            .is_some_and(|(channel, _)| !self.clients.contains_key(channel))
+        {
+            self.foreground = None;
+        }
+        if self
+            .retired
+            .as_ref()
+            .is_some_and(|(channel, _)| !self.clients.contains_key(channel))
+        {
+            self.retired = None;
+        }
+        let mut closed = Vec::new();
+        self.handoffs.retain(|alias, handoff| {
+            let retained = *alias != port
+                && handoff.reply_port != port
+                && self.clients.contains_key(&handoff.channel);
+            if !retained {
+                closed.push((*alias, handoff.reply_port));
+            }
+            retained
+        });
+        closed
+    }
+}
+
+impl Mach {
+    pub(crate) fn install_workspace(&mut self) -> Option<()> {
+        let manager = self.allocate_name()?;
+        self.services.insert(SERVICE.to_vec(), manager);
+        self.workspace = Some(Workspace {
+            manager,
+            clients: HashMap::new(),
+            pending: None,
+            foreground: None,
+            retired: None,
+            handoffs: HashMap::new(),
+        });
+        Some(())
+    }
+
+    pub(super) fn workspace_message(
+        &mut self,
+        destination: u32,
+        request: &[u8],
+    ) -> Result<(), u32> {
+        let (bits, local, id) = (word(request, 0), word(request, 12), word(request, 20));
+        let data = &request[HEADER_SIZE..];
+        if self
+            .workspace
+            .as_ref()
+            .unwrap()
+            .handoffs
+            .contains_key(&destination)
+        {
+            if (bits, local, id) != (18, 0, xpc::REPLY) {
+                return Err(SEND_INVALID_DATA);
+            }
+            return self.workspace_received_handoff(destination, data);
+        }
+        if !self.send_rights.contains_key(&destination) {
+            return Err(SEND_INVALID_DEST);
+        }
+        if self.workspace.as_ref().unwrap().manager == destination {
+            if (bits, local, id) != (0x80000013, 0, xpc::CONNECT) {
+                return Err(SEND_INVALID_DATA);
+            }
+            let (channel, receiver) = self.open_xpc_channel(data)?;
+            self.workspace.as_mut().unwrap().clients.insert(
+                channel,
+                Client {
+                    receiver,
+                    ..Client::default()
+                },
+            );
+            return Ok(());
+        }
+        if (bits, local, id) != (0x13, 0, xpc::MESSAGE) {
+            return Err(SEND_INVALID_DATA);
+        }
+        let mut fields = xpc::Dictionary::from_message(data)?.fields();
+        let operation = fields.remove(&b"message"[..]).ok_or(SEND_INVALID_DATA)?;
+        if operation.len() != 12 || word(operation, 0) != xpc::INTEGER {
+            return Err(SEND_INVALID_DATA);
+        }
+        let operation = i64::from_le_bytes(operation[4..].try_into().unwrap());
+        let client = self
+            .workspace
+            .as_mut()
+            .unwrap()
+            .clients
+            .get_mut(&destination)
+            .unwrap();
+        if operation == 16
+            && fields.len() == 1
+            && field(&fields, b"bundleIdentifier") == xpc::string(SPRINGBOARD)
+        {
+            client.registered = true;
+            return Ok(());
+        }
+        if !client.registered {
+            return Err(SEND_INVALID_DATA);
+        }
+        match operation {
+            1 => self.workspace_activate(destination, &fields),
+            2 | 3 => {
+                let suspended = operation == 2;
+                let (key, class): (&[u8], &[u8]) = if suspended {
+                    (
+                        b"deactivationSettings",
+                        b"BKSApplicationDeactivationSettings",
+                    )
+                } else {
+                    (b"activationSettings", b"BKSApplicationActivationSettings")
+                };
+                optional_object(field(&fields, key), class)?;
+                if client.suspended != suspended {
+                    self.workspace_emit(
+                        destination,
+                        26,
+                        &[(b"suspended", &xpc::boolean(suspended))],
+                    )?;
+                    self.workspace
+                        .as_mut()
+                        .unwrap()
+                        .clients
+                        .get_mut(&destination)
+                        .unwrap()
+                        .suspended = suspended;
+                }
+                Ok(())
+            }
+            4 => {
+                client.locked = match field(&fields, b"locked") {
+                    value if value == xpc::boolean(true) => true,
+                    value if value == xpc::boolean(false) => false,
+                    _ => return Err(SEND_INVALID_DATA),
+                };
+                Ok(())
+            }
+            7 if fields.len() == 3 => {
+                for key in [b"bundleIdentifier".as_slice(), b"uniqueID", b"name"] {
+                    xpc::text(field(&fields, key))?;
+                }
+                Ok(())
+            }
+            8 if fields.len() == 1 => xpc::text(field(&fields, b"uniqueID")).map(|_| ()),
+            _ => Err(SEND_INVALID_DATA),
+        }
+    }
+
+    fn workspace_activate(&mut self, channel: u32, fields: &Fields<'_>) -> Result<(), u32> {
+        let token = field(fields, b"activationToken");
+        if !object(token, b"BKSWorkspaceActivationToken")?.contains_key(&b"timestamp"[..]) {
+            return Err(SEND_INVALID_DATA);
+        }
+        let activation = optional_object(
+            field(fields, b"activationSettings"),
+            b"BKSApplicationActivationSettings",
+        )?;
+        let deactivation = optional_object(
+            field(fields, b"deactivationSettings"),
+            b"BKSApplicationDeactivationSettings",
+        )?;
+        let target = field(fields, b"bundleIdentifier");
+        if target == NULL {
+            return self.workspace_request_home(channel, token, activation, deactivation.is_some());
+        }
+        let identifier = xpc::text(target)?;
+        let bundle = std::str::from_utf8(identifier).map_err(|_| SEND_INVALID_DATA)?;
+        let launch = Launch {
+            channel,
+            bundle: bundle.to_owned(),
+            token: token.to_vec(),
+        };
+        let workspace = self.workspace.as_mut().unwrap();
+        let client = &workspace.clients[&channel];
+        if client.locked
+            || client.suspended
+            || workspace.pending.is_some()
+            || workspace.foreground.is_some()
+            || field(&activation.ok_or(SEND_INVALID_DATA)?, b"suspended") == xpc::boolean(true)
+        {
+            return self.workspace_failed(launch);
+        }
+        workspace.pending = Some(launch);
+        Ok(())
+    }
+
+    pub(crate) fn workspace_launch_requested(&mut self) -> Option<Launch> {
+        self.workspace.as_mut()?.pending.take()
+    }
+
+    pub(crate) fn workspace_application_active(&self) -> bool {
+        self.workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.foreground.is_some())
+    }
+
+    fn workspace_request_home(
+        &mut self,
+        channel: u32,
+        token: &[u8],
+        activation: Option<Fields<'_>>,
+        deactivated: bool,
+    ) -> Result<(), u32> {
+        let workspace = self.workspace.as_ref().unwrap();
+        if workspace
+            .handoffs
+            .values()
+            .any(|handoff| handoff.channel == channel)
+        {
+            return Ok(());
+        }
+        let will_resume = workspace.clients[&channel].suspended
+            && activation.is_none_or(|settings| {
+                field(&settings, b"suspendedEventsOnly") != xpc::boolean(true)
+            });
+        self.workspace_receiver(
+            channel,
+            1 + if will_resume {
+                1 + usize::from(deactivated)
+            } else {
+                0
+            },
+        )?;
+        if will_resume {
+            let response = xpc::dictionary(&[
+                (b"willResume", &xpc::boolean(true)),
+                (b"launchFailed", &xpc::boolean(false)),
+                (
+                    b"encodedObjectClassName",
+                    &xpc::string(b"BKSWorkspaceActivationResponse"),
+                ),
+            ]);
+            self.workspace_emit(
+                channel,
+                27,
+                &[
+                    (b"activationResponse", &response),
+                    (b"activationToken", token),
+                ],
+            )?;
+        }
+        if deactivated {
+            return self.workspace_finish_home(channel, will_resume);
+        }
+        let receiver = self.workspace_receiver(channel, 1)?;
+        let reply_port = self.allocate_receive().ok_or(SEND_TIMED_OUT)?;
+        let Some(alias) = self.allocate_name() else {
+            self.destroy_port(reply_port, false);
+            return Err(SEND_TIMED_OUT);
+        };
+        self.send_once.insert(alias, reply_port);
+        let operation = xpc::integer(17);
+        let mut fields: Vec<(&[u8], &[u8])> =
+            vec![(b"message", &operation), (b"activationToken", token)];
+        let front = self
+            .workspace
+            .as_ref()
+            .unwrap()
+            .foreground
+            .as_ref()
+            .map(|(_, bundle)| xpc::string(bundle.as_bytes()));
+        if let Some(encoded_bundle) = &front {
+            fields.push((b"from", encoded_bundle));
+        }
+        let mut packet = xpc::packet(receiver, xpc::MESSAGE, 17, false, &xpc::message(&fields));
+        packet[..4].copy_from_slice(&0x1112u32.to_le_bytes());
+        packet[8..12].copy_from_slice(&alias.to_le_bytes());
+        self.enqueue_guest(receiver, packet);
+        self.workspace.as_mut().unwrap().handoffs.insert(
+            alias,
+            Handoff {
+                channel,
+                reply_port,
+                will_resume,
+            },
+        );
+        Ok(())
+    }
+
+    fn workspace_received_handoff(&mut self, alias: u32, data: &[u8]) -> Result<(), u32> {
+        let fields = xpc::Dictionary::from_message(data)?.fields();
+        if fields.keys().any(|&key| key != b"deactivationSettings") {
+            return Err(SEND_INVALID_DATA);
+        }
+        optional_object(
+            field(&fields, b"deactivationSettings"),
+            b"BKSApplicationDeactivationSettings",
+        )?;
+        let handoff = self
+            .workspace
+            .as_mut()
+            .unwrap()
+            .handoffs
+            .remove(&alias)
+            .unwrap();
+        self.send_once.remove(&alias);
+        self.destroy_port(handoff.reply_port, false);
+        self.workspace_finish_home(handoff.channel, handoff.will_resume)
+    }
+
+    fn workspace_finish_home(&mut self, channel: u32, will_resume: bool) -> Result<(), u32> {
+        self.workspace_receiver(channel, 1 + usize::from(will_resume))?;
+        let resume = xpc::boolean(will_resume);
+        let mut fields: Vec<(&[u8], &[u8])> = vec![(b"willResume", &resume)];
+        let bundle = self
+            .workspace
+            .as_ref()
+            .unwrap()
+            .foreground
+            .as_ref()
+            .map(|(_, name)| xpc::string(name.as_bytes()));
+        if let Some(bundle) = &bundle {
+            fields.push((b"from", bundle));
+        }
+        self.workspace_emit(channel, 18, &fields)?;
+        let workspace = self.workspace.as_mut().unwrap();
+        if workspace.foreground.is_some() {
+            // SpringBoard finishes its zoom animation before hearing that the former application exited.
+            workspace.retired = workspace.foreground.take();
+        }
+        if will_resume {
+            self.workspace_emit(channel, 26, &[(b"suspended", &xpc::boolean(false))])?;
+            self.workspace
+                .as_mut()
+                .unwrap()
+                .clients
+                .get_mut(&channel)
+                .unwrap()
+                .suspended = false;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn workspace_failed(&mut self, launch: Launch) -> Result<(), u32> {
+        let response = xpc::dictionary(&[
+            (b"willResume", &xpc::boolean(false)),
+            (b"launchFailed", &xpc::boolean(true)),
+            (
+                b"encodedObjectClassName",
+                &xpc::string(b"BKSWorkspaceActivationResponse"),
+            ),
+            (b"bundleID", &xpc::string(launch.bundle.as_bytes())),
+        ]);
+        self.workspace_emit(
+            launch.channel,
+            27,
+            &[
+                (b"activationResponse", &response),
+                (b"activationToken", &launch.token),
+            ],
+        )
+    }
+
+    pub(crate) fn workspace_ready(&mut self, launch: Launch, pid: u32) -> Result<(), u32> {
+        self.workspace_receiver(launch.channel, 3)?;
+        if let Some((channel, retired)) = self.workspace.as_ref().unwrap().retired.as_ref() {
+            let channel = *channel;
+            self.workspace_receiver(channel, 1 + if channel == launch.channel { 3 } else { 0 })?;
+            let retired = xpc::string(retired.as_bytes());
+            self.workspace_report_exit(channel, &retired, 0, false)?;
+            self.workspace.as_mut().unwrap().retired = None;
+        }
+        let bundle = xpc::string(launch.bundle.as_bytes());
+        let info = xpc::dictionary(&[
+            (b"bundleId", &bundle),
+            (b"pid", &xpc::integer(i64::from(pid))),
+            (b"suspended", &xpc::boolean(false)),
+            (b"classic", &xpc::boolean(false)),
+        ]);
+        self.workspace_emit(launch.channel, 21, &[(b"processInfo", &info)])?;
+        self.workspace_emit(
+            launch.channel,
+            22,
+            &[(b"bundleIdentifier", &bundle), (b"processInfo", &info)],
+        )?;
+        self.workspace_emit(
+            launch.channel,
+            18,
+            &[(b"to", &bundle), (b"willResume", &xpc::boolean(false))],
+        )?;
+        self.workspace.as_mut().unwrap().foreground = Some((launch.channel, launch.bundle));
+        Ok(())
+    }
+
+    pub(crate) fn workspace_closed(&mut self, status: i64) -> Result<(), u32> {
+        let Some((channel, bundle)) = self
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.foreground.as_ref())
+        else {
+            return Ok(());
+        };
+        let channel = *channel;
+        self.workspace_receiver(channel, 2)?;
+        let bundle = xpc::string(bundle.as_bytes());
+        self.workspace_emit(
+            channel,
+            18,
+            &[(b"from", &bundle), (b"willResume", &xpc::boolean(false))],
+        )?;
+        self.workspace_report_exit(channel, &bundle, status, true)?;
+        self.workspace.as_mut().unwrap().foreground = None;
+        Ok(())
+    }
+
+    fn workspace_report_exit(
+        &mut self,
+        channel: u32,
+        bundle: &[u8],
+        status: i64,
+        was_receiver: bool,
+    ) -> Result<(), u32> {
+        let exit_info = xpc::dictionary(&[
+            (b"status", &xpc::integer(status)),
+            (b"wasReceiver", &xpc::boolean(was_receiver)),
+            (b"terminationReason", &xpc::integer(0)),
+        ]);
+        self.workspace_emit(
+            channel,
+            23,
+            &[(b"bundleIdentifier", bundle), (b"exitInfo", &exit_info)],
+        )
+    }
+
+    fn workspace_receiver(&self, channel: u32, messages: usize) -> Result<u32, u32> {
+        let client = self
+            .workspace
+            .as_ref()
+            .and_then(|workspace| workspace.clients.get(&channel))
+            .ok_or(SEND_INVALID_DEST)?;
+        let receiver = self
+            .replies
+            .get(&client.receiver)
+            .ok_or(SEND_INVALID_DEST)?;
+        if receiver.messages.len() + messages > receiver.queue_limit {
+            return Err(SEND_TIMED_OUT);
+        }
+        Ok(client.receiver)
+    }
+
+    fn workspace_emit(
+        &mut self,
+        channel: u32,
+        operation: i64,
+        fields: &[(&[u8], &[u8])],
+    ) -> Result<(), u32> {
+        let receiver = self.workspace_receiver(channel, 1)?;
+        let message = xpc::integer(operation);
+        let mut fields = fields.to_vec();
+        fields.push((b"message", &message));
+        let response = xpc::message(&fields);
+        self.enqueue_guest(
+            receiver,
+            xpc::packet(receiver, xpc::MESSAGE, 17, false, &response),
+        );
+        Ok(())
+    }
+}
+
+type Fields<'a> = BTreeMap<&'a [u8], &'a [u8]>;
+
+fn field<'a>(fields: &Fields<'a>, key: &[u8]) -> &'a [u8] {
+    fields.get(key).copied().unwrap_or(&NULL)
+}
+
+fn object<'a>(data: &'a [u8], class: &[u8]) -> Result<Fields<'a>, u32> {
+    let fields = xpc::Dictionary::from_cell(data)?.fields();
+    if field(&fields, b"encodedObjectClassName") != xpc::string(class) {
+        return Err(SEND_INVALID_DATA);
+    }
+    Ok(fields)
+}
+
+fn optional_object<'a>(data: &'a [u8], class: &[u8]) -> Result<Option<Fields<'a>>, u32> {
+    if data == NULL {
+        Ok(None)
+    } else {
+        object(data, class).map(Some)
+    }
+}

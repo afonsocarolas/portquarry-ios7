@@ -187,6 +187,24 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTouch(
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeReturnHome(
+    mut env: JNIEnv,
+    _: JClass,
+) -> jni::sys::jboolean {
+    let result = SESSION.with(|session| match session.borrow_mut().as_mut() {
+        Some(guest) => guest.return_home(),
+        None => Ok(false),
+    });
+    match result {
+        Ok(returned) => returned.into(),
+        Err(error) => {
+            report(&mut env, error);
+            0
+        }
+    }
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeClose(_: JNIEnv, _: JClass) {
     SESSION.with(|session| session.replace(None));
 }
