@@ -77,6 +77,34 @@ unsafe extern "C" fn pq_guest_open(
     capacity: usize,
 ) -> bool {
     let result = (|| GuestSession::open(&path_from_c(root)?, &path_from_c(executable)?))();
+    open_session(result, error, capacity)
+}
+
+#[no_mangle]
+unsafe extern "C" fn pq_guest_open_ipa(
+    root: *const c_char,
+    archive: *const c_char,
+    scratch: *const c_char,
+    autoplay: bool,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let guest = (|| {
+        GuestSession::open_ipa(
+            &path_from_c(root)?,
+            &path_from_c(archive)?,
+            &path_from_c(scratch)?,
+            autoplay,
+        )
+    })();
+    open_session(guest, error, capacity)
+}
+
+unsafe fn open_session(
+    result: io::Result<GuestSession>,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
     match result {
         Ok(guest) => {
             SESSION.with(|session| session.replace(Some(guest)));

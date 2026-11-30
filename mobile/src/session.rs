@@ -2,11 +2,14 @@ use portquarry_runtime::{Firmware, Process, TouchPhase};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
+use tempfile::TempDir;
 
 const GUEST_BUDGET: u64 = 600_000_000;
 
 pub struct GuestSession {
     process: Process,
+    _bundle: Option<TempDir>,
+    uses_gl: bool,
 }
 
 pub struct ScreenFrame {
@@ -17,7 +20,27 @@ pub struct ScreenFrame {
 
 impl GuestSession {
     pub fn open(firmware_root: &Path, executable: &Path) -> io::Result<Self> {
-        let firmware = Firmware::read(firmware_root)?;
+        Self::launch(Firmware::read(firmware_root)?, executable, None, false)
+    }
+
+    pub fn open_ipa(
+        firmware_root: &Path,
+        archive: &Path,
+        scratch: &Path,
+        autoplay: bool,
+    ) -> io::Result<Self> {
+        let mut firmware = Firmware::read(firmware_root)?;
+        let (unpacked, bundle) = crate::bundle::unpack(archive, scratch)?;
+        let executable = firmware.mount_application(&bundle)?;
+        Self::launch(firmware, &executable, Some(unpacked), autoplay)
+    }
+
+    fn launch(
+        firmware: Firmware,
+        executable: &Path,
+        bundle: Option<TempDir>,
+        autoplay: bool,
+    ) -> io::Result<Self> {
         let image = firmware.executable(executable)?;
         let entry = image
             .entry
@@ -27,7 +50,12 @@ impl GuestSession {
             b"-RegisterForSystemEvents",
             b"YES",
         ];
-        let mut process = Process::load_from_firmware(firmware, &image, args, &[])?;
+        let environment: &[&[u8]] = if autoplay {
+            &[b"BUZZBEE_AUTOPLAY=1"]
+        } else {
+            &[]
+        };
+        let mut process = Process::load_from_firmware(firmware, &image, args, environment)?;
         process.start_ios6_window_server(
             entry,
             120_000_000,
@@ -35,7 +63,11 @@ impl GuestSession {
             &mut io::sink(),
             false,
         )?;
-        Ok(Self { process })
+        Ok(Self {
+            process,
+            uses_gl: bundle.is_some(),
+            _bundle: bundle,
+        })
     }
 
     pub fn touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
@@ -43,13 +75,24 @@ impl GuestSession {
     }
 
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
-        match self.process.run_to_uikit_frame(
-            GUEST_BUDGET,
-            timeout,
-            &mut io::sink(),
-            &mut io::sink(),
-            false,
-        ) {
+        let output = if self.uses_gl {
+            self.process.run_to_display_frame(
+                GUEST_BUDGET,
+                timeout,
+                &mut io::sink(),
+                &mut io::sink(),
+                false,
+            )
+        } else {
+            self.process.run_to_uikit_frame(
+                GUEST_BUDGET,
+                timeout,
+                &mut io::sink(),
+                &mut io::sink(),
+                false,
+            )
+        };
+        match output {
             Ok(frame) => Ok(Some(ScreenFrame {
                 width: frame.width,
                 height: frame.height,

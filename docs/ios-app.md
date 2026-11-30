@@ -97,6 +97,7 @@ make ios-device-check IOS_DEVICE=<设备 UDID>
 | `PQ_AUTOIMPORT` | 没有固件时自动导入「文稿」里的第一个归档 |
 | `PQ_AUTORUN` | `settings`、`safari`（配合 `PQ_URL`）、`photos` 或 `app`，就绪后自动启动 |
 | `PQ_NATIVE_SETTINGS` | 设为 `1` 并配合 `PQ_AUTORUN=settings`，用 Rust 运行时验证原版「设置」。固件归档导入也使用 Rust。IPSW 安装及其他来宾功能仍使用 Python。 |
+| `PQ_NATIVE_BUZZBEE` | 设为 `1` 并配合 `PQ_AUTORUN=buzzbee`，从 iOS 应用启动内置 BuzzBee 的 Rust 版本。`PQ_AUTOPLAY=buzzbee` 可让游戏自动飞行。 |
 | `PQ_SCRIPT` | 脚本化输入，例如 `wait:30;tap:87,366;home`，坐标是来宾的点 |
 | `PQ_AUTOPLAY` | `flappy`：按每帧画面里小鸟和水管缺口的位置自动点击，用于演示和无人值守检查。模拟器里实测得 4 分 |
 | `PQ_CAPTURE` | 把最新一帧、状态和 Python 日志写到「文稿／Diagnostics」，并记录声音源是否在宿主播放 |

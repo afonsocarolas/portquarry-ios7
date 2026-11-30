@@ -2,6 +2,11 @@ import Foundation
 
 /// A dedicated worker owns the Rust interpreter and feeds it the host's input events.
 final class RustGuest {
+    enum Source {
+        case executable(String)
+        case archive(URL, autoplay: Bool)
+    }
+
     private struct Touch {
         let phase: UInt32
         let x: Float
@@ -17,9 +22,9 @@ final class RustGuest {
         self.frame = frame
     }
 
-    func start(firmware: URL, executable: String, finished: @escaping (String?) -> Void) {
+    func start(firmware: URL, source: Source, finished: @escaping (String?) -> Void) {
         let thread = Thread { [self] in
-            let error = run(firmware: firmware, executable: executable)
+            let error = run(firmware: firmware, source: source)
             DispatchQueue.main.async { finished(error) }
         }
         thread.name = "PortQuarry Rust guest"
@@ -52,11 +57,19 @@ final class RustGuest {
         lock.unlock()
     }
 
-    private func run(firmware: URL, executable: String) -> String? {
+    private func run(firmware: URL, source: Source) -> String? {
         var error = [CChar](repeating: 0, count: 512)
-        guard pq_guest_open(firmware.path, executable, &error, error.count) else {
-            return String(cString: error)
+        let opened: Bool
+        let continuous: Bool
+        switch source {
+        case .executable(let executable):
+            opened = pq_guest_open(firmware.path, executable, &error, error.count)
+            continuous = false
+        case .archive(let archive, let autoplay):
+            opened = pq_guest_open_ipa(firmware.path, archive.path, NSTemporaryDirectory(), autoplay, &error, error.count)
+            continuous = true
         }
+        guard opened else { return String(cString: error) }
         defer { pq_guest_close() }
         let context = Unmanaged.passUnretained(self).toOpaque()
         let draw: pq_frame_handler = { context, pixels, width, height in
@@ -78,7 +91,7 @@ final class RustGuest {
             if result < 0 { return String(cString: error) }
             if firstFrame && result == 0 { return "Timed out waiting for the first iOS frame" }
             firstFrame = false
-            Thread.sleep(forTimeInterval: 0.016)
+            if !continuous { Thread.sleep(forTimeInterval: 0.016) }
         }
     }
 }

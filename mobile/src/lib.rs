@@ -1,6 +1,7 @@
 #[cfg(target_os = "ios")]
 mod apple;
 mod archive;
+mod bundle;
 #[cfg(target_os = "android")]
 mod jni;
 mod session;

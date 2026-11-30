@@ -2,6 +2,7 @@ mod bsd;
 mod events;
 mod file_lock;
 mod firmware;
+mod gles;
 mod input;
 mod local_socket;
 mod mach;

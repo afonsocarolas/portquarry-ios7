@@ -1,6 +1,7 @@
 use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOSYS, ENOTSUP, MAX_IO};
 use crate::events;
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
+use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
 use crate::mach::{Mach, MessageResult};
 use crate::macho::{word, FileType, Image};
@@ -90,6 +91,7 @@ pub struct Process {
     cpu: Cpu,
     mach: Mach,
     files: Files,
+    gles: Gles,
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
     scheduler: Scheduler,
@@ -191,6 +193,7 @@ impl Process {
             cpu,
             mach,
             files,
+            gles: Gles::default(),
             firmware,
             cache: None,
             scheduler,
@@ -251,6 +254,7 @@ impl Process {
             .checked_add(timeout)
             .ok_or_else(|| io::Error::other("display timeout exceeds the host clock range"))?;
         self.mach.capture_display();
+        self.gles.capture();
         match self.run_until(
             instruction_limit,
             stdout,
@@ -259,6 +263,9 @@ impl Process {
             Boundary::Display(deadline),
         )? {
             Completion::Display => {
+                if let Some(frame) = self.gles.take_frame() {
+                    return Ok(frame);
+                }
                 let (width, height, rgb) = self
                     .mach
                     .take_display_frame()
@@ -409,6 +416,7 @@ impl Process {
         }
         crate::uikit::install_compositor_routines(&mut self.cpu);
         crate::system_sound::install(&mut self.cpu);
+        Gles::install(&mut self.cpu);
         let address = self
             .vm
             .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
@@ -482,7 +490,9 @@ impl Process {
             _ => None,
         };
         loop {
-            if matches!(boundary, Boundary::Display(_)) && self.mach.has_display_frame() {
+            if matches!(boundary, Boundary::Display(_))
+                && (self.gles.has_frame() || self.mach.has_display_frame())
+            {
                 return Ok(Completion::Display);
             }
             check_deadline(deadline)?;
@@ -507,6 +517,25 @@ impl Process {
                 .run(quantum, stop_at.map_or(u32::MAX, |entry| entry & !1));
             if stop == Stop::Until {
                 return Ok(Completion::Address);
+            }
+            if stop == Stop::Break {
+                let address = self.cpu.st.r[15];
+                let result = self.gles.invoke(&mut self.cpu, self.scheduler.current.id)?;
+                if trace {
+                    writeln!(
+                        stderr,
+                        "[guest] OpenGL at {address:#010x} returned {result:?}"
+                    )?;
+                }
+                if let Some(result) = result {
+                    self.cpu.st.r[0] = result;
+                    let link = self.cpu.st.r[14];
+                    state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(link));
+                    self.cpu.executed += 1;
+                } else {
+                    self.cpu.skip_break = true;
+                }
+                continue;
             }
             if stop == Stop::Count && quantum < remaining {
                 self.resume_waiters();

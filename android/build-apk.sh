@@ -22,7 +22,7 @@ output="$PWD/build/dist/verification/PortQuarry-0.2.0-dev-Android-arm64.apk"
 mkdir -p "$work" "$(dirname "$output")"
 stage=$(mktemp -d "$work/apk.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
-mkdir -p "$stage/classes" "$stage/package/lib/arm64-v8a"
+mkdir -p "$stage/classes" "$stage/package/lib/arm64-v8a" "$stage/package/assets"
 
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker" cargo build --locked --release --lib \
     --target aarch64-linux-android --manifest-path mobile/Cargo.toml
@@ -30,12 +30,21 @@ cp mobile/target/aarch64-linux-android/release/libportquarry_mobile.so \
     "$stage/package/lib/arm64-v8a/"
 "${linker%/*}/llvm-strip" --strip-unneeded "$stage/package/lib/arm64-v8a/libportquarry_mobile.so"
 
+if [[ -n ${PQ_BUZZBEE_IPA:-} ]]; then
+    cp "$PQ_BUZZBEE_IPA" "$stage/package/assets/BuzzBee.ipa"
+elif [[ $(uname -s) == Darwin ]]; then
+    games/buzzbee/build.sh "$stage/package/assets/BuzzBee.ipa" >/dev/null
+else
+    printf 'Set PQ_BUZZBEE_IPA to BuzzBee.ipa built from this checkout on macOS.\n' >&2
+    exit 1
+fi
+
 javac --release 8 -classpath "$platform" -d "$stage/classes" android/src/dev/portquarry/android/*.java
 jar cf "$stage/classes.jar" -C "$stage/classes" .
 "$tools/d8" --release --min-api 24 --lib "$platform" --output "$stage/package" "$stage/classes.jar"
 "$tools/aapt2" link --debug-mode -I "$platform" --manifest android/AndroidManifest.xml \
     --version-name 0.2.0-dev --version-code 20000 -o "$stage/base.apk"
-(cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/libportquarry_mobile.so)
+(cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/libportquarry_mobile.so assets/BuzzBee.ipa)
 "$tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
 
 key="$work/test.jks"

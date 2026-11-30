@@ -14,6 +14,7 @@ portquarry-runtime = { path = "../runtime" }
 ruzstd = "0.9.1"
 tar = { version = "0.4.46", default-features = false }
 tempfile = "3.27.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21.1"

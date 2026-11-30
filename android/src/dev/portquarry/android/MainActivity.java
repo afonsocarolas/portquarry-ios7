@@ -24,7 +24,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
@@ -45,11 +47,13 @@ public final class MainActivity extends Activity {
     private TextView status;
     private Button importButton;
     private Button settingsButton;
+    private Button buzzbeeButton;
     private boolean foreground;
     private boolean guestOpen;
     private boolean busy;
     private boolean destroyed;
     private boolean running;
+    private String guestTitle;
 
     @Override
     public void onCreate(Bundle state) {
@@ -83,9 +87,13 @@ public final class MainActivity extends Activity {
         importButton.setOnClickListener(view -> pickArchive());
         settingsButton = new Button(this);
         settingsButton.setText("Open Settings");
-        settingsButton.setOnClickListener(view -> openSettings());
+        settingsButton.setOnClickListener(view -> openGuest(false));
+        buzzbeeButton = new Button(this);
+        buzzbeeButton.setText("BuzzBee");
+        buzzbeeButton.setOnClickListener(view -> openGuest(true));
         controls.addView(importButton, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(settingsButton, new LinearLayout.LayoutParams(0, -2, 1));
+        controls.addView(buzzbeeButton, new LinearLayout.LayoutParams(0, -2, 1));
         layout.addView(controls);
 
         status = new TextView(this);
@@ -166,7 +174,7 @@ public final class MainActivity extends Activity {
                     updateControls("iOS 6 firmware ready.");
                 });
             } catch (IOException | SecurityException error) {
-                fail("Firmware import", error);
+                fail("Firmware import", false, error);
             }
         });
     }
@@ -192,31 +200,48 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void openSettings() {
+    private void openGuest(boolean buzzbee) {
         File root = firmwareRoot();
         if (root == null) return;
+        String name = buzzbee ? "BuzzBee" : "iOS 6 Settings";
         busy = true;
         screen.clear();
-        updateControls("Starting iOS Settings…");
+        updateControls("Starting " + name + "…");
         worker.post(() -> {
             closeGuest();
             try {
-                NativeRuntime.nativeOpen(root.getAbsolutePath(), SETTINGS);
+                if (buzzbee) {
+                    File archive = copyBuzzBee();
+                    NativeRuntime.nativeOpenIpa(root.getAbsolutePath(), archive.getAbsolutePath(), getCacheDir().getAbsolutePath());
+                } else {
+                    NativeRuntime.nativeOpen(root.getAbsolutePath(), SETTINGS);
+                }
                 int[] first = NativeRuntime.nativeRender(45_000);
                 if (first == null) throw new IOException("Timed out waiting for the first iOS frame");
+                guestTitle = name;
                 guestOpen = true;
                 onUi(() -> {
                     screen.show(first);
                     busy = false;
                     running = true;
-                    updateControls("iOS 6 Settings");
+                    updateControls(name);
                 });
                 scheduleFrame(0);
             } catch (IOException error) {
                 closeGuest();
-                fail("iOS Settings", error);
+                fail(name, true, error);
             }
         });
+    }
+
+    private File copyBuzzBee() throws IOException {
+        File archive = new File(getCacheDir(), "BuzzBee.ipa");
+        try (InputStream source = getAssets().open("BuzzBee.ipa");
+             FileOutputStream output = new FileOutputStream(archive)) {
+            byte[] buffer = new byte[8192];
+            for (int length; (length = source.read(buffer)) != -1; ) output.write(buffer, 0, length);
+        }
+        return archive;
     }
 
     private void renderNext() {
@@ -224,10 +249,10 @@ public final class MainActivity extends Activity {
         try {
             int[] frame = NativeRuntime.nativeRender(20);
             if (frame != null) onUi(() -> screen.show(frame));
-            scheduleFrame(16);
+            scheduleFrame(guestTitle.equals("BuzzBee") ? 0 : 16);
         } catch (IOException error) {
             closeGuest();
-            fail("iOS Settings", error);
+            fail(guestTitle, true, error);
         }
     }
 
@@ -242,11 +267,11 @@ public final class MainActivity extends Activity {
         guestOpen = false;
     }
 
-    private void fail(String operation, Exception error) {
+    private void fail(String operation, boolean guest, Exception error) {
         Log.e(TAG, operation, error);
         onUi(() -> {
             busy = false;
-            if (operation.equals("iOS Settings")) running = false;
+            if (guest) running = false;
             updateControls(operation + " failed. " + error.getMessage());
         });
     }
@@ -259,6 +284,7 @@ public final class MainActivity extends Activity {
         status.setText(message);
         importButton.setEnabled(!busy);
         settingsButton.setEnabled(!busy && firmwareRoot() != null);
+        buzzbeeButton.setEnabled(settingsButton.isEnabled());
     }
 
     private int dp(int value) {

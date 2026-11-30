@@ -310,19 +310,7 @@ final class GuestSession: ObservableObject {
         image = nil
         runsHome = false
         if ProcessInfo.processInfo.environment["PQ_NATIVE_SETTINGS"] == "1" {
-            let guest = RustGuest { [weak self] pixels, width, height in
-                self?.receiveFrame(pixels, width: width, height: height, stride: width * 4)
-            }
-            rustGuest = guest
-            phase = .running("Settings")
-            guest.start(firmware: firmware, executable: "/Applications/Preferences.app/Preferences") { [weak self] error in
-                guard let self else { return }
-                self.rustGuest = nil
-                let start = self.pendingStart
-                self.pendingStart = nil
-                self.phase = error.map(Phase.failed) ?? .idle
-                start?()
-            }
+            runRustGuest(firmware, source: .executable("/Applications/Preferences.app/Preferences"), title: "Settings")
             return
         }
         send(["action": "run", "title": "Settings", "firmware": firmware.path, "network": network,
@@ -343,8 +331,29 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = false
+        let environment = ProcessInfo.processInfo.environment
+        if environment["PQ_NATIVE_BUZZBEE"] == "1", url.lastPathComponent == "BuzzBee.ipa", isIncluded(url) {
+            runRustGuest(firmware, source: .archive(url, autoplay: environment["PQ_AUTOPLAY"] == "buzzbee"), title: "BuzzBee")
+            return
+        }
         send(["action": "run", "title": url.deletingPathExtension().lastPathComponent, "firmware": firmware.path,
               "app": url.path, "network": network, "sound": sound, "data_dir": dataDirectory.path])
+    }
+
+    private func runRustGuest(_ firmware: URL, source: RustGuest.Source, title: String) {
+        let guest = RustGuest { [weak self] pixels, width, height in
+            self?.receiveFrame(pixels, width: width, height: height, stride: width * 4)
+        }
+        rustGuest = guest
+        phase = .running(title)
+        guest.start(firmware: firmware, source: source) { [weak self] error in
+            guard let self else { return }
+            self.rustGuest = nil
+            let start = self.pendingStart
+            self.pendingStart = nil
+            self.phase = error.map(Phase.failed) ?? .idle
+            start?()
+        }
     }
 
     /// Access to an archive picked from outside the app's container, held while it is unpacked.

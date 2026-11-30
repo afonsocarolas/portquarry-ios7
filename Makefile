@@ -178,6 +178,14 @@ notes-smoke: cpu | build
 buzzbee: | build
 	games/buzzbee/build.sh build/BuzzBee.ipa
 
+.PHONY: rust-buzzbee-smoke
+rust-buzzbee-smoke: buzzbee
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	mkdir -p build/rust-buzzbee
+	unzip -qo build/BuzzBee.ipa -d build/rust-buzzbee
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example buzzbee-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-buzzbee/Payload/BuzzBee.app build/rust-buzzbee
+
 buzzbee-smoke: cpu | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_buzzbee.py --root "$(FIRMWARE_ROOT)"
