@@ -1,5 +1,6 @@
 use crate::macho::{word, Image};
 use pqcpu::mem::{Memory, PAGE_SIZE};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -204,6 +205,22 @@ impl Firmware {
 
     pub(crate) fn shared_cache(&self) -> io::Result<SharedCache> {
         SharedCache::open(&self.resolve(Path::new(CACHE_PATH))?)
+    }
+
+    pub(crate) fn verify_ios6_window_server_cache(&self) -> io::Result<()> {
+        let mut cache = File::open(self.resolve(Path::new(CACHE_PATH))?)?;
+        let mut hash = Sha256::new();
+        io::copy(&mut cache, &mut hash)?;
+        if self.commpage != 0xffff1000
+            || format!("{:x}", hash.finalize())
+                != "8f673493487f9964e0327cea51756c04e2780a7ee3616c09448d46dc04abdf74"
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the window server requires the iPhone3,1 10A403 ARMv7 cache",
+            ));
+        }
+        Ok(())
     }
 }
 

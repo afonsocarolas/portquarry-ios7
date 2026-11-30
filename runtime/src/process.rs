@@ -22,6 +22,12 @@ const MAX_SEGMENT_SIZE: u32 = 128 * 1024 * 1024;
 const PID: u32 = 42;
 const THREAD_QUANTUM: u64 = 250_000;
 const UNMASKABLE_SIGNALS: u32 = (1 << (9 - 1)) | (1 << (17 - 1));
+const WINDOW_SERVER: &[u8] = b"com.apple.CARenderServer";
+
+enum Completion {
+    Address,
+    Exit(u8),
+}
 
 pub struct Process {
     cpu: Cpu,
@@ -144,6 +150,119 @@ impl Process {
         trace: bool,
         stop_at: Option<u32>,
     ) -> io::Result<u8> {
+        match self.run_until(limit, stdout, stderr, trace, stop_at)? {
+            Completion::Address => {
+                writeln!(
+                    stdout,
+                    "reached executable entry {:#010x}",
+                    self.cpu.st.r[15]
+                )?;
+                Ok(0)
+            }
+            Completion::Exit(status) => Ok(status),
+        }
+    }
+
+    pub fn start_ios6_window_server(
+        &mut self,
+        entry: u32,
+        limit: u64,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<()> {
+        let firmware = self
+            .firmware
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the window server requires firmware"))?;
+        firmware.verify_ios6_window_server_cache()?;
+        self.mach.declare_service(WINDOW_SERVER.to_vec());
+        self.mach.declare_service(b"PurpleSystemAppPort".to_vec());
+        self.mach
+            .reserve_service_port(b"PurpleWorkspacePort")
+            .ok_or_else(|| io::Error::other("cannot allocate a workspace port"))?;
+        self.mach
+            .reserve_service_port(b"com.apple.backboard.hid.services")
+            .ok_or_else(|| io::Error::other("cannot allocate a HID port"))?;
+        let start = self.cpu.executed;
+        if !matches!(
+            self.run_until(limit, stdout, stderr, trace, Some(entry))?,
+            Completion::Address
+        ) {
+            return Err(io::Error::other(
+                "guest exited before starting the window server",
+            ));
+        }
+        if !matches!(self.cache, Some((_, 0x30000000))) {
+            return Err(io::Error::other(
+                "dyld did not map the iOS 6 window server at its expected address",
+            ));
+        }
+        let address = self
+            .vm
+            .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
+            .map_err(shared_error)?;
+        // Run CARenderServerStart(), CARenderServerRegister(NULL), and [CAWindowServer server]
+        // in the firmware. The addresses apply to the cache verified above.
+        let instructions = [
+            0x4b05u16, 0x4798, 0x2000, 0x4b05, 0x4798, 0x4805, 0x4905, 0x4b06, 0x4798,
+        ];
+        let mut trampoline: Vec<_> = instructions
+            .into_iter()
+            .chain([0xbf00; 3])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        trampoline.extend(
+            [
+                0x3149d835u32,
+                0x3149d841,
+                0x397a1520,
+                0x35201d04,
+                0x351face4,
+            ]
+            .into_iter()
+            .flat_map(u32::to_le_bytes),
+        );
+        if !self.cpu.mem.write_raw(address, &trampoline)
+            || !self.cpu.mem.protect(address, u64::from(PAGE_SIZE), 5)
+        {
+            return Err(io::Error::other(
+                "cannot install the iOS 6 window server entry stub",
+            ));
+        }
+        let saved = self.cpu.st;
+        state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(address | 1));
+        let end = address + instructions.len() as u32 * 2;
+        let remaining = limit - (self.cpu.executed - start);
+        if !matches!(
+            self.run_until(remaining, stdout, stderr, trace, Some(end))?,
+            Completion::Address
+        ) || self.cpu.st.r[0] == 0
+            || !self.mach.service_is_active(WINDOW_SERVER)
+        {
+            return Err(io::Error::other(
+                "iOS 6 QuartzCore did not start its window server",
+            ));
+        }
+        self.cpu.st = saved;
+        state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(entry));
+        self.vm
+            .deallocate(&mut self.cpu.mem, address, PAGE_SIZE)
+            .map_err(shared_error)?;
+        writeln!(
+            stderr,
+            "started the original iOS 6 QuartzCore window server"
+        )
+    }
+
+    fn run_until(
+        &mut self,
+        limit: u64,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+        stop_at: Option<u32>,
+    ) -> io::Result<Completion> {
         let start = self.cpu.executed;
         loop {
             self.resume_waiters();
@@ -157,12 +276,7 @@ impl Process {
                 .cpu
                 .run(quantum, stop_at.map_or(u32::MAX, |entry| entry & !1));
             if stop == Stop::Until {
-                writeln!(
-                    stdout,
-                    "reached executable entry {:#010x}",
-                    self.cpu.st.r[15]
-                )?;
-                return Ok(0);
+                return Ok(Completion::Address);
             }
             if stop == Stop::Count && quantum < remaining {
                 self.resume_waiters();
@@ -284,7 +398,7 @@ impl Process {
                 1 if stop_at.is_some() => {
                     return Err(io::Error::other("guest exited before reaching its entry"))
                 }
-                1 => return Ok(args[0] as u8),
+                1 => return Ok(Completion::Exit(args[0] as u8)),
                 3 | 396 => self
                     .files
                     .read(&mut self.cpu.mem, args[0], args[1], args[2]),
@@ -299,6 +413,7 @@ impl Process {
                 24 | 25 | 43 | 47 => Ok(501), // Guest mobile user and group.
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
+                54 => self.files.ioctl(args[0]),
                 58 => bsd::readlink(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
@@ -487,7 +602,7 @@ impl Process {
             if action != Action::Continue && !self.switch_thread(action)? {
                 if action == Action::Terminate && !self.scheduler.has_waiters() && stop_at.is_none()
                 {
-                    return Ok(0);
+                    return Ok(Completion::Exit(0));
                 }
                 return Err(io::Error::other("no runnable guest thread"));
             }

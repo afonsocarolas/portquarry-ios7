@@ -63,6 +63,17 @@ struct DirectoryEntry {
 }
 
 impl Files {
+    pub(crate) fn ioctl(&self, descriptor: u32) -> BsdResult {
+        if descriptor < 3
+            || self.descriptors.contains_key(&descriptor)
+            || self.queues.contains_key(&descriptor)
+            || self.shared_descriptors.contains_key(&descriptor)
+        {
+            return Err(25); // ENOTTY. None of these guest devices expose ioctl operations.
+        }
+        Err(EBADF)
+    }
+
     pub(crate) fn count(&self) -> u32 {
         3 + self.descriptors.len() as u32
             + self.queues.len() as u32

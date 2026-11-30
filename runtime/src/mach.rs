@@ -405,9 +405,23 @@ impl Mach {
         owned_prefix: Option<Vec<u8>>,
     ) {
         for service in services {
-            self.services.entry(service).or_default();
+            self.declare_service(service);
         }
         self.owned_prefix = owned_prefix;
+    }
+
+    pub(crate) fn declare_service(&mut self, name: Vec<u8>) {
+        self.services.entry(name).or_default();
+    }
+
+    pub(crate) fn reserve_service_port(&mut self, name: &[u8]) -> Option<()> {
+        let port = self.allocate_receive()?;
+        self.services.insert(name.to_vec(), port);
+        Some(())
+    }
+
+    pub(crate) fn service_is_active(&self, name: &[u8]) -> bool {
+        self.services.get(name).is_some_and(|&port| port != 0)
     }
 
     pub(crate) fn new_thread_port(&mut self) -> Option<u32> {
@@ -775,6 +789,23 @@ impl Mach {
             }
             reply.extend(NDR);
             reply.extend(0u32.to_le_bytes());
+        } else if route == (TASK_PORT, 3201) {
+            if body.len() != 12 {
+                return Err(SEND_INVALID_DATA);
+            }
+            let name = word(body, 8);
+            let rights = (u32::from(self.send_rights.contains_key(&name)) << 16)
+                | (u32::from(self.replies.contains_key(&name)) << 17)
+                | (u32::from(self.port_sets.contains_key(&name)) << 19);
+            reply.extend(NDR);
+            if body[..8] != NDR {
+                reply.extend(KERN_INVALID_ARGUMENT.to_le_bytes());
+            } else if rights == 0 {
+                reply.extend(KERN_INVALID_NAME.to_le_bytes());
+            } else {
+                reply.extend(0u32.to_le_bytes());
+                reply.extend(rights.to_le_bytes());
+            }
         } else if route == (TASK_PORT, 3217) {
             if body.len() != 20 {
                 return Err(SEND_INVALID_DATA);
