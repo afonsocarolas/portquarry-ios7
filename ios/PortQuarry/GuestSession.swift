@@ -352,7 +352,7 @@ final class GuestSession: ObservableObject {
         }
         rustGuest = guest
         phase = .running(title)
-        guest.start(firmware: firmware, data: rustDataDirectory, source: source) { [weak self] error in
+        guest.start(firmware: firmware, data: rustDataDirectory, legacyData: dataDirectory, source: source) { [weak self] error in
             guard let self else { return }
             self.rustGuest = nil
             let start = self.pendingStart

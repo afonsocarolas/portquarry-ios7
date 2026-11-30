@@ -23,9 +23,9 @@ final class RustGuest {
         self.frame = frame
     }
 
-    func start(firmware: URL, data: URL, source: Source, finished: @escaping (String?) -> Void) {
+    func start(firmware: URL, data: URL, legacyData: URL, source: Source, finished: @escaping (String?) -> Void) {
         let thread = Thread { [self] in
-            let error = run(firmware: firmware, data: data, source: source)
+            let error = run(firmware: firmware, data: data, legacyData: legacyData, source: source)
             DispatchQueue.main.async { finished(error) }
         }
         thread.name = "PortQuarry Rust guest"
@@ -64,8 +64,14 @@ final class RustGuest {
         lock.unlock()
     }
 
-    private func run(firmware: URL, data: URL, source: Source) -> String? {
+    private func run(firmware: URL, data: URL, legacyData: URL, source: Source) -> String? {
         var error = [CChar](repeating: 0, count: 512)
+        let files = FileManager.default
+        if !files.fileExists(atPath: data.path), files.fileExists(atPath: legacyData.path) {
+            guard pq_guest_migrate_data(firmware.path, data.path, legacyData.path, &error, error.count) else {
+                return String(cString: error)
+            }
+        }
         let opened: Bool
         let continuous: Bool
         switch source {

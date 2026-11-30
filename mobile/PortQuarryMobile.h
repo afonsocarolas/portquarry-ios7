@@ -21,6 +21,7 @@ int32_t pq_install_ipsw(const char *archive, const char *key, const char *destin
 
 /// Use these functions on a single dedicated worker thread. The callbacks borrow their data only
 /// for the duration of the call. On failure, the functions write a NUL-terminated UTF-8 error.
+bool pq_guest_migrate_data(const char *root, const char *data, const char *legacy, char *error, size_t capacity);
 bool pq_guest_open(const char *root, const char *executable, const char *data, char *error, size_t capacity);
 bool pq_guest_open_ipa(const char *root, const char *archive, const char *scratch, const char *data,
                        bool autoplay, char *error, size_t capacity);

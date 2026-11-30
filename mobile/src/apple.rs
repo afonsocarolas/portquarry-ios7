@@ -1,5 +1,5 @@
 use crate::{install_firmware, install_ipsw, GuestSession, InstallStage};
-use portquarry_runtime::TouchPhase;
+use portquarry_runtime::{Firmware, TouchPhase};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, OsStr};
 use std::fs::File;
@@ -120,6 +120,25 @@ impl<F: FnMut(usize)> Read for ProgressReader<F> {
         (self.progress)(read);
         Ok(read)
     }
+}
+
+#[no_mangle]
+unsafe extern "C" fn pq_guest_migrate_data(
+    root: *const c_char,
+    data: *const c_char,
+    legacy: *const c_char,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = (|| {
+        Firmware::read(&path_from_c(root)?)?
+            .mount_user_data_with_legacy(&path_from_c(data)?, Some(&path_from_c(legacy)?))
+    })();
+    if let Err(reason) = result {
+        write_error(error, capacity, reason);
+        return false;
+    }
+    true
 }
 
 #[no_mangle]

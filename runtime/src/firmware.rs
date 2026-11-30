@@ -75,6 +75,15 @@ impl Firmware {
 
     /// Seeds a new device data directory from the firmware, or reopens a previously created one.
     pub fn mount_user_data(&mut self, directory: &Path) -> io::Result<()> {
+        self.mount_user_data_with_legacy(directory, None)
+    }
+
+    /// On the first native mount, copies the data from an existing Python device overlay.
+    pub fn mount_user_data_with_legacy(
+        &mut self,
+        directory: &Path,
+        legacy: Option<&Path>,
+    ) -> io::Result<()> {
         let name = directory.file_name().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -97,7 +106,7 @@ impl Firmware {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => None,
                 Err(error) => return Err(error),
             };
-            crate::data_volume::initialize(source.as_deref(), &destination)?;
+            crate::data_volume::initialize(source.as_deref(), &destination, legacy)?;
         }
         self.mount_data(&destination)
     }

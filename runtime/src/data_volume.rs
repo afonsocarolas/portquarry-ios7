@@ -1,10 +1,16 @@
 use plist::{Dictionary, Value};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{symlink, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
+use std::path::{Component, Path, PathBuf};
 
-pub(crate) fn initialize(source: Option<&Path>, destination: &Path) -> io::Result<()> {
+pub(crate) fn initialize(
+    source: Option<&Path>,
+    destination: &Path,
+    legacy: Option<&Path>,
+) -> io::Result<()> {
+    let legacy = legacy.map(LegacyVolume::open).transpose()?.flatten();
     let staging = tempfile::Builder::new()
         .prefix(".portquarry-data-")
         .tempdir_in(destination.parent().unwrap())?;
@@ -26,6 +32,9 @@ pub(crate) fn initialize(source: Option<&Path>, destination: &Path) -> io::Resul
     for (target, path) in links {
         symlink(target, path)?;
     }
+    if let Some(legacy) = legacy {
+        legacy.apply(staging.path())?;
+    }
     match fs::rename(staging.path(), destination) {
         // A concurrent first launch may already have installed its nonempty volume here.
         Err(error)
@@ -39,6 +48,136 @@ pub(crate) fn initialize(source: Option<&Path>, destination: &Path) -> io::Resul
             Ok(())
         }
         result => result,
+    }
+}
+
+struct LegacyVolume {
+    _lock: File,
+    overlay: PathBuf,
+    removed: Vec<PathBuf>,
+}
+
+impl LegacyVolume {
+    fn open(root: &Path) -> io::Result<Option<Self>> {
+        let overlay = root.join("private/var");
+        for directory in [root, &root.join("private"), &overlay] {
+            match directory.symlink_metadata() {
+                Ok(entry) if entry.is_dir() => (),
+                Ok(_) => return Err(invalid_legacy_volume()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(root.join(".portquarry.lock"))?;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let state = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(root.join(".portquarry-state.json"));
+        let removed = match state {
+            Ok(file) if file.metadata()?.is_file() => legacy_removals(file)?,
+            Ok(_) => return Err(invalid_legacy_volume()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        Ok(Some(Self {
+            _lock: lock,
+            overlay,
+            removed,
+        }))
+    }
+
+    fn apply(&self, destination: &Path) -> io::Result<()> {
+        for path in &self.removed {
+            let parent = destination.join(path.parent().ok_or_else(invalid_legacy_volume)?);
+            match parent.canonicalize() {
+                Ok(parent) if parent.starts_with(destination) => {
+                    remove_entry(
+                        &parent.join(path.file_name().ok_or_else(invalid_legacy_volume)?),
+                    )?;
+                }
+                Ok(_) => return Err(invalid_legacy_volume()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        copy_legacy_directory(&self.overlay, destination)
+    }
+}
+
+fn legacy_removals(file: File) -> io::Result<Vec<PathBuf>> {
+    let state: serde_json::Value = serde_json::from_reader(file).map_err(io::Error::other)?;
+    if state["version"].as_u64() != Some(1) {
+        return Err(invalid_legacy_volume());
+    }
+    let removed = state["removed"]
+        .as_array()
+        .ok_or_else(invalid_legacy_volume)?;
+    removed
+        .iter()
+        .map(|value| {
+            let path = Path::new(value.as_str().ok_or_else(invalid_legacy_volume)?);
+            let guest_path = path
+                .strip_prefix("private/var")
+                .map_err(|_| invalid_legacy_volume())?;
+            if guest_path.as_os_str().is_empty()
+                || !guest_path
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            {
+                return Err(invalid_legacy_volume());
+            }
+            Ok(guest_path.to_path_buf())
+        })
+        .collect()
+}
+
+fn invalid_legacy_volume() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid legacy guest data volume",
+    )
+}
+
+fn copy_legacy_directory(source: &Path, destination: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            if !to
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_dir())
+            {
+                remove_entry(&to)?;
+                fs::create_dir(&to)?;
+            }
+            copy_legacy_directory(&from, &to)?;
+        } else if kind.is_file() {
+            remove_entry(&to)?;
+            fs::copy(&from, &to)?;
+        } else if kind.is_symlink() {
+            remove_entry(&to)?;
+            symlink(fs::read_link(&from)?, to)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove_entry(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(info) if info.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -112,6 +251,45 @@ mod tests {
     use std::io::ErrorKind;
     use std::os::unix::fs::symlink;
     use std::path::Path;
+
+    #[test]
+    fn copies_existing_overlay_files_and_removals_on_first_native_mount() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join("firmware-var");
+        let legacy = workspace.path().join("legacy");
+        let overlay = legacy.join("private/var/mobile/Library/Notes");
+        let data = workspace.path().canonicalize().unwrap().join("native-var");
+        let stock_notes = root.join("mobile/Library/Notes");
+        fs::create_dir_all(&stock_notes).unwrap();
+        fs::create_dir_all(&overlay).unwrap();
+        fs::write(stock_notes.join("notes.sqlite"), b"firmware database").unwrap();
+        fs::write(stock_notes.join("sample"), b"deleted by the user").unwrap();
+        fs::write(overlay.join("notes.sqlite"), b"legacy database").unwrap();
+        fs::write(overlay.join("notes.sqlite-wal"), b"legacy journal").unwrap();
+        fs::write(
+            legacy.join(".portquarry-state.json"),
+            r#"{"version":1,"removed":["private/var/mobile/Library/Notes/sample"]}"#,
+        )
+        .unwrap();
+
+        super::initialize(Some(&root), &data, Some(&legacy)).unwrap();
+
+        let notes = data.join("mobile/Library/Notes");
+        assert_eq!(
+            fs::read(notes.join("notes.sqlite")).unwrap(),
+            b"legacy database"
+        );
+        assert_eq!(
+            fs::read(notes.join("notes.sqlite-wal")).unwrap(),
+            b"legacy journal"
+        );
+        assert!(!notes.join("sample").exists());
+        assert!(stock_notes.join("sample").is_file());
+        assert_eq!(
+            fs::read(overlay.join("notes.sqlite")).unwrap(),
+            b"legacy database"
+        );
+    }
 
     #[test]
     fn seeds_a_volume_once_and_keeps_firmware_unchanged() {
