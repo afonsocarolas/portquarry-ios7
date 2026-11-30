@@ -5,6 +5,8 @@ use pqcpu::mem::Memory;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod local;
+
 const HOST_PORT: u32 = 0x103;
 const TASK_PORT: u32 = 0x10b;
 pub(crate) const THREAD_PORT: u32 = 0x10f;
@@ -98,6 +100,7 @@ pub(crate) struct Mach {
     port_sets: HashMap<u32, BTreeSet<u32>>,
     next_message: u64,
     send_rights: HashMap<u32, u32>,
+    send_once: HashMap<u32, u32>,
     semaphores: HashMap<u32, u32>,
     wide_context: bool,
     notify: Notify,
@@ -125,6 +128,7 @@ impl Mach {
             .into_iter()
             .map(|port| (port, 1))
             .collect(),
+            send_once: HashMap::new(),
             semaphores: HashMap::new(),
             wide_context,
             notify: Notify::new(),
@@ -378,6 +382,7 @@ impl Mach {
             };
         }
         self.send_rights.remove(&name);
+        self.send_once.retain(|_, receiver| *receiver != name);
         self.timers.remove(&name);
         for group in self.port_sets.values_mut() {
             group.remove(&name);
@@ -464,6 +469,9 @@ impl Mach {
     }
 
     fn deallocate_send(&mut self, task: u32, port: u32) -> u32 {
+        if task == TASK_PORT && self.send_once.remove(&port).is_some() {
+            return 0;
+        }
         self.change_send_refs(task, port, 0, -1)
     }
 
@@ -652,6 +660,9 @@ impl Mach {
 
     fn send(&mut self, request: &[u8], memory: &mut Memory, vm: &mut Vm) -> Result<(), u32> {
         let destination = word(request, 8);
+        if self.replies.contains_key(&destination) || self.send_once.contains_key(&destination) {
+            return self.send_local(request, memory, vm);
+        }
         if !self.send_rights.contains_key(&destination) {
             return Err(SEND_INVALID_DEST);
         }
@@ -796,6 +807,7 @@ impl Mach {
             let name = word(body, 8);
             let rights = (u32::from(self.send_rights.contains_key(&name)) << 16)
                 | (u32::from(self.replies.contains_key(&name)) << 17)
+                | (u32::from(self.send_once.contains_key(&name)) << 18)
                 | (u32::from(self.port_sets.contains_key(&name)) << 19);
             reply.extend(NDR);
             if body[..8] != NDR {
