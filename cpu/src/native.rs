@@ -26,7 +26,10 @@ pub const ROW_SETUP: u32 = 11;
 pub const ROW_END: u32 = 12;
 pub const MODULATE: u32 = 13;
 pub const GRAY_BILINEAR: u32 = 14;
-pub const LAST: u32 = GRAY_BILINEAR;
+pub const SYSTEM_SOUND_SILENT: u32 = 15;
+pub const SYSTEM_SOUND_UNAVAILABLE: u32 = 16;
+pub const SYSTEM_SOUND_CREATE_UNAVAILABLE: u32 = 17;
+pub const LAST: u32 = SYSTEM_SOUND_CREATE_UNAVAILABLE;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -56,6 +59,17 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         ROW_END => return row_end(cpu).ok().flatten(),
         MODULATE => return modulate(cpu).ok().flatten(),
         GRAY_BILINEAR => return gray_bilinear(cpu).ok().flatten(),
+        SYSTEM_SOUND_SILENT => {
+            cpu.st.r[0] = 0;
+            return Some(Next::Return);
+        }
+        SYSTEM_SOUND_UNAVAILABLE | SYSTEM_SOUND_CREATE_UNAVAILABLE => {
+            if id == SYSTEM_SOUND_CREATE_UNAVAILABLE {
+                let _ = cpu.mem.write32(cpu.st.r[1], 0);
+            }
+            cpu.st.r[0] = (-1500i32) as u32; // kAudioServicesSystemSoundUnspecifiedError
+            return Some(Next::Return);
+        }
         _ => return None,
     };
     done.ok().map(|_| Next::Return)

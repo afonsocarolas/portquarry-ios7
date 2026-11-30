@@ -9,12 +9,12 @@ use crate::Firmware;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -37,13 +37,17 @@ const ENODEV: u32 = 19;
 const ENOTSOCK: u32 = 38;
 const ENOPROTOOPT: u32 = 42;
 const O_CLOEXEC: u32 = 0x01000000;
+const O_DIRECTORY: u32 = 0x100000;
+const O_NOFOLLOW: u32 = 0x100;
+const O_CREAT: u32 = 0x200;
+const O_TRUNC: u32 = 0x400;
+const O_EXCL: u32 = 0x800;
 const GUARD_CLOSE: u32 = 1;
 const GUARD_DUP: u32 = 2;
 const GUARD_ALL: u32 = 0xf;
 
 type BsdResult = Result<u32, u32>;
 
-#[derive(Default)]
 pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
     local_sockets: HashMap<u32, Socket>,
@@ -52,11 +56,29 @@ pub(crate) struct Files {
     controls: HashMap<u32, DescriptorControl>,
     locks: Locks,
     pub(crate) shared: SharedMemory,
+    creation_mask: u32,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            descriptors: HashMap::new(),
+            local_sockets: HashMap::new(),
+            queues: HashMap::new(),
+            shared_descriptors: HashMap::new(),
+            controls: HashMap::new(),
+            locks: Locks::default(),
+            shared: SharedMemory::default(),
+            creation_mask: 0o022,
+        }
+    }
 }
 
 struct Descriptor {
     file: File,
     directory: Option<Directory>,
+    is_data: bool,
+    writable_volume: bool,
 }
 
 struct DescriptorControl {
@@ -78,7 +100,6 @@ impl DescriptorControl {
 struct Directory {
     path: PathBuf,
     parent: PathBuf,
-    is_data: bool,
     mounts: Vec<DirectoryEntry>,
     entries: Option<Vec<DirectoryEntry>>,
     cursor: usize,
@@ -92,6 +113,20 @@ struct DirectoryEntry {
 }
 
 impl Files {
+    pub(crate) fn umask(&mut self, mask: u32) -> BsdResult {
+        Ok(std::mem::replace(&mut self.creation_mask, mask & 0o777))
+    }
+
+    pub(crate) fn mkdir(
+        &self,
+        memory: &Memory,
+        firmware: Option<&Firmware>,
+        pointer: u32,
+        mode: u32,
+    ) -> BsdResult {
+        mkdir(memory, firmware, pointer, mode & !self.creation_mask)
+    }
+
     fn has_descriptor(&self, descriptor: u32) -> bool {
         descriptor < 3
             || self.descriptors.contains_key(&descriptor)
@@ -107,9 +142,18 @@ impl Files {
         Err(EBADF)
     }
 
-    pub(crate) fn fcntl(&mut self, descriptor: u32, command: u32, value: u32) -> BsdResult {
+    pub(crate) fn fcntl(
+        &mut self,
+        memory: &mut Memory,
+        descriptor: u32,
+        command: u32,
+        value: u32,
+    ) -> BsdResult {
         if !self.has_descriptor(descriptor) {
             return Err(EBADF);
+        }
+        if matches!(command, 7..=9) {
+            return self.record_lock(memory, descriptor, command, value);
         }
         let control = self.controls.entry(descriptor).or_insert_with(|| {
             DescriptorControl::from_flags(u32::from(matches!(descriptor, 1 | 2)))
@@ -132,6 +176,70 @@ impl Files {
             }
             _ => Err(ENOTSUP),
         }
+    }
+
+    fn record_lock(
+        &self,
+        memory: &mut Memory,
+        descriptor: u32,
+        command: u32,
+        address: u32,
+    ) -> BsdResult {
+        let file = &self.descriptors.get(&descriptor).ok_or(EBADF)?.file;
+        if !file.metadata().map_err(errno)?.is_file() {
+            return Err(EBADF);
+        }
+        let mut bytes = [0; 24];
+        if !memory.read_raw(address, &mut bytes) {
+            return Err(EFAULT);
+        }
+        let mode = u16::from_le_bytes(bytes[20..22].try_into().unwrap());
+        let whence = u16::from_le_bytes(bytes[22..24].try_into().unwrap());
+        if !matches!(mode, 1..=3) || whence > 2 {
+            return Err(EINVAL);
+        }
+        let access = self.controls.get(&descriptor).ok_or(EBADF)?.access & 3;
+        if command != 7 && ((mode == 1 && access == 1) || (mode == 3 && access == 0)) {
+            return Err(EBADF);
+        }
+        // Darwin and Android give the same names different numeric values and use different layouts.
+        let types = [libc::F_RDLCK, libc::F_UNLCK, libc::F_WRLCK];
+        let mut host: libc::flock = unsafe { std::mem::zeroed() };
+        host.l_start = i64::from_le_bytes(bytes[..8].try_into().unwrap());
+        host.l_len = i64::from_le_bytes(bytes[8..16].try_into().unwrap());
+        host.l_type = types[usize::from(mode - 1)] as _;
+        host.l_whence = [libc::SEEK_SET, libc::SEEK_CUR, libc::SEEK_END][usize::from(whence)] as _;
+        let operation = if command == 7 {
+            libc::F_GETLK
+        } else {
+            libc::F_SETLK
+        };
+        if unsafe { libc::fcntl(file.as_raw_fd(), operation, &raw mut host) } == -1 {
+            let failure = errno(io::Error::last_os_error());
+            // A single guest process cannot wait safely on an outside owner from this syscall.
+            return Err(if command == 9 && matches!(failure, 13 | 35) {
+                ENOTSUP
+            } else {
+                failure
+            });
+        }
+        if command == 7 {
+            let mode = 1 + types
+                .iter()
+                .position(|&value| value as i16 == host.l_type)
+                .ok_or(EIO)? as u16;
+            bytes[20..22].copy_from_slice(&mode.to_le_bytes());
+            if mode != 2 {
+                bytes[..8].copy_from_slice(&host.l_start.to_le_bytes());
+                bytes[8..16].copy_from_slice(&host.l_len.to_le_bytes());
+                bytes[16..20].copy_from_slice(&host.l_pid.to_le_bytes());
+                bytes[22..24].copy_from_slice(&0u16.to_le_bytes());
+            }
+            if !memory.write_raw(address, &bytes) {
+                return Err(EFAULT);
+            }
+        }
+        Ok(0)
     }
 
     pub(crate) fn count(&self) -> u32 {
@@ -162,9 +270,9 @@ impl Files {
         &mut self,
         memory: &Memory,
         firmware: Option<&Firmware>,
-        args: [u32; 4],
+        args: [u32; 5],
     ) -> BsdResult {
-        let [path, guard, policy, flags] = args;
+        let [path, guard, policy, flags, mode] = args;
         if flags & O_CLOEXEC == 0 || policy & GUARD_DUP == 0 || policy & !GUARD_ALL != 0 {
             return Err(EINVAL);
         }
@@ -172,7 +280,7 @@ impl Files {
         if token == 0 {
             return Err(EINVAL);
         }
-        let descriptor = self.open(memory, firmware, path, flags)?;
+        let descriptor = self.open(memory, firmware, path, flags, mode)?;
         self.controls.get_mut(&descriptor).unwrap().guard = Some((token, policy));
         Ok(descriptor)
     }
@@ -212,10 +320,6 @@ impl Files {
             EBADF
         };
         self.local_sockets.get_mut(&descriptor).ok_or(error)
-    }
-
-    pub(crate) fn has_local_socket(&self, descriptor: u32) -> bool {
-        self.local_sockets.contains_key(&descriptor)
     }
 
     pub(crate) fn connect(
@@ -298,10 +402,6 @@ impl Files {
         socket.write(&bytes)
     }
 
-    pub(crate) fn write_local(&mut self, descriptor: u32, bytes: &[u8]) -> BsdResult {
-        self.local_socket(descriptor)?.write(bytes)
-    }
-
     pub(crate) fn socket_shutdown(&mut self, descriptor: u32, how: u32) -> BsdResult {
         self.local_socket(descriptor)?.shutdown(how)
     }
@@ -340,26 +440,60 @@ impl Files {
         firmware: Option<&Firmware>,
         pointer: u32,
         flags: u32,
+        mode: u32,
     ) -> BsdResult {
         let name = guest_path(memory, pointer)?;
         let descriptor = self.free_descriptor()?;
+        let access = flags & 3;
+        if access == 3 {
+            return Err(EINVAL);
+        }
+        let modifying = access != 0 || flags & (O_CREAT | O_TRUNC) != 0;
         let path = match name.as_os_str().as_bytes() {
-            b"/dev/random" | b"/dev/urandom" => PathBuf::from("/dev/urandom"),
-            b"/dev/null" => name,
+            b"/dev/random" | b"/dev/urandom" if !modifying => PathBuf::from("/dev/urandom"),
+            b"/dev/null" if !modifying => PathBuf::from("/dev/null"),
+            _ if modifying => firmware
+                .ok_or(ENOENT)?
+                .writable(&name, flags & O_NOFOLLOW == 0)
+                .map_err(errno)?,
             _ => firmware.ok_or(ENOENT)?.resolve(&name).map_err(errno)?,
         };
-        if flags & 0xe0b != 0 {
-            return Err(EROFS);
-        }
-        let file = File::open(&path).map_err(errno)?;
+        let file = if modifying {
+            if flags & O_DIRECTORY != 0 {
+                return Err(EINVAL);
+            }
+            let create = flags & O_CREAT != 0;
+            OpenOptions::new()
+                .read(access != 1)
+                .write(access != 0 || create || flags & O_TRUNC != 0)
+                .create(create)
+                .create_new(create && flags & O_EXCL != 0)
+                .truncate(flags & O_TRUNC != 0)
+                .mode(mode & !self.creation_mask & 0o777)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)
+                .map_err(errno)?
+        } else {
+            if flags & O_NOFOLLOW != 0
+                && firmware
+                    .and_then(|firmware| firmware.resolve_link(&name).ok())
+                    .is_some_and(|original| original.is_symlink())
+            {
+                return Err(62); // ELOOP
+            }
+            File::open(&path).map_err(errno)?
+        };
         let info = file.metadata().map_err(errno)?;
+        let is_data = firmware
+            .and_then(|firmware| firmware.guest_path_for(&path).ok())
+            .is_some_and(|guest| guest.starts_with("/private/var"));
+        let writable_volume = firmware.is_some_and(|firmware| firmware.on_writable_data(&path));
         let directory = if info.is_dir() {
             let firmware = firmware.ok_or(ENOENT)?;
             let guest = firmware.guest_path_for(&path).map_err(errno)?;
             let parent = firmware
                 .resolve(guest.parent().unwrap_or(&guest))
                 .map_err(errno)?;
-            let is_data = guest.starts_with("/private/var");
             let mut mounts = Vec::new();
             if guest == Path::new("/Applications") {
                 for (name, bundle) in firmware.applications() {
@@ -374,20 +508,25 @@ impl Files {
             Some(Directory {
                 path,
                 parent,
-                is_data,
                 mounts,
                 entries: None,
                 cursor: 0,
             })
         } else {
-            const O_DIRECTORY: u32 = 0x100000;
             if flags & O_DIRECTORY != 0 {
                 return Err(ENOTDIR);
             }
             None
         };
-        self.descriptors
-            .insert(descriptor, Descriptor { file, directory });
+        self.descriptors.insert(
+            descriptor,
+            Descriptor {
+                file,
+                directory,
+                is_data,
+                writable_volume,
+            },
+        );
         self.controls
             .insert(descriptor, DescriptorControl::from_flags(flags));
         Ok(descriptor)
@@ -406,6 +545,13 @@ impl Files {
         if let Some(socket) = self.local_sockets.get_mut(&descriptor) {
             return receive_local(socket, memory, pointer, count.min(MAX_IO));
         }
+        if self
+            .controls
+            .get(&descriptor)
+            .is_some_and(|control| control.access & 3 == 1)
+        {
+            return Err(EBADF);
+        }
         let descriptor = self.descriptors.get_mut(&descriptor).ok_or(EBADF)?;
         if descriptor.directory.is_some() {
             return Err(21); // EISDIR.
@@ -418,8 +564,40 @@ impl Files {
         Ok(count as u32)
     }
 
-    pub(crate) fn pread(&self, memory: &mut Memory, args: [u32; 5]) -> BsdResult {
+    pub(crate) fn can_write(&self, descriptor: u32) -> bool {
+        self.controls
+            .get(&descriptor)
+            .is_some_and(|control| control.access & 3 != 0)
+    }
+
+    pub(crate) fn write(&mut self, descriptor: u32, bytes: &[u8]) -> BsdResult {
+        if let Some(socket) = self.local_sockets.get_mut(&descriptor) {
+            return socket.write(bytes);
+        }
+        let control = self
+            .controls
+            .get(&descriptor)
+            .filter(|control| control.access & 3 != 0)
+            .ok_or(EBADF)?;
+        let file = &mut self.descriptors.get_mut(&descriptor).ok_or(EBADF)?.file;
+        if control.access & 8 != 0 {
+            // O_APPEND
+            file.seek(SeekFrom::End(0)).map_err(errno)?;
+        }
+        file.write(bytes).map(|count| count as u32).map_err(errno)
+    }
+
+    pub(crate) fn positioned_io(
+        &self,
+        memory: &mut Memory,
+        args: [u32; 5],
+        write: bool,
+    ) -> BsdResult {
         let [descriptor, pointer, size, low, high] = args;
+        let access = self.controls.get(&descriptor).ok_or(EBADF)?.access & 3;
+        if (write && access == 0) || (!write && access == 1) {
+            return Err(EBADF);
+        }
         let file = self.descriptors.get(&descriptor).ok_or(EBADF)?;
         if file.directory.is_some() {
             return Err(21); // EISDIR
@@ -434,16 +612,25 @@ impl Files {
         let mut total = 0;
         while total < size {
             let wanted = (size - total).min(MAX_IO) as usize;
-            let part = file
-                .file
-                .read_at(&mut buffer[..wanted], offset + u64::from(total))
-                .map_err(errno)
-                .and_then(|length| {
-                    memory
-                        .write_raw(pointer + total, &buffer[..length])
-                        .then_some(length)
-                        .ok_or(EFAULT)
-                });
+            let disk = offset + u64::from(total);
+            let guest = pointer + total;
+            let part = if write {
+                if memory.read_raw(guest, &mut buffer[..wanted]) {
+                    file.file.write_at(&buffer[..wanted], disk).map_err(errno)
+                } else {
+                    Err(EFAULT)
+                }
+            } else {
+                file.file
+                    .read_at(&mut buffer[..wanted], disk)
+                    .map_err(errno)
+                    .and_then(|length| {
+                        memory
+                            .write_raw(guest, &buffer[..length])
+                            .then_some(length)
+                            .ok_or(EFAULT)
+                    })
+            };
             let length = match part {
                 Ok(length) => length,
                 Err(_) if total != 0 => break,
@@ -566,6 +753,12 @@ impl Files {
         if let Some(object) = self.shared_descriptors.get(&descriptor) {
             return object.truncate(length);
         }
+        if let Some(open) = self.descriptors.get(&descriptor) {
+            if self.can_write(descriptor) && open.directory.is_none() && length <= i64::MAX as u64 {
+                return open.file.set_len(length).map(|()| 0).map_err(errno);
+            }
+            return Err(EINVAL);
+        }
         if self.descriptors.contains_key(&descriptor)
             || descriptor < 3
             || self.queues.contains_key(&descriptor)
@@ -573,6 +766,25 @@ impl Files {
             return Err(EINVAL);
         }
         Err(EBADF)
+    }
+
+    pub(crate) fn fsync(&self, descriptor: u32) -> BsdResult {
+        let open = self.descriptors.get(&descriptor).ok_or(EBADF)?;
+        if open.directory.is_some() || self.can_write(descriptor) {
+            open.file.sync_all().map_err(errno)?;
+        }
+        Ok(0)
+    }
+
+    pub(crate) fn fchmod(&self, descriptor: u32, mode: u32) -> BsdResult {
+        let open = self.descriptors.get(&descriptor).ok_or(EBADF)?;
+        if !open.writable_volume {
+            return Err(EROFS);
+        }
+        open.file
+            .set_permissions(fs::Permissions::from_mode(mode & 0o777))
+            .map(|()| 0)
+            .map_err(errno)
     }
 
     pub(crate) fn mmap_file(
@@ -625,11 +837,13 @@ impl Files {
         if !info.is_file() && !info.is_dir() {
             return Err(EBADF);
         }
-        let is_data = descriptor
-            .directory
-            .as_ref()
-            .is_some_and(|directory| directory.is_data);
-        write_statfs64(memory, address, &descriptor.file, is_data)
+        write_statfs64(
+            memory,
+            address,
+            &descriptor.file,
+            descriptor.is_data,
+            descriptor.writable_volume,
+        )
     }
 
     pub(crate) fn getdirentries(
@@ -780,12 +994,18 @@ pub(crate) fn guest_path(memory: &Memory, address: u32) -> Result<PathBuf, u32> 
 
 pub(crate) fn errno(error: io::Error) -> u32 {
     // Translate the host result to Darwin errno values at the syscall boundary.
+    if error.raw_os_error() == Some(libc::ELOOP) {
+        return 62;
+    }
     match error.kind() {
         io::ErrorKind::NotFound => ENOENT,
         io::ErrorKind::PermissionDenied => 13,
         io::ErrorKind::InvalidInput => EINVAL,
+        io::ErrorKind::AlreadyExists => 17,
         io::ErrorKind::NotADirectory => 20,
         io::ErrorKind::IsADirectory => 21,
+        io::ErrorKind::ReadOnlyFilesystem => EROFS,
+        io::ErrorKind::DirectoryNotEmpty => 66,
         io::ErrorKind::Interrupted => 4,
         io::ErrorKind::WouldBlock => 35,
         io::ErrorKind::NotSeekable => 29,
@@ -796,9 +1016,72 @@ pub(crate) fn errno(error: io::Error) -> u32 {
 
 pub(crate) fn unlink(memory: &Memory, firmware: Option<&Firmware>, pointer: u32) -> BsdResult {
     let path = guest_path(memory, pointer)?;
-    let host = firmware.ok_or(ENOENT)?.resolve_link(&path).map_err(errno)?;
-    host.symlink_metadata().map_err(errno)?;
-    Err(EROFS)
+    let firmware = firmware.ok_or(ENOENT)?;
+    let info = firmware
+        .resolve_link(&path)
+        .and_then(|host| host.symlink_metadata())
+        .map_err(errno)?;
+    if info.is_dir() {
+        return Err(EPERM);
+    }
+    fs::remove_file(firmware.writable(&path, false).map_err(errno)?)
+        .map(|()| 0)
+        .map_err(errno)
+}
+
+pub(crate) fn chmod(
+    memory: &Memory,
+    firmware: Option<&Firmware>,
+    pointer: u32,
+    mode: u32,
+) -> BsdResult {
+    let guest = guest_path(memory, pointer)?;
+    let host = firmware
+        .ok_or(ENOENT)?
+        .writable(&guest, true)
+        .map_err(errno)?;
+    fs::set_permissions(host, fs::Permissions::from_mode(mode & 0o777))
+        .map(|()| 0)
+        .map_err(errno)
+}
+
+fn mkdir(memory: &Memory, firmware: Option<&Firmware>, pointer: u32, mode: u32) -> BsdResult {
+    let path = guest_path(memory, pointer)?;
+    let firmware = firmware.ok_or(ENOENT)?;
+    if firmware
+        .resolve_link(&path)
+        .is_ok_and(|host| host.symlink_metadata().is_ok())
+    {
+        return Err(17); // EEXIST
+    }
+    DirBuilder::new()
+        .mode(mode & 0o777)
+        .create(firmware.writable(&path, false).map_err(errno)?)
+        .map(|()| 0)
+        .map_err(errno)
+}
+
+pub(crate) fn rmdir(memory: &Memory, firmware: Option<&Firmware>, pointer: u32) -> BsdResult {
+    let path = guest_path(memory, pointer)?;
+    let path = firmware
+        .ok_or(ENOENT)?
+        .writable(&path, false)
+        .map_err(errno)?;
+    fs::remove_dir(path).map(|()| 0).map_err(errno)
+}
+
+pub(crate) fn rename(
+    memory: &Memory,
+    firmware: Option<&Firmware>,
+    source: u32,
+    target: u32,
+) -> BsdResult {
+    let source = guest_path(memory, source)?;
+    let target = guest_path(memory, target)?;
+    let firmware = firmware.ok_or(ENOENT)?;
+    let source = firmware.writable(&source, false).map_err(errno)?;
+    let target = firmware.writable(&target, false).map_err(errno)?;
+    fs::rename(source, target).map(|()| 0).map_err(errno)
 }
 
 pub(crate) fn get_audit_address(memory: &mut Memory, address: u32, length: u32) -> BsdResult {
@@ -812,6 +1095,23 @@ pub(crate) fn get_audit_address(memory: &mut Memory, address: u32, length: u32) 
         return Err(EFAULT);
     }
     Ok(0)
+}
+
+pub(crate) fn getrusage(memory: &mut Memory, who: u32, output: u32) -> BsdResult {
+    if !matches!(who, 0 | u32::MAX) {
+        return Err(EINVAL);
+    }
+    let mut record = [0; 72];
+    if who == 0 {
+        let mut time = MaybeUninit::<libc::timespec>::uninit();
+        if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, time.as_mut_ptr()) } != 0 {
+            return Err(errno(io::Error::last_os_error()));
+        }
+        let time = unsafe { time.assume_init() };
+        record[..4].copy_from_slice(&(time.tv_sec as u32).to_le_bytes());
+        record[4..8].copy_from_slice(&((time.tv_nsec / 1_000) as u32).to_le_bytes());
+    }
+    memory.write_raw(output, &record).then_some(0).ok_or(EFAULT)
 }
 
 pub(crate) fn getrlimit(
@@ -1060,9 +1360,10 @@ pub(crate) fn access(
     if name.as_os_str().is_empty() {
         return Err(ENOENT);
     }
-    let path = firmware.ok_or(ENOENT)?.resolve(&name).map_err(errno)?;
-    if mode & 2 != 0 {
-        return Err(30); // EROFS. Writes are confined to the data volume once attached.
+    let firmware = firmware.ok_or(ENOENT)?;
+    let path = firmware.resolve(&name).map_err(errno)?;
+    if mode & 2 != 0 && !firmware.on_writable_data(&path) {
+        return Err(EROFS);
     }
     let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| EINVAL)?;
     if unsafe { libc::access(path.as_ptr(), mode as i32) } != 0 {
@@ -1116,17 +1417,27 @@ pub(crate) fn statfs64(
     address: u32,
 ) -> BsdResult {
     let name = guest_path(memory, pointer)?;
-    let path = firmware.ok_or(ENOENT)?.resolve(&name).map_err(errno)?;
-    let file = File::open(path).map_err(errno)?;
+    let firmware = firmware.ok_or(ENOENT)?;
+    let path = firmware.resolve(&name).map_err(errno)?;
+    let file = File::open(&path).map_err(errno)?;
     write_statfs64(
         memory,
         address,
         &file,
-        name.starts_with("/private/var") || name.starts_with("/var"),
+        firmware
+            .guest_path_for(&path)
+            .is_ok_and(|guest| guest.starts_with("/private/var")),
+        firmware.on_writable_data(&path),
     )
 }
 
-fn write_statfs64(memory: &mut Memory, address: u32, file: &File, is_data: bool) -> BsdResult {
+fn write_statfs64(
+    memory: &mut Memory,
+    address: u32,
+    file: &File,
+    is_data: bool,
+    writable: bool,
+) -> BsdResult {
     let mut stat = MaybeUninit::<libc::statvfs>::uninit();
     // The platform fills a native record; the guest receives the fixed ARM Darwin layout below.
     if unsafe { libc::fstatvfs(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
@@ -1151,7 +1462,7 @@ fn write_statfs64(memory: &mut Memory, address: u32, file: &File, is_data: bool)
         slot.copy_from_slice(&value.to_le_bytes());
     }
     let volume = if is_data { 2u32 } else { 1 };
-    let flags = if is_data { 0x1000u32 } else { 0x1001 };
+    let flags = 0x1000 | u32::from(!writable); // MNT_LOCAL and MNT_RDONLY.
     for (slot, value) in bytes[48..72]
         .as_chunks_mut::<4>()
         .0
@@ -1260,4 +1571,75 @@ pub(crate) fn sysctl(
         return Err(EFAULT);
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_persist_only_in_the_mounted_guest_data_volume() -> io::Result<()> {
+        let workspace = tempfile::tempdir()?;
+        let system = workspace.path().join("firmware");
+        let core_services = system.join("System/Library/CoreServices");
+        fs::create_dir_all(&core_services)?;
+        let profile = [("ProductVersion", "6.0"), ("ProductBuildVersion", "10A403")]
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), plist::Value::String(value.into())))
+            .collect();
+        plist::Value::Dictionary(profile)
+            .to_file_xml(core_services.join("SystemVersion.plist"))
+            .map_err(io::Error::other)?;
+        fs::create_dir_all(system.join("private/var/tmp"))?;
+        std::os::unix::fs::symlink("private/var", system.join("var"))?;
+        let data = workspace.path().join("device");
+        fs::create_dir_all(data.join("tmp"))?;
+        std::os::unix::fs::symlink(&core_services, data.join("outside"))?;
+        let mut firmware = Firmware::read(&system)?;
+        assert!(firmware.mount_data(&system.join("private/var")).is_err());
+        firmware.mount_data(&data)?;
+        assert!(Firmware::read(&system)?.mount_data(&data).is_err());
+
+        let mut memory = Memory::new();
+        assert!(memory.map(0x1000, u64::from(PAGE_SIZE), 3));
+        assert!(memory.write_raw(0x1000, b"/var/tmp/file\0"));
+        assert!(memory.write_raw(0x1100, b"/private/var/tmp/saved\0"));
+        assert!(memory.write_raw(0x1200, b"/System/test\0"));
+        assert!(memory.write_raw(0x1300, b"/var/outside/test\0"));
+        assert!(memory.write_raw(0x1400, b"/tmp/saved\0"));
+        assert!(memory.write_raw(0x1500, b"ab"));
+
+        let mut files = Files::default();
+        assert_eq!(
+            files.open(&memory, Some(&firmware), 0x1200, O_CREAT | 2, 0o644),
+            Err(EROFS)
+        );
+        assert_eq!(
+            files.open(&memory, Some(&firmware), 0x1300, O_CREAT | 2, 0o644),
+            Err(13)
+        );
+        let descriptor = files
+            .open(&memory, Some(&firmware), 0x1000, O_CREAT | 2, 0o644)
+            .unwrap();
+        assert_eq!(access(&memory, Some(&firmware), 0x1000, 2), Ok(0));
+        assert_eq!(
+            files.positioned_io(&mut memory, [descriptor, 0x1500, 2, 1, 0], true),
+            Ok(2)
+        );
+        assert_eq!(files.seek(descriptor, 0, 1), Ok(0));
+        assert_eq!(files.fsync(descriptor), Ok(0));
+        assert_eq!(files.close(descriptor), Ok(0));
+        assert_eq!(rename(&memory, Some(&firmware), 0x1000, 0x1100), Ok(0));
+        assert_eq!(fs::read(data.join("tmp/saved"))?, b"\0ab");
+        assert_eq!(
+            firmware.resolve(Path::new("/tmp/saved"))?,
+            data.join("tmp/saved").canonicalize()?
+        );
+        assert_eq!(unlink(&memory, Some(&firmware), 0x1400), Ok(0));
+        assert!(!system.join("private/var/tmp/file").exists());
+        assert!(!core_services.join("test").exists());
+        drop(firmware);
+        Firmware::read(&system)?.mount_data(&data)?;
+        Ok(())
+    }
 }

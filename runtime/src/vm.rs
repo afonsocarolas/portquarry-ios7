@@ -16,6 +16,12 @@ pub(crate) struct Vm {
     next: u32,
     maximum: BTreeMap<u32, u32>,
     shared: Vec<SharedView>,
+    purgeable: Vec<Purgeable>,
+}
+
+struct Purgeable {
+    range: Range<u64>,
+    state: u32,
 }
 
 struct SharedView {
@@ -30,6 +36,7 @@ impl Default for Vm {
             next: START,
             maximum: BTreeMap::new(),
             shared: Vec::new(),
+            purgeable: Vec::new(),
         }
     }
 }
@@ -232,7 +239,31 @@ impl Vm {
         self.maximum
             .retain(|&page, _| page < address || u64::from(page) >= end);
         self.unmap_shared(u64::from(address)..end);
+        self.unmap_purgeable(u64::from(address)..end);
         Ok(())
+    }
+
+    fn unmap_purgeable(&mut self, removed: Range<u64>) {
+        let mut tails = Vec::new();
+        self.purgeable.retain_mut(|mapping| {
+            let range = &mut mapping.range;
+            if range.end <= removed.start || removed.end <= range.start {
+                return true;
+            }
+            if removed.start <= range.start {
+                range.start = removed.end;
+                return !range.is_empty();
+            }
+            if removed.end < range.end {
+                tails.push(Purgeable {
+                    range: removed.end..range.end,
+                    state: mapping.state,
+                });
+            }
+            range.end = removed.start;
+            true
+        });
+        self.purgeable.extend(tails);
     }
 
     fn unmap_shared(&mut self, range: Range<u64>) {
@@ -310,7 +341,7 @@ impl Vm {
         wide: bool,
     ) -> u32 {
         let flags = raw_flags & 0x00ffffff;
-        if flags & !0x11 != 0 {
+        if flags & !0x13 != 0 {
             return 4; // KERN_INVALID_ARGUMENT
         }
         if length > u64::from(MEMORY_SIZE) {
@@ -321,11 +352,11 @@ impl Vm {
         if !memory.read_raw(pointer, &mut raw[..width]) {
             return 1; // KERN_INVALID_ADDRESS
         }
-        let address = if length == 0 {
-            0
+        let (address, end) = if length == 0 {
+            (0, 0)
         } else if flags & 1 != 0 {
             match self.allocate(memory, length as u32, 3) {
-                Ok(address) => address,
+                Ok(address) => (address, u64::from(address) + length.next_multiple_of(PAGE)),
                 Err(_) => return 3,
             }
         } else {
@@ -339,10 +370,47 @@ impl Vm {
             if !memory.map(start, end - u64::from(start), 3) {
                 return 3;
             }
-            start
+            (start, end)
         };
         memory.write_raw(pointer, &u64::from(address).to_le_bytes()[..width]);
+        if flags & 2 != 0 && length != 0 {
+            self.purgeable.push(Purgeable {
+                range: u64::from(address)..end,
+                state: 0,
+            });
+        }
         0
+    }
+
+    pub(crate) fn purgeable_control(
+        &mut self,
+        memory: &mut Memory,
+        address: u32,
+        operation: u32,
+        state: u32,
+    ) -> Result<u32, u32> {
+        if !matches!(operation, 0 | 1) {
+            return Err(4); // KERN_INVALID_ARGUMENT
+        }
+        let mapping = self
+            .purgeable
+            .iter_mut()
+            .find(|mapping| mapping.range.contains(&u64::from(address)))
+            .ok_or(4u32)?;
+        let old = mapping.state;
+        if operation == 0 {
+            let state = state & 3;
+            if state == 2 && old != 2 {
+                let zero = [0; PAGE_SIZE as usize];
+                for page in mapping.range.clone().step_by(PAGE_SIZE as usize) {
+                    if !memory.write_raw(page as u32, &zero) {
+                        return Err(1); // KERN_INVALID_ADDRESS
+                    }
+                }
+            }
+            mapping.state = state;
+        }
+        Ok(old)
     }
 
     pub(crate) fn remap(
@@ -621,6 +689,32 @@ fn range_allows(memory: &Memory, address: u32, length: u64, protection: u32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn purgeable_state_is_preserved_when_the_guest_unmaps_a_middle_page() {
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        assert!(memory.map(PAGE_SIZE, PAGE, 3));
+        assert_eq!(
+            vm.mach_allocate(&mut memory, PAGE_SIZE, 3 * PAGE, 3, true),
+            0
+        );
+        let address = memory.read32(PAGE_SIZE).unwrap();
+        let last = address + 2 * PAGE_SIZE;
+        assert!(memory.write_raw(last, b"cache"));
+        assert_eq!(vm.purgeable_control(&mut memory, address, 0, 1), Ok(0));
+        vm.deallocate(&mut memory, address + PAGE_SIZE, PAGE_SIZE)
+            .unwrap();
+        assert_eq!(
+            vm.purgeable_control(&mut memory, address + PAGE_SIZE, 1, 0),
+            Err(4)
+        );
+        assert_eq!(vm.purgeable_control(&mut memory, last, 0, 2), Ok(1));
+        assert_eq!(vm.purgeable_control(&mut memory, address, 1, 0), Ok(1));
+        let mut bytes = [1; 5];
+        assert!(memory.read_raw(last, &mut bytes));
+        assert_eq!(bytes, [0; 5]);
+    }
 
     #[test]
     fn remap_keeps_shared_pages_alive_and_honors_copy() {

@@ -18,7 +18,7 @@ enum Startup<'a> {
         entry: u32,
         output: &'a Path,
         uikit: bool,
-        tap: Option<(f32, f32)>,
+        taps: &'a [(f32, f32)],
     },
 }
 
@@ -49,20 +49,23 @@ fn command() -> io::Result<u8> {
             }
             _ => (None, args),
         };
-        let (tap, args) = match args {
-            [flag, x, y, rest @ ..]
-                if flag == "--tap" && capture.is_some_and(|(_, uikit)| uikit) =>
-            {
-                let coordinate = |value: &std::ffi::OsStr| {
-                    value
-                        .to_str()
-                        .and_then(|text| text.parse::<f32>().ok())
-                        .ok_or_else(usage)
-                };
-                (Some((coordinate(x)?, coordinate(y)?)), rest)
+        let mut taps = Vec::new();
+        let mut args = args;
+        if capture.is_some_and(|(_, uikit)| uikit) {
+            let coordinate = |value: &std::ffi::OsStr| {
+                value
+                    .to_str()
+                    .and_then(|text| text.parse::<f32>().ok())
+                    .ok_or_else(usage)
+            };
+            while let [flag, x, y, rest @ ..] = args {
+                if flag != "--tap" {
+                    break;
+                }
+                taps.push((coordinate(x)?, coordinate(y)?));
+                args = rest;
             }
-            _ => (None, args),
-        };
+        }
         let (startup, args) = match args {
             [flag, rest @ ..]
                 if flag == "--stop-at-entry"
@@ -71,6 +74,10 @@ fn command() -> io::Result<u8> {
             {
                 (Some(flag), rest)
             }
+            _ => (None, args),
+        };
+        let (data, args) = match args {
+            [flag, directory, rest @ ..] if flag == "--data" => (Some(Path::new(directory)), rest),
             _ => (None, args),
         };
         let (image_path, bundle, args) = match args {
@@ -84,6 +91,9 @@ fn command() -> io::Result<u8> {
             return Err(usage());
         };
         let mut firmware = Firmware::read(Path::new(path))?;
+        if let Some(data) = data {
+            firmware.mount_data(data)?;
+        }
         let installed;
         let (executable, rest) = if let Some(bundle) = bundle {
             installed = firmware.mount_application(bundle)?;
@@ -109,7 +119,7 @@ fn command() -> io::Result<u8> {
                 entry,
                 output,
                 uikit,
-                tap,
+                taps: &taps,
             }
         } else {
             match startup {
@@ -185,7 +195,7 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
         entry,
         output,
         uikit,
-        tap,
+        taps,
     } = startup
     {
         guest.start_ios6_window_server(entry, 120_000_000, &mut stdout, &mut stderr, trace)?;
@@ -196,7 +206,7 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
         } else {
             guest.run_to_display_frame(limit, timeout, &mut stdout, &mut stderr, trace)?
         };
-        if let Some((x, y)) = tap {
+        for &(x, y) in taps {
             if !guest.queue_touch(TouchPhase::Down, x, y)
                 || !guest.queue_touch(TouchPhase::Up, x, y)
             {
@@ -233,6 +243,6 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y]] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [STARTUP OPTION] --bundle APP ROOT [ARG ...]",
+        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y ...]] [--data DIRECTORY] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [STARTUP OPTION] [--data DIRECTORY] --bundle APP ROOT [ARG ...]",
     )
 }

@@ -1035,6 +1035,23 @@ impl Mach {
             };
             reply.extend(NDR);
             reply.extend(status.to_le_bytes());
+        } else if route == (TASK_PORT, 3830) {
+            if body.len() != 20 {
+                return Err(SEND_INVALID_DATA);
+            }
+            reply.extend(NDR);
+            let result = if body[..8] == NDR {
+                vm.purgeable_control(memory, word(body, 8), word(body, 12), word(body, 16))
+            } else {
+                Err(KERN_INVALID_ARGUMENT)
+            };
+            match result {
+                Ok(old) => {
+                    reply.extend(0u32.to_le_bytes());
+                    reply.extend(old.to_le_bytes());
+                }
+                Err(status) => reply.extend(status.to_le_bytes()),
+            }
         } else if route == (TASK_PORT, 3201) {
             if body.len() != 12 {
                 return Err(SEND_INVALID_DATA);

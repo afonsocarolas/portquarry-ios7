@@ -17,10 +17,16 @@ pub(crate) const CAPABILITIES: &[u8] = b"GSCapabilities";
 
 pub struct Firmware {
     root: PathBuf,
+    data: Option<MountedData>,
     bundles: Vec<MountedBundle>,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
     pub(crate) darwin: &'static [u8],
+}
+
+struct MountedData {
+    root: PathBuf,
+    _lock: File,
 }
 
 struct MountedBundle {
@@ -50,6 +56,7 @@ impl Firmware {
             };
         Ok(Self {
             root,
+            data: None,
             bundles: Vec::new(),
             commpage,
             build,
@@ -59,6 +66,29 @@ impl Firmware {
 
     pub fn executable(&self, path: &Path) -> io::Result<Image> {
         Image::read(&self.resolve(path)?)
+    }
+
+    /// Attaches a writable guest data directory at /private/var. Its contents are owned by the guest.
+    pub fn mount_data(&mut self, directory: &Path) -> io::Result<()> {
+        let volume = directory.canonicalize()?;
+        if !volume.is_dir() || volume.starts_with(&self.root) || self.root.starts_with(&volume) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "guest data must be a separate directory",
+            ));
+        }
+        if self.data.as_ref().is_some_and(|data| data.root == volume) {
+            return Ok(());
+        }
+        let lock = File::open(&volume)?;
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        self.data = Some(MountedData {
+            root: volume,
+            _lock: lock,
+        });
+        Ok(())
     }
 
     pub fn mount_application(&mut self, bundle: &Path) -> io::Result<PathBuf> {
@@ -268,7 +298,45 @@ impl Firmware {
         self.resolve_path(path, false)
     }
 
+    pub(crate) fn writable(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
+        let readonly = || {
+            io::Error::new(
+                io::ErrorKind::ReadOnlyFilesystem,
+                "guest firmware is read-only",
+            )
+        };
+        let data = &self.data.as_ref().ok_or_else(readonly)?.root;
+        let mut host = self.resolve_link(path)?;
+        if host == *data || !host.starts_with(data) {
+            return Err(readonly());
+        }
+        if follow && host.symlink_metadata().is_ok_and(|info| info.is_symlink()) {
+            host = self.resolve(path)?;
+            if host == *data || !host.starts_with(data) {
+                return Err(readonly());
+            }
+        }
+        Ok(host)
+    }
+
+    pub(crate) fn on_writable_data(&self, host: &Path) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| host.starts_with(&data.root))
+    }
+
     fn resolve_path(&self, path: &Path, follow: bool) -> io::Result<PathBuf> {
+        if let Some(data) = &self.data {
+            for prefix in ["/private/var", "/var", "/tmp"] {
+                if let Ok(relative) = path.strip_prefix(prefix) {
+                    if !follow && relative.as_os_str().is_empty() && prefix != "/private/var" {
+                        break; // Preserve lstat and readlink on the firmware's /var and /tmp aliases.
+                    }
+                    let mount = if prefix == "/tmp" { "/tmp" } else { "/" };
+                    return resolve(&data.root, &Path::new(mount).join(relative), follow);
+                }
+            }
+        }
         for bundle in &self.bundles {
             if let Ok(relative) = path.strip_prefix(&bundle.guest_root) {
                 return resolve(&bundle.host_root, &Path::new("/").join(relative), follow);
@@ -278,6 +346,11 @@ impl Firmware {
     }
 
     pub(crate) fn guest_path_for(&self, host: &Path) -> io::Result<PathBuf> {
+        if let Some(data) = &self.data {
+            if let Ok(relative) = host.strip_prefix(&data.root) {
+                return Ok(Path::new("/private/var").join(relative));
+            }
+        }
         for bundle in &self.bundles {
             if let Ok(relative) = host.strip_prefix(&bundle.host_root) {
                 return Ok(bundle.guest_root.join(relative));

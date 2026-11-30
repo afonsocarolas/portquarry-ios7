@@ -11,6 +11,7 @@ mod process;
 mod process_info;
 mod semaphore;
 mod shared_memory;
+mod system_sound;
 mod threads;
 mod uikit;
 mod vm;

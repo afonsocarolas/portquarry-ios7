@@ -408,6 +408,7 @@ impl Process {
             ));
         }
         crate::uikit::install_compositor_routines(&mut self.cpu);
+        crate::system_sound::install(&mut self.cpu);
         let address = self
             .vm
             .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
@@ -653,7 +654,12 @@ impl Process {
             } else {
                 (number as u32, &registers[..7])
             };
-            if trace && matches!(number, 5 | 10 | 33 | 58 | 136 | 220 | 338 | 340 | 345 | 398) {
+            if trace
+                && matches!(
+                    number,
+                    5 | 10 | 33 | 58 | 128 | 136 | 137 | 220 | 338 | 340 | 345 | 398 | 441
+                )
+            {
                 if let Ok(path) = bsd::guest_path(&self.cpu.mem, args[0]) {
                     writeln!(stderr, "[guest] BSD {number} path={}", path.display())?;
                 }
@@ -670,11 +676,16 @@ impl Process {
                 4 | 121 | 397 | 412 => {
                     self.write_descriptor(args, matches!(number, 121 | 412), stdout, stderr)
                 }
-                5 | 398 => self
-                    .files
-                    .open(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
+                5 | 398 => self.files.open(
+                    &self.cpu.mem,
+                    self.firmware.as_ref(),
+                    args[0],
+                    args[1],
+                    args[2],
+                ),
                 6 | 399 => self.files.close(args[0]),
                 10 => bsd::unlink(&self.cpu.mem, self.firmware.as_ref(), args[0]),
+                15 => bsd::chmod(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 20 => Ok(PID),
                 24 | 25 | 43 | 47 => Ok(501), // Guest mobile user and group.
                 29 | 403 => self.files.socket_transfer(
@@ -693,6 +704,7 @@ impl Process {
                     args[1],
                     args[2],
                 ),
+                60 => self.files.umask(args[0]),
                 73 => self.vm.deallocate(&mut self.cpu.mem, args[0], args[1]),
                 74 => self
                     .vm
@@ -704,7 +716,10 @@ impl Process {
                         Err(EINVAL)
                     }
                 }
-                92 | 406 => self.files.fcntl(args[0], args[1], args[2]),
+                92 | 406 => self
+                    .files
+                    .fcntl(&mut self.cpu.mem, args[0], args[1], args[2]),
+                95 => self.files.fsync(args[0]),
                 96 => match (args[0], args[1]) {
                     (PRIO_DARWIN_THREAD, 0) => {
                         self.scheduler.current.background = args[2] == PRIO_DARWIN_BG;
@@ -732,6 +747,9 @@ impl Process {
                     number == 118,
                 ),
                 116 => self.gettimeofday(args[0], args[1]),
+                117 => bsd::getrusage(&mut self.cpu.mem, args[0], args[1]),
+                124 => self.files.fchmod(args[0], args[1]),
+                128 => bsd::rename(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 131 => self.files.flock(args[0], args[1]).map(|ticket| {
                     if let Some(ticket) = ticket {
                         action = Action::WaitLock(ticket);
@@ -744,10 +762,15 @@ impl Process {
                     false,
                 ),
                 134 => self.files.socket_shutdown(args[0], args[1]),
-                136 => bsd::guest_path(&self.cpu.mem, args[0]).and(Err(bsd::EROFS)),
-                153 | 414 => self
+                136 => self
                     .files
-                    .pread(&mut self.cpu.mem, args[..5].try_into().unwrap()),
+                    .mkdir(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
+                137 => bsd::rmdir(&self.cpu.mem, self.firmware.as_ref(), args[0]),
+                153 | 154 | 414 | 415 => self.files.positioned_io(
+                    &mut self.cpu.mem,
+                    args[..5].try_into().unwrap(),
+                    matches!(number, 154 | 415),
+                ),
                 180 => Ok(0), // The virtual kernel has no kdebug trace buffer enabled.
                 194 => bsd::getrlimit(&mut self.cpu.mem, args[0], args[1], STACK_SIZE),
                 196 | 344 => self.files.getdirentries(
@@ -791,6 +814,15 @@ impl Process {
                     self.firmware.as_ref(),
                     args[..5].try_into().unwrap(),
                 ),
+                242 => bsd::guest_path(&self.cpu.mem, args[0])
+                    .and_then(|name| {
+                        self.firmware
+                            .as_ref()
+                            .ok_or(ENOENT)?
+                            .resolve(&name)
+                            .map_err(bsd::errno)
+                    })
+                    .and(Err(ENOTSUP)), // The virtual volumes do not support HFS control commands.
                 286 => Err(3), // ESRCH: this thread has no identity override.
                 266 => self.files.shm_open(&self.cpu.mem, args[0], args[1]),
                 267 => bsd::guest_path(&self.cpu.mem, args[0])
@@ -910,7 +942,7 @@ impl Process {
                 441 => self.files.guarded_open(
                     &self.cpu.mem,
                     self.firmware.as_ref(),
-                    args[..4].try_into().unwrap(),
+                    args[..5].try_into().unwrap(),
                 ),
                 442 => self.files.guarded_close(&self.cpu.mem, args[0], args[1]),
                 _ => {
@@ -1144,7 +1176,7 @@ impl Process {
         stderr: &mut dyn Write,
     ) -> Result<u32, u32> {
         let descriptor = args[0];
-        if !matches!(descriptor, 1 | 2) && !self.files.has_local_socket(descriptor) {
+        if !matches!(descriptor, 1 | 2) && !self.files.can_write(descriptor) {
             return Err(if self.files.is_shared(descriptor) {
                 ENOTSUP
             } else {
@@ -1184,7 +1216,7 @@ impl Process {
         let written = match descriptor {
             1 => stdout.write(&bytes),
             2 => stderr.write(&bytes),
-            _ => return self.files.write_local(descriptor, &bytes),
+            _ => return self.files.write(descriptor, &bytes),
         };
         written.map(|written| written as u32).map_err(|_| EIO)
     }
