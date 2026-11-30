@@ -22,9 +22,9 @@ final class RustGuest {
         self.frame = frame
     }
 
-    func start(firmware: URL, source: Source, finished: @escaping (String?) -> Void) {
+    func start(firmware: URL, data: URL, source: Source, finished: @escaping (String?) -> Void) {
         let thread = Thread { [self] in
-            let error = run(firmware: firmware, source: source)
+            let error = run(firmware: firmware, data: data, source: source)
             DispatchQueue.main.async { finished(error) }
         }
         thread.name = "PortQuarry Rust guest"
@@ -57,16 +57,16 @@ final class RustGuest {
         lock.unlock()
     }
 
-    private func run(firmware: URL, source: Source) -> String? {
+    private func run(firmware: URL, data: URL, source: Source) -> String? {
         var error = [CChar](repeating: 0, count: 512)
         let opened: Bool
         let continuous: Bool
         switch source {
         case .executable(let executable):
-            opened = pq_guest_open(firmware.path, executable, &error, error.count)
+            opened = pq_guest_open(firmware.path, executable, data.path, &error, error.count)
             continuous = false
         case .archive(let archive, let autoplay):
-            opened = pq_guest_open_ipa(firmware.path, archive.path, NSTemporaryDirectory(), autoplay, &error, error.count)
+            opened = pq_guest_open_ipa(firmware.path, archive.path, NSTemporaryDirectory(), data.path, autoplay, &error, error.count)
             continuous = true
         }
         guard opened else { return String(cString: error) }

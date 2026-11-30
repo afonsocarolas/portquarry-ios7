@@ -8,15 +8,21 @@
 typedef void (*pq_frame_handler)(void *context, const uint32_t *pixels,
                                  uint32_t width, uint32_t height);
 typedef void (*pq_import_progress)(void *context, double fraction);
+typedef void (*pq_ipsw_progress)(void *context, uint32_t stage, double fraction);
 
 /// Unpacks and verifies a firmware archive into a new generation on the calling thread.
 bool pq_install_firmware(const char *archive, const char *destination, pq_import_progress progress,
                          void *context, char *error, size_t capacity);
+/// Stages 0–2 are verification, decryption and extraction. Returns 0 on success,
+/// -2 for an invalid restore download, or -1 for other errors.
+int32_t pq_install_ipsw(const char *archive, const char *key, const char *destination,
+                        const char *scratch, pq_ipsw_progress progress, void *context,
+                        char *error, size_t capacity);
 
 /// Use these functions on a single dedicated worker thread. The callbacks borrow their data only
 /// for the duration of the call. On failure, the functions write a NUL-terminated UTF-8 error.
-bool pq_guest_open(const char *root, const char *executable, char *error, size_t capacity);
-bool pq_guest_open_ipa(const char *root, const char *archive, const char *scratch,
+bool pq_guest_open(const char *root, const char *executable, const char *data, char *error, size_t capacity);
+bool pq_guest_open_ipa(const char *root, const char *archive, const char *scratch, const char *data,
                        bool autoplay, char *error, size_t capacity);
 /// Returns 1 for a frame, 0 for a timeout, and -1 for an error.
 int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *context,

@@ -40,11 +40,14 @@ pub fn install_firmware(source: impl Read, destination: &Path) -> io::Result<()>
     } else {
         extract(source, staging.path())?;
     }
-    let firmware = Firmware::read(staging.path())?;
+    validate_firmware(staging.path())?;
+    fs::rename(staging.path(), destination)
+}
+
+pub(crate) fn validate_firmware(root: &Path) -> io::Result<()> {
+    let firmware = Firmware::read(root)?;
     firmware.executable(Path::new("/Applications/Preferences.app/Preferences"))?;
-    firmware.validate_ios6_window_server_cache()?;
-    fs::rename(staging.path(), destination)?;
-    Ok(())
+    firmware.validate_ios6_window_server_cache()
 }
 
 fn extract(source: impl Read, root: &Path) -> io::Result<()> {
@@ -171,7 +174,7 @@ fn archive_path(path: &Path) -> io::Result<PathBuf> {
     Ok(relative)
 }
 
-fn link_inside_root(link: &Path, target: &Path) -> io::Result<PathBuf> {
+pub(crate) fn link_inside_root(link: &Path, target: &Path) -> io::Result<PathBuf> {
     if target.as_os_str().is_empty() {
         return Err(invalid("firmware link has an empty target"));
     }

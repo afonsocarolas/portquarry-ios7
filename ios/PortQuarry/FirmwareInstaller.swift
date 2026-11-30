@@ -1,6 +1,6 @@
 import Foundation
 
-/// Gets the iOS 6 firmware onto the device: download from Apple, look up the key, hand both to Python.
+/// Downloads the iOS 6 firmware from Apple and finds the key for the installer.
 final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDelegate {
     static let shared = FirmwareInstaller()
 

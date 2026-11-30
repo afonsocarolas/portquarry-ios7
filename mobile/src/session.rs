@@ -19,17 +19,21 @@ pub struct ScreenFrame {
 }
 
 impl GuestSession {
-    pub fn open(firmware_root: &Path, executable: &Path) -> io::Result<Self> {
-        Self::launch(Firmware::read(firmware_root)?, executable, None, false)
+    pub fn open(firmware_root: &Path, executable: &Path, data: &Path) -> io::Result<Self> {
+        let mut firmware = Firmware::read(firmware_root)?;
+        firmware.mount_user_data(data)?;
+        Self::launch(firmware, executable, None, false)
     }
 
     pub fn open_ipa(
         firmware_root: &Path,
         archive: &Path,
         scratch: &Path,
+        data: &Path,
         autoplay: bool,
     ) -> io::Result<Self> {
         let mut firmware = Firmware::read(firmware_root)?;
+        firmware.mount_user_data(data)?;
         let (unpacked, bundle) = crate::bundle::unpack(archive, scratch)?;
         let executable = firmware.mount_application(&bundle)?;
         Self::launch(firmware, &executable, Some(unpacked), autoplay)

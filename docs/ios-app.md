@@ -61,14 +61,15 @@ make ios-ipa-with-ios6
 应用包内没有 Apple 的文件。固件由应用从 Apple 的服务器下载。应用自带一个原创小游戏 [BuzzBee](../games/buzzbee/README.md)，其余游戏由使用者自行提供。
 
 1. 在欢迎页点 `Download iOS 6.0`（设置页的 Firmware 里叫 `Download iOS 6.0 from Apple`）。应用下载 `iPhone3,1_6.0_10A403_Restore.ipsw`（930 MB，支持断点续传），核对大小和 SHA-1，向 `api.ipsw.me` 查询根文件系统密钥，然后在本机解密并解包。查不到密钥时可以手动输入。
-2. 解密和解包由 `firmware_image.py` 与 `firmware_setup.py` 完成，不依赖 macOS 的磁盘工具：解开 FileVault 式的加密层、UDIF 压缩块和 HFSX 卷，保留修改时间。语音、手写、非英文输入法等来宾用不到的数据不解出，装好后约 1.0 GB、46,015 项。iPhone 14 上从已有的 IPSW 安装实测约 30 秒。
+2. Rust 安装器在 iOS 和 Android 上读取 IPSW，解密磁盘映像、展开 UDIF 压缩块并提取 HFSX 卷，保留文件修改时间。默认省略语音模型、手写模型和非英文输入法等数据，安装后约占 1.0 GB。
 3. 已经有这份 IPSW 时，把它放进应用在「文件」App 或 Finder 文件共享里的文件夹，点 `Install from …`；或者点 `Choose File`（欢迎页）或 `Choose a Firmware File…`（设置页）选择它。欢迎页的 `Copy Link` 和 `Safari` 把 Apple 的下载地址交给用户，让用户自己在 Safari 或电脑上下载。旧版工具打的 `.tar` 固件归档仍然可以导入。
 4. 在设置页（右上角的齿轮）的 `Your apps` 里点 `Add App…` 选择未加密的 `.ipa`，或者把它放进应用文件夹里的 `Apps`，它会出现在这个列表里。
 
-在 Mac 上可以用同一套代码把 IPSW 解成目录：
+Mac 上可以用同一个 Rust 安装器。将根文件系统密钥放入环境变量 `PQ_FIRMWARE_KEY`，目标目录需尚未创建。
 
 ```sh
-uv run python firmware_setup.py iPhone3,1_6.0_10A403_Restore.ipsw /path/to/root --fetch-key
+cargo run --locked --release --manifest-path mobile/Cargo.toml --bin install-ios-firmware -- \
+  iPhone3,1_6.0_10A403_Restore.ipsw /path/to/root
 ```
 
 模拟器调试时可以跳过导入，直接指向 Mac 上的挂载目录：

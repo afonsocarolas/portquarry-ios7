@@ -30,7 +30,7 @@ PortQuarry 是一个早期 iOS 用户态模拟实验。在 Apple Silicon 上，�
 
 安装 JDK、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 28.1.13356709，再运行 `rustup target add aarch64-linux-android` 和 `make android-apk`。macOS 上会同时使用 Xcode 命令行工具构建内置小游戏 BuzzBee。在 Linux 上构建 APK 时，用 `PQ_BUZZBEE_IPA` 指定同一版本源码在 macOS 上生成的 `BuzzBee.ipa`。本地测试密钥签名的 ARM64 APK 输出到 `build/dist/verification/`。
 
-在应用里点 `Import firmware`，选择自行准备的 iPhone 4（iPhone3,1）iOS 6.0（10A403）根文件系统归档。例如，使用固件打包工具生成的 `ios6-root.tar.zst`。导入后点 `Open Settings`，可打开原版「设置」并进入「通用 → 关于本机」，看到版本 `6.0 (10A403)`。该流程已在 Android 16 的 16 KiB 页大小模拟器上验证。[固件打包工具](docs/ios-app.md)
+在应用里点 `Import firmware`。可选择 Apple 的 `iPhone3,1_6.0_10A403_Restore.ipsw`，并输入对应的 72 位十六进制根文件系统密钥。已解包的固件也可以导入，例如通过打包工具生成的 `ios6-root.tar.zst`。安装后点 `Open Settings` 打开原版「设置」，在「通用 → 关于本机」可看到版本 `6.0 (10A403)`。[固件安装与打包](docs/ios-app.md)
 
 点 `BuzzBee` 打开内置游戏。`make rust-buzzbee-smoke FIRMWARE_ROOT=/path/to/10A403/mount` 用 Rust 运行时验证自动飞过十根柱子、屏幕触摸和游戏结束。
 

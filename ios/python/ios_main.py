@@ -328,31 +328,6 @@ def network_probe(host):
         print(f'network probe: {host} failed: {error!r}')
 
 
-def install_firmware(command):
-    """Verify, decrypt and unpack an IPSW that the app downloaded or the user supplied."""
-    import firmware_setup
-
-    last = [None, 0.0]
-
-    def progress(stage, done, total):
-        now = time.monotonic()
-        if stage != last[0] or now - last[1] > 0.2:
-            last[0], last[1] = stage, now
-            status('installing', stage=stage, progress=done / max(total, 1))
-
-    target = command['target']
-    try:
-        firmware_setup.install(command['ipsw'], firmware_setup.parse_key(command['key']), target,
-                               progress=progress, scratch=command.get('scratch'))
-    except firmware_setup.DamagedDownload:
-        if command.get('remove'):
-            os.unlink(command['ipsw'])  # so that the next attempt downloads it again
-        raise
-    if command.get('remove'):
-        os.unlink(command['ipsw'])
-    status('imported', firmware=target)
-
-
 def clear_scratch():
     """Remove what an earlier run left in the temporary directory when the app was killed."""
     import glob
@@ -390,8 +365,6 @@ def main():
                                 if _CAMERA is not None:
                                     _CAMERA(None, 0)  # the camera goes off with the guest that used it
                             status('stopped', code=code)
-                        elif command['action'] == 'install':
-                            install_firmware(command)
                     except KeyboardInterrupt:
                         status('stopped', code=0)
                     except BaseException as error:  # noqa: BLE001 - reported to the app

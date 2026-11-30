@@ -68,13 +68,43 @@ impl Firmware {
         Image::read(&self.resolve(path)?)
     }
 
+    /// Seeds a new device data directory from the firmware, or reopens a previously created one.
+    pub fn mount_user_data(&mut self, directory: &Path) -> io::Result<()> {
+        let name = directory.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a data directory name",
+            )
+        })?;
+        let parent = directory
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+            .canonicalize()?;
+        let destination = parent.join(name);
+        self.check_data_location(&destination)?;
+        if let Err(error) = destination.symlink_metadata() {
+            if error.kind() != io::ErrorKind::NotFound {
+                return Err(error);
+            }
+            let source = match resolve(&self.root, Path::new("/private/var"), true) {
+                Ok(path) => Some(path),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+            };
+            crate::data_volume::initialize(source.as_deref(), &destination)?;
+        }
+        self.mount_data(&destination)
+    }
+
     /// Attaches a writable guest data directory at /private/var. Its contents are owned by the guest.
     pub fn mount_data(&mut self, directory: &Path) -> io::Result<()> {
         let volume = directory.canonicalize()?;
-        if !volume.is_dir() || volume.starts_with(&self.root) || self.root.starts_with(&volume) {
+        self.check_data_location(&volume)?;
+        if !volume.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "guest data must be a separate directory",
+                "guest data is not a directory",
             ));
         }
         if self.data.as_ref().is_some_and(|data| data.root == volume) {
@@ -88,6 +118,16 @@ impl Firmware {
             root: volume,
             _lock: lock,
         });
+        Ok(())
+    }
+
+    fn check_data_location(&self, volume: &Path) -> io::Result<()> {
+        if volume.starts_with(&self.root) || self.root.starts_with(volume) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "guest data must be outside the firmware",
+            ));
+        }
         Ok(())
     }
 

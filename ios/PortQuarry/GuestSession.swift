@@ -52,6 +52,7 @@ final class GuestSession: ObservableObject {
         return firmwareGeneration(identifier)
     }
     var dataDirectory: URL { support.appendingPathComponent("Devices/ios6", isDirectory: true) }
+    private var rustDataDirectory: URL { support.appendingPathComponent("RustDevice-ios6", isDirectory: true) }
     /// Where SpringBoard is saved when the app goes to the background, so that the next launch goes
     /// on from there instead of starting it again. The system may remove it; then it starts as usual.
     var savedHome: URL {
@@ -346,7 +347,7 @@ final class GuestSession: ObservableObject {
         }
         rustGuest = guest
         phase = .running(title)
-        guest.start(firmware: firmware, source: source) { [weak self] error in
+        guest.start(firmware: firmware, data: rustDataDirectory, source: source) { [weak self] error in
             guard let self else { return }
             self.rustGuest = nil
             let start = self.pendingStart
@@ -394,17 +395,31 @@ final class GuestSession: ObservableObject {
         return items.filter { $0.pathExtension.lowercased() == "ipsw" }.sorted { $0.path < $1.path }
     }
 
-    /// Verifies, decrypts and unpacks an IPSW in the Python runtime.
+    /// Verifies, decrypts and unpacks an IPSW into a new firmware generation.
     func installFirmware(package: URL, key: String, removeWhenDone: Bool) {
         if package.startAccessingSecurityScopedResource() { scopedArchive = package }
         phase = .installing("Checking the download", 0)
-        try? FileManager.default.createDirectory(at: firmwareDirectory.deletingLastPathComponent(), withIntermediateDirectories: true)
-        send(["action": "install", "ipsw": package.path, "key": key, "target": firmwareDirectory.path,
-              "remove": removeWhenDone, "scratch": NSTemporaryDirectory()])
+        installGeneration { [weak self] destination in
+            let failure = RustFirmwareImport.installIpsw(package, key: key, into: destination) { [weak self] label, fraction in
+                DispatchQueue.main.async { self?.phase = .installing(label, fraction) }
+            }
+            if removeWhenDone, failure == nil || failure?.damagedDownload == true {
+                try? FileManager.default.removeItem(at: package)
+            }
+            return failure?.message
+        }
     }
 
     func importFirmware(_ archive: URL) {
         phase = .importing(0)
+        installGeneration { [weak self] destination in
+            RustFirmwareImport.install(archive, into: destination) { [weak self] fraction in
+                DispatchQueue.main.async { self?.phase = .importing(fraction) }
+            }
+        }
+    }
+
+    private func installGeneration(_ install: @escaping (URL) -> String?) {
         let previous = importedFirmware
         let identifier = UUID()
         let destination = firmwareGeneration(identifier)
@@ -413,9 +428,7 @@ final class GuestSession: ObservableObject {
             let error: String?
             do {
                 try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
-                error = RustFirmwareImport.install(archive, into: destination) { [weak self] fraction in
-                    DispatchQueue.main.async { self?.phase = .importing(fraction) }
-                }
+                error = install(destination)
             } catch let failure {
                 error = failure.localizedDescription
             }
@@ -537,24 +550,6 @@ final class GuestSession: ObservableObject {
                 start?()
             case "running":
                 self.phase = .running(fields["title"] as? String ?? "Guest")
-            case "installing":
-                let labels = ["verify": "Checking the download", "decrypt": "Decrypting the system image",
-                              "unpack": "Unpacking iOS 6"]
-                let stage = fields["stage"] as? String ?? ""
-                self.phase = .installing(labels[stage] ?? "Setting up", fields["progress"] as? Double ?? 0)
-            case "imported":
-                self.releaseArchive()
-                if let previous = self.importedFirmware {
-                    do {
-                        try FileManager.default.removeItem(at: self.firmwareSelection)
-                    } catch {
-                        self.phase = .failed(error.localizedDescription)
-                        return
-                    }
-                    DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: previous) }
-                }
-                self.refreshFirmware()
-                self.phase = .idle
             case "failed":
                 self.releaseArchive()
                 self.pendingStart = nil

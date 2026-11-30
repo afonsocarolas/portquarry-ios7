@@ -1,5 +1,5 @@
-use crate::{install_firmware, GuestSession};
-use jni::objects::{JClass, JString};
+use crate::{install_firmware, ipsw, GuestSession, InstallStage};
+use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::{jfloat, jint, jintArray};
 use jni::JNIEnv;
 use portquarry_runtime::TouchPhase;
@@ -9,10 +9,58 @@ use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::Path;
 use std::ptr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 thread_local! {
     static SESSION: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeInstallIpsw(
+    mut env: JNIEnv,
+    _: JClass,
+    descriptor: jint,
+    key: JString,
+    destination: JString,
+    scratch: JString,
+    progress: JObject,
+) {
+    let result = (|| {
+        let key = string(&mut env, &key)?;
+        let destination = string(&mut env, &destination)?;
+        let scratch = string(&mut env, &scratch)?;
+        let mut last_update = Instant::now();
+        let mut last_stage = None;
+        ipsw::install_file(
+            duplicate(descriptor)?,
+            &key,
+            Path::new(&destination),
+            Path::new(&scratch),
+            false,
+            |stage: InstallStage, done, total| {
+                if last_stage == Some(stage as u32)
+                    && last_update.elapsed() < Duration::from_millis(200)
+                    && done != total
+                {
+                    return;
+                }
+                last_stage = Some(stage as u32);
+                last_update = Instant::now();
+                let _ = env.call_method(
+                    &progress,
+                    "update",
+                    "(ID)V",
+                    &[
+                        JValue::Int(stage as jint),
+                        JValue::Double(done as f64 / total.max(1) as f64),
+                    ],
+                );
+            },
+        )
+    })();
+    if let Err(error) = result {
+        report(&mut env, error);
+    }
 }
 
 #[no_mangle]
@@ -24,13 +72,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeImport(
 ) {
     let result = (|| {
         let destination = string(&mut env, &destination)?;
-        // Java retains its descriptor for the duration of the call; Rust owns only the duplicate.
-        let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 0) };
-        if copy == -1 {
-            return Err(io::Error::last_os_error());
-        }
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(copy) });
-        install_firmware(file, Path::new(&destination))
+        install_firmware(duplicate(descriptor)?, Path::new(&destination))
     })();
     if let Err(error) = result {
         report(&mut env, error);
@@ -43,11 +85,13 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpen(
     _: JClass,
     root: JString,
     executable: JString,
+    data: JString,
 ) {
     let result = (|| {
         let root = string(&mut env, &root)?;
         let executable = string(&mut env, &executable)?;
-        let guest = GuestSession::open(Path::new(&root), Path::new(&executable))?;
+        let data = string(&mut env, &data)?;
+        let guest = GuestSession::open(Path::new(&root), Path::new(&executable), Path::new(&data))?;
         SESSION.with(|session| session.replace(Some(guest)));
         Ok(())
     })();
@@ -63,15 +107,18 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenIpa(
     root: JString,
     archive: JString,
     scratch: JString,
+    data: JString,
 ) {
     let result = (|| {
         let root = string(&mut env, &root)?;
         let archive = string(&mut env, &archive)?;
         let scratch = string(&mut env, &scratch)?;
+        let data = string(&mut env, &data)?;
         let guest = GuestSession::open_ipa(
             Path::new(&root),
             Path::new(&archive),
             Path::new(&scratch),
+            Path::new(&data),
             false,
         )?;
         SESSION.with(|session| session.replace(Some(guest)));
@@ -148,6 +195,15 @@ fn string(env: &mut JNIEnv, value: &JString) -> io::Result<String> {
     env.get_string(value)
         .map(Into::into)
         .map_err(io::Error::other)
+}
+
+fn duplicate(descriptor: jint) -> io::Result<File> {
+    // Java retains its descriptor for the duration of the call; Rust owns only the duplicate.
+    let copy = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 0) };
+    if copy == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(copy) }))
 }
 
 fn report(env: &mut JNIEnv, error: io::Error) {

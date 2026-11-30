@@ -1,4 +1,4 @@
-use crate::{install_firmware, GuestSession};
+use crate::{install_firmware, install_ipsw, GuestSession, InstallStage};
 use portquarry_runtime::TouchPhase;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, OsStr};
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32);
 type ImportProgress = extern "C" fn(*mut c_void, f64);
+type IpswProgress = extern "C" fn(*mut c_void, u32, f64);
 
 thread_local! {
     static SESSION: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
@@ -61,6 +62,58 @@ struct ProgressReader<F> {
     progress: F,
 }
 
+#[no_mangle]
+unsafe extern "C" fn pq_install_ipsw(
+    source: *const c_char,
+    key: *const c_char,
+    destination: *const c_char,
+    scratch: *const c_char,
+    progress: Option<IpswProgress>,
+    context: *mut c_void,
+    error: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    let result = (|| {
+        if key.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "root file system key is required",
+            ));
+        }
+        let key = CStr::from_ptr(key).to_str().map_err(io::Error::other)?;
+        let mut last_update = Instant::now();
+        let mut last_stage = None;
+        install_ipsw(
+            &path_from_c(source)?,
+            key,
+            &path_from_c(destination)?,
+            &path_from_c(scratch)?,
+            false,
+            |stage: InstallStage, done, total| {
+                if last_stage == Some(stage as u32)
+                    && last_update.elapsed() < Duration::from_millis(200)
+                    && done != total
+                {
+                    return;
+                }
+                last_stage = Some(stage as u32);
+                last_update = Instant::now();
+                if let Some(callback) = progress {
+                    callback(context, stage as u32, done as f64 / total.max(1) as f64);
+                }
+            },
+        )
+    })();
+    if let Err(reason) = result {
+        let damaged = reason
+            .get_ref()
+            .is_some_and(|inner| inner.is::<crate::ipsw::DamagedDownload>());
+        write_error(error, capacity, reason);
+        return if damaged { -2 } else { -1 };
+    }
+    0
+}
+
 impl<F: FnMut(usize)> Read for ProgressReader<F> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = self.file.read(buffer)?;
@@ -73,10 +126,17 @@ impl<F: FnMut(usize)> Read for ProgressReader<F> {
 unsafe extern "C" fn pq_guest_open(
     root: *const c_char,
     executable: *const c_char,
+    data: *const c_char,
     error: *mut c_char,
     capacity: usize,
 ) -> bool {
-    let result = (|| GuestSession::open(&path_from_c(root)?, &path_from_c(executable)?))();
+    let result = (|| {
+        GuestSession::open(
+            &path_from_c(root)?,
+            &path_from_c(executable)?,
+            &path_from_c(data)?,
+        )
+    })();
     open_session(result, error, capacity)
 }
 
@@ -85,6 +145,7 @@ unsafe extern "C" fn pq_guest_open_ipa(
     root: *const c_char,
     archive: *const c_char,
     scratch: *const c_char,
+    data: *const c_char,
     autoplay: bool,
     error: *mut c_char,
     capacity: usize,
@@ -94,6 +155,7 @@ unsafe extern "C" fn pq_guest_open_ipa(
             &path_from_c(root)?,
             &path_from_c(archive)?,
             &path_from_c(scratch)?,
+            &path_from_c(data)?,
             autoplay,
         )
     })();

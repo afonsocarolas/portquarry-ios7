@@ -92,7 +92,7 @@ fn command() -> io::Result<u8> {
         };
         let mut firmware = Firmware::read(Path::new(path))?;
         if let Some(data) = data {
-            firmware.mount_data(data)?;
+            firmware.mount_user_data(data)?;
         }
         let installed;
         let (executable, rest) = if let Some(bundle) = bundle {

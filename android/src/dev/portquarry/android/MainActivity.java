@@ -1,8 +1,10 @@
 package dev.portquarry.android;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -14,12 +16,15 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -27,6 +32,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Locale;
 import java.util.UUID;
 
 public final class MainActivity extends Activity {
@@ -102,7 +108,7 @@ public final class MainActivity extends Activity {
         layout.addView(status);
         screen = new ScreenView();
         layout.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
-        updateControls(firmwareRoot() == null ? "Import an iPhone 4 iOS 6.0 firmware archive."
+        updateControls(firmwareRoot() == null ? "Import iPhone 4 iOS 6.0 firmware (.ipsw or archive)."
             : "iOS 6 firmware ready.");
         setContentView(layout);
     }
@@ -148,10 +154,45 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request != OPEN_ARCHIVE || result != RESULT_OK || data == null || data.getData() == null) return;
-        importArchive(data.getData());
+        Uri uri = data.getData();
+        try (Cursor details = getContentResolver().query(uri, new String[] {OpenableColumns.DISPLAY_NAME},
+                null, null, null)) {
+            String name = details != null && details.moveToFirst() ? details.getString(0) : uri.getLastPathSegment();
+            if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".ipsw")) {
+                requestRootKey(uri);
+                return;
+            }
+        } catch (SecurityException error) {
+            fail("Firmware import", false, error);
+            return;
+        }
+        importArchive(uri, null);
     }
 
-    private void importArchive(Uri uri) {
+    private void requestRootKey(Uri uri) {
+        EditText key = new EditText(this);
+        key.setSingleLine(true);
+        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("iOS 6 root file system key")
+            .setMessage("Enter the 72-character hexadecimal key for iPhone3,1 build 10A403.")
+            .setView(key)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Install", null)
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String value = key.getText().toString().trim();
+            if (!value.matches("[0-9a-fA-F]{72}")) {
+                key.setError("Enter all 72 hexadecimal characters.");
+                return;
+            }
+            dialog.dismiss();
+            importArchive(uri, value);
+        }));
+        dialog.show();
+    }
+
+    private void importArchive(Uri uri, String key) {
         busy = true;
         updateControls("Importing and verifying firmware…");
         worker.post(() -> {
@@ -159,8 +200,16 @@ public final class MainActivity extends Activity {
             File destination = new File(getFilesDir(), generation);
             File previous = firmwareRoot();
             try (ParcelFileDescriptor archive = getContentResolver().openFileDescriptor(uri, "r")) {
-                if (archive == null) throw new IOException("Unable to open the selected archive");
-                NativeRuntime.nativeImport(archive.getFd(), destination.getAbsolutePath());
+                if (archive == null) throw new IOException("Unable to open the selected firmware");
+                if (key == null) {
+                    NativeRuntime.nativeImport(archive.getFd(), destination.getAbsolutePath());
+                } else {
+                    NativeRuntime.nativeInstallIpsw(archive.getFd(), key, destination.getAbsolutePath(),
+                        getCacheDir().getAbsolutePath(), (stage, fraction) -> {
+                            String label = stage == 0 ? "Verifying the IPSW" : stage == 1 ? "Decrypting the disk image" : "Unpacking iOS 6";
+                            onUi(() -> updateControls(label + " " + (int) (fraction * 100) + "%"));
+                        });
+                }
                 if (!preferences.edit().putString(FIRMWARE_KEY, generation).commit()) {
                     deleteTree(destination);
                     throw new IOException("Unable to select the imported firmware");
@@ -210,11 +259,12 @@ public final class MainActivity extends Activity {
         worker.post(() -> {
             closeGuest();
             try {
+                String data = new File(getFilesDir(), "ios6-data").getAbsolutePath();
                 if (buzzbee) {
                     File archive = copyBuzzBee();
-                    NativeRuntime.nativeOpenIpa(root.getAbsolutePath(), archive.getAbsolutePath(), getCacheDir().getAbsolutePath());
+                    NativeRuntime.nativeOpenIpa(root.getAbsolutePath(), archive.getAbsolutePath(), getCacheDir().getAbsolutePath(), data);
                 } else {
-                    NativeRuntime.nativeOpen(root.getAbsolutePath(), SETTINGS);
+                    NativeRuntime.nativeOpen(root.getAbsolutePath(), SETTINGS, data);
                 }
                 int[] first = NativeRuntime.nativeRender(45_000);
                 if (first == null) throw new IOException("Timed out waiting for the first iOS frame");
