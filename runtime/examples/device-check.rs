@@ -35,6 +35,7 @@ enum Evidence {
     Calculator,
     Notes,
     Home,
+    ShortcutHandoff,
     Camera,
     Game { autoplay: bool },
 }
@@ -128,6 +129,21 @@ const SCENARIOS: &[Scenario] = &[
             "tap:274,327,100;wait:15;capture:app;home;wait:10;capture:return"
         ),
         evidence: Evidence::Home,
+    },
+    Scenario {
+        name: "shortcut-handoff",
+        autorun: "home",
+        phase: "iOS 6",
+        steps: concat!(
+            "wait:4;swipe:50,430,245,430,400;",
+            "wait-colors:initial-home,20,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;",
+            "tap:274,326,100;wait-colors:settings,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;",
+            "capture:settings;wait:1;shortcut:com.apple.mobileslideshow;wait:14;capture:photos;",
+            "mark;home;wait-colors:home-from-photos,12,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;",
+            "capture:return;tap:274,326,100;",
+            "wait-colors:next-settings,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;capture:next"
+        ),
+        evidence: Evidence::ShortcutHandoff,
     },
     Scenario {
         name: "game",
@@ -528,6 +544,21 @@ fn verify_scenario(
             require(
                 returned.has_springboard() && home.difference(&returned, 60..920) < 0.12,
                 "Home did not return to SpringBoard",
+            )?;
+        }
+        Evidence::ShortcutHandoff => {
+            let settings = take("settings")?;
+            let photos = take("photos")?;
+            let returned = take("return")?;
+            let next = take("next")?;
+            require(
+                photos.has_content() && photos.difference(&settings, 60..920) > 0.1,
+                "the Photos shortcut did not replace the workspace app",
+            )?;
+            require(returned.has_springboard(), "Home did not restore SpringBoard")?;
+            require(
+                !next.has_springboard() && settings.difference(&next, 60..920) < 0.12,
+                "the first tap after Home did not reopen Settings",
             )?;
         }
         Evidence::Camera => {

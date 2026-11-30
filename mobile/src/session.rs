@@ -33,6 +33,7 @@ struct Foreground {
     startup_remaining: Option<Duration>,
     snapshot: Option<DisplayFrame>,
     shortcut: bool,
+    keep_workspace_running: bool,
 }
 
 struct Shortcut {
@@ -293,18 +294,23 @@ impl GuestSession {
         if self.returning_home.is_some() {
             self.pending_shortcut = Some(shortcut);
         } else {
-            self.launch_shortcut(shortcut)?;
+            let keep_workspace_running = self
+                .foreground
+                .as_ref()
+                .is_some_and(|app| app.keep_workspace_running);
+            self.launch_shortcut(shortcut, keep_workspace_running)?;
         }
         Ok(true)
     }
 
-    fn launch_shortcut(&mut self, shortcut: Shortcut) -> io::Result<()> {
+    fn launch_shortcut(&mut self, shortcut: Shortcut, keep_workspace_running: bool) -> io::Result<()> {
         let process = self.process.open_system_shortcut(&shortcut.identifier, shortcut.network, shortcut.url.as_deref())?;
         self.foreground = Some(Foreground {
             process,
             startup_remaining: Some(Duration::from_secs(25)),
             snapshot: None,
             shortcut: true,
+            keep_workspace_running,
         });
         self.present_home_frame = false;
         Ok(())
@@ -322,7 +328,7 @@ impl GuestSession {
     ) -> io::Result<Option<ScreenFrame>> {
         if self.returning_home.is_none() {
             if let Some(shortcut) = self.pending_shortcut.take() {
-                if let Err(error) = self.launch_shortcut(shortcut) {
+                if let Err(error) = self.launch_shortcut(shortcut, true) {
                     Self::log_application_error(&error.to_string());
                 }
             }
@@ -349,7 +355,9 @@ impl GuestSession {
             }
             frame
         } else if let Some(app) = self.foreground.as_mut() {
-            if !app.shortcut && app.startup_remaining.is_none() {
+            // SpringBoard's deactivation reply can arrive before its animation has run.
+            // Keep advancing that transition behind a shortcut opened during the handoff.
+            if app.keep_workspace_running || (!app.shortcut && app.startup_remaining.is_none()) {
                 self.process.advance_workspace(
                     HOME_BUDGET,
                     timeout.min(Duration::from_millis(2)),
@@ -415,6 +423,7 @@ impl GuestSession {
                     startup_remaining: Some(Duration::from_secs(25)),
                     snapshot: None,
                     shortcut: false,
+                    keep_workspace_running: false,
                 });
             if !diagnostics.is_empty() {
                 let message = String::from_utf8_lossy(&diagnostics);
