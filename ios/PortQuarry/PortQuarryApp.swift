@@ -378,7 +378,7 @@ struct ScreenView: View {
     @EnvironmentObject private var session: GuestSession
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
-    /// The first Home screen shows a line on how to use it, until the Home button is first pressed.
+    /// The first lock screen says how to get past it, until it has been unlocked or Home pressed.
     @AppStorage("homeHintDone") private var homeHintDone = false
     let title: String
     @Binding var showsSettings: Bool
@@ -414,7 +414,7 @@ struct ScreenView: View {
             }
             // Only over SpringBoard itself: an app in front has its own title.
             if session.runsHome, !homeHintDone, title == "iOS 6" {
-                Text(unlocked ? "BuzzBee is on the second Home page." : "Slide to unlock. BuzzBee is on the second Home page.")
+                Text("Slide to unlock.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
             }
@@ -440,8 +440,6 @@ struct ScreenView: View {
 
     @State private var touching = false
     @State private var touchStart: (x: Int, y: Int)?
-    /// Set by the first long drag to the right along the bottom of the screen, where the unlock slider is.
-    @State private var unlocked = false
 
     private func touch(_ location: CGPoint, scale: CGFloat, ended: Bool) {
         let x = Int(min(319, max(0, location.x / scale)))
@@ -449,7 +447,8 @@ struct ScreenView: View {
         if ended {
             session.touch("up", x: x, y: y)
             touching = false
-            if let start = touchStart, start.y >= 380, x - start.x >= 150 { unlocked = true }
+            // A long drag to the right along the bottom, where the slider is, unlocks: the hint has done its job.
+            if session.image != nil, let start = touchStart, start.y >= 380, x - start.x >= 150 { homeHintDone = true }
             touchStart = nil
         } else {
             if !touching { touchStart = (x, y) }
