@@ -1759,7 +1759,8 @@ mod tests {
                 &mut memory,
                 &mut mach,
                 [page, 1, event_output, 1, 0],
-                true
+                true,
+                |_, _| unreachable!("the Mach test does not install a descriptor filter")
             ),
             Ok(Outcome::Ready(1))
         ));
@@ -1778,7 +1779,12 @@ mod tests {
         assert_eq!(mach.receive(wait, &mut memory), None);
         assert_eq!(mach.timer(-93, port, 0, 0, &mut memory), 0);
         mach.expire_timers();
-        assert_eq!(queue.poll(&mut memory, &mut mach, event_output, 1), Ok(0));
+        assert_eq!(
+            queue.poll(&mut memory, &mut mach, event_output, 1, |_, _| {
+                unreachable!("the Mach test does not install a descriptor filter")
+            }),
+            Ok(0)
+        );
         assert_eq!(mach.receive(wait, &mut memory), Some(0));
         assert_eq!(mach.timer(-92, port, 0, 0, &mut memory), 0);
         assert_eq!(mach.receive(wait, &mut memory), Some(RECEIVE_INVALID_NAME));

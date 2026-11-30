@@ -66,6 +66,14 @@ pub(crate) struct SelectWait {
     pub(crate) deadline: Option<Instant>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SocketWait {
+    call: u32,
+    args: [u32; 6],
+    direction: u8,
+    socket_id: u64,
+}
+
 pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
     local_sockets: HashMap<u32, Socket>,
@@ -493,6 +501,32 @@ impl Files {
         Ok(descriptor)
     }
 
+    pub(crate) fn socket_pair(
+        &mut self,
+        memory: &mut Memory,
+        [family, kind, protocol, output]: [u32; 4],
+    ) -> BsdResult {
+        if (family, kind, protocol) != (1, 1, 0) {
+            return Err(ENOTSUP);
+        }
+        let mut free = (3..FD_LIMIT).filter(|&descriptor| !self.has_descriptor(descriptor));
+        let left = free.next().ok_or(EMFILE)?;
+        let right = free.next().ok_or(EMFILE)?;
+        let (left_socket, right_socket) = NetworkSocket::pair()?;
+        let mut descriptors = [0; 8];
+        descriptors[..4].copy_from_slice(&left.to_le_bytes());
+        descriptors[4..].copy_from_slice(&right.to_le_bytes());
+        if !memory.write_raw(output, &descriptors) {
+            return Err(EFAULT);
+        }
+        for (descriptor, socket) in [(left, left_socket), (right, right_socket)] {
+            self.network_sockets.insert(descriptor, socket);
+            self.controls
+                .insert(descriptor, DescriptorControl::from_flags(2));
+        }
+        Ok(0)
+    }
+
     fn local_socket(&mut self, descriptor: u32) -> Result<&mut Socket, u32> {
         let error = if self.has_descriptor(descriptor) {
             ENOTSOCK
@@ -522,9 +556,16 @@ impl Files {
         if let Some(socket) = self.network_sockets.get(&descriptor) {
             return socket.connect(&socket_address(memory, address, size)?);
         }
-        self.local_socket(descriptor)?
-            .connect(&socket_address(memory, address, size)?, firmware)
-            .map(|()| 0)
+        let local = self.local_socket(descriptor)?;
+        let address = socket_address(memory, address, size)?;
+        if firmware.is_some_and(|firmware| firmware.network_enabled) && local.accepts_dns(&address)
+        {
+            let resolver = crate::dns::open(local.no_sigpipe)?;
+            self.local_sockets.remove(&descriptor);
+            self.network_sockets.insert(descriptor, resolver);
+            return Ok(0);
+        }
+        local.connect(&address, firmware).map(|()| 0)
     }
 
     pub(crate) fn bind(&self, memory: &Memory, [descriptor, address, size]: [u32; 3]) -> BsdResult {
@@ -626,11 +667,121 @@ impl Files {
         socket.write(&bytes)
     }
 
+    pub(crate) fn send_socket_message(
+        &mut self,
+        memory: &Memory,
+        [descriptor, address, flags]: [u32; 3],
+    ) -> BsdResult {
+        let mut message = [0; 28];
+        if !memory.read_raw(address, &mut message) {
+            return Err(EFAULT);
+        }
+        let peer = word(&message, 0);
+        let control = word(&message, 16);
+        let control_size = word(&message, 20);
+        let bytes = socket_vectors(memory, word(&message, 8), word(&message, 12))?;
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            if control_size != 0 {
+                if control_size != 16 || peer != 0 {
+                    return Err(ENOTSUP);
+                }
+                let mut rights = [0; 16];
+                if !memory.read_raw(control, &mut rights) {
+                    return Err(EFAULT);
+                }
+                if [word(&rights, 0), word(&rights, 4), word(&rights, 8)] != [16, 0xffff, 1] {
+                    return Err(ENOTSUP); // SCM_RIGHTS with one Darwin socket descriptor.
+                }
+                let status = self.network_sockets.get(&word(&rights, 12)).ok_or(EBADF)?;
+                return socket.send_dns_status(&bytes, status, flags);
+            }
+            let destination = (peer != 0)
+                .then(|| socket_address(memory, peer, word(&message, 4)))
+                .transpose()?;
+            return socket.send(&bytes, flags, destination.as_deref());
+        }
+        if flags & !0x80 != 0 || peer != 0 || word(&message, 4) != 0 || control_size != 0 {
+            return Err(ENOTSUP);
+        }
+        self.local_socket(descriptor)?.write(&bytes)
+    }
+
     pub(crate) fn socket_shutdown(&mut self, descriptor: u32, how: u32) -> BsdResult {
         if let Some(socket) = self.network_sockets.get(&descriptor) {
             return socket.shutdown(how);
         }
         self.local_socket(descriptor)?.shutdown(how)
+    }
+
+    pub(crate) fn socket_wait(&self, call: u32, args: [u32; 6], error: u32) -> Option<SocketWait> {
+        let descriptor = args[0];
+        let socket_id = self.network_sockets.get(&descriptor)?.id;
+        if self
+            .controls
+            .get(&descriptor)
+            .is_some_and(|control| control.access & 4 != 0)
+        {
+            return None;
+        }
+        let direction = match (call, error) {
+            (98 | 409, 36) => WRITABLE,
+            (3 | 396, 35) => READABLE,
+            (4 | 397, 35) => WRITABLE,
+            (28 | 402, 35) if args[2] & 0x80 == 0 => WRITABLE,
+            (29 | 403, 35) if args[3] & 0x80 == 0 => READABLE,
+            (133 | 413, 35) if args[3] & 0x80 == 0 => WRITABLE,
+            _ => return None,
+        };
+        Some(SocketWait {
+            call,
+            args,
+            direction,
+            socket_id,
+        })
+    }
+
+    pub(crate) fn poll_socket(
+        &mut self,
+        memory: &mut Memory,
+        wait: &SocketWait,
+    ) -> Result<Option<u32>, u32> {
+        let [descriptor, pointer, count, ..] = wait.args;
+        let socket = self
+            .network_sockets
+            .get(&descriptor)
+            .filter(|socket| socket.id == wait.socket_id)
+            .ok_or(EBADF)?;
+        if socket.readiness(wait.direction)? == 0 {
+            return Ok(None);
+        }
+        let result = match wait.call {
+            98 | 409 => {
+                let status = self
+                    .network_sockets
+                    .get_mut(&descriptor)
+                    .unwrap()
+                    .option(0xffff, 0x1007, None)?;
+                if status == 0 {
+                    Ok(0)
+                } else {
+                    Err(status as u32)
+                }
+            }
+            3 | 396 => self.read(memory, descriptor, pointer, count),
+            28 | 402 => self.send_socket_message(memory, wait.args[..3].try_into().unwrap()),
+            4 | 397 => {
+                let mut bytes = vec![0; count.min(MAX_IO) as usize];
+                if !memory.read_raw(pointer, &mut bytes) {
+                    return Err(EFAULT);
+                }
+                self.write(descriptor, &bytes)
+            }
+            _ => self.socket_transfer(memory, wait.args, matches!(wait.call, 29 | 403)),
+        };
+        match result {
+            Err(35) => Ok(None),
+            result => result.map(Some),
+        }
     }
 
     pub(crate) fn kevent(
@@ -641,10 +792,11 @@ impl Files {
         args: [u32; 5],
         wide: bool,
     ) -> Result<events::Outcome, u32> {
-        self.queues
-            .get_mut(&descriptor)
-            .ok_or(EBADF)?
-            .submit(descriptor, memory, mach, args, wide)
+        self.with_queue(descriptor, |files, queue| {
+            queue.submit(descriptor, memory, mach, args, wide, |fd, reading| {
+                files.inspect_descriptor(fd, reading)
+            })
+        })
     }
 
     pub(crate) fn poll_queue(
@@ -653,12 +805,43 @@ impl Files {
         mach: &mut Mach,
         wait: &EventWait,
     ) -> BsdResult {
-        self.queues.get_mut(&wait.descriptor).ok_or(EBADF)?.poll(
-            memory,
-            mach,
-            wait.output,
-            wait.count,
-        )
+        self.with_queue(wait.descriptor, |files, queue| {
+            queue.poll(memory, mach, wait.output, wait.count, |fd, reading| {
+                files.inspect_descriptor(fd, reading)
+            })
+        })
+    }
+
+    fn with_queue<T>(
+        &mut self,
+        descriptor: u32,
+        handle: impl FnOnce(&Self, &mut events::Queue) -> Result<T, u32>,
+    ) -> Result<T, u32> {
+        let mut queue = self.queues.remove(&descriptor).ok_or(EBADF)?;
+        let result = handle(self, &mut queue);
+        self.queues.insert(descriptor, queue);
+        result
+    }
+
+    fn inspect_descriptor(
+        &self,
+        descriptor: u32,
+        reading: bool,
+    ) -> Result<Option<(i64, bool)>, u32> {
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            return socket.event_readiness(reading);
+        }
+        let direction = if reading { READABLE } else { WRITABLE };
+        if self.descriptor_readiness(descriptor, direction)? == 0 {
+            return Ok(None);
+        }
+        if reading {
+            if let Some(socket) = self.local_sockets.get(&descriptor) {
+                let size = socket.available(usize::MAX)?.len() as i64;
+                return Ok(Some((size, size == 0)));
+            }
+        }
+        Ok(Some((1, false)))
     }
 
     pub(crate) fn open(
@@ -892,6 +1075,9 @@ impl Files {
         }
         self.controls.remove(&descriptor);
         self.locks.close(descriptor);
+        for queue in self.queues.values_mut() {
+            queue.remove_descriptor(descriptor);
+        }
         if self.queues.remove(&descriptor).is_some()
             || self.shared_descriptors.remove(&descriptor).is_some()
             || self.local_sockets.remove(&descriptor).is_some()
@@ -1114,6 +1300,30 @@ impl Files {
         let directory = file.directory.as_mut().ok_or(ENOTDIR)?;
         directory.read(memory, address, capacity.min(MAX_IO) as usize, offset, wide)
     }
+}
+
+fn socket_vectors(memory: &Memory, address: u32, count: u32) -> Result<Vec<u8>, u32> {
+    if count > FD_LIMIT {
+        return Err(EINVAL);
+    }
+    let mut vectors = vec![0; count as usize * 8];
+    if !memory.read_raw(address, &mut vectors) {
+        return Err(EFAULT);
+    }
+    let mut bytes = Vec::new();
+    for vector in vectors.chunks_exact(8) {
+        let start = bytes.len();
+        let size = word(vector, 4) as usize;
+        let end = start
+            .checked_add(size)
+            .filter(|&end| end <= MAX_IO as usize)
+            .ok_or(EINVAL)?;
+        bytes.resize(end, 0);
+        if size != 0 && !memory.read_raw(word(vector, 0), &mut bytes[start..]) {
+            return Err(EFAULT);
+        }
+    }
+    Ok(bytes)
 }
 
 fn socket_address(memory: &Memory, address: u32, size: u32) -> Result<Vec<u8>, u32> {

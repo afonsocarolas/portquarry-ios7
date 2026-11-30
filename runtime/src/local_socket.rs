@@ -56,6 +56,13 @@ impl Socket {
         readable | WRITABLE
     }
 
+    pub(crate) fn accepts_dns(&self, address: &[u8]) -> bool {
+        self.kind == SOCK_STREAM
+            && self.lockdown.is_none()
+            && u32::from(address[1]) == AF_LOCAL
+            && address[2..].split(|&byte| byte == 0).next() == Some(crate::dns::SERVICE_PATH)
+    }
+
     pub(crate) fn connect(
         &mut self,
         address: &[u8],

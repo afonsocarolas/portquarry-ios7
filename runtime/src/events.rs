@@ -1,4 +1,4 @@
-use crate::bsd::{EFAULT, EINVAL, ENOENT, ENOTSUP};
+use crate::bsd::{EBADF, EFAULT, EINVAL, ENOENT, ENOTSUP};
 use crate::mach::{Mach, EVENT_RECEIVE_OPTIONS, RECEIVE};
 use crate::macho::word;
 use pqcpu::mem::Memory;
@@ -14,6 +14,9 @@ const CLEAR: u16 = 0x0020;
 const RECEIPT: u16 = 0x0040;
 const DISPATCH: u16 = 0x0080;
 const ERROR: u16 = 0x4000;
+const EOF: u16 = 0x8000;
+const READ_FILTER: i16 = -1;
+const WRITE_FILTER: i16 = -2;
 const USER_FILTER: i16 = -10;
 const MACH_FILTER: i16 = -8;
 const NOTE_TRIGGER: u32 = 0x01000000;
@@ -26,6 +29,7 @@ pub(crate) struct EventWait {
     pub(crate) output: u32,
     pub(crate) count: u32,
     pub(crate) deadline: Option<Instant>,
+    pub(crate) watches_descriptors: bool,
 }
 
 pub(crate) enum Outcome {
@@ -106,11 +110,20 @@ struct MachEvent {
     delivered: Option<u64>,
 }
 
+struct DescriptorEvent {
+    registered: Event,
+    enabled: bool,
+    delivered: Option<(i64, bool)>,
+}
+
+type Inspection = Result<Option<(i64, bool)>, u32>;
+
 #[derive(Default)]
 pub(crate) struct Queue {
     wide: Option<bool>,
     users: BTreeMap<u64, UserEvent>,
     ports: BTreeMap<u32, MachEvent>,
+    descriptors: BTreeMap<(u32, i16), DescriptorEvent>,
 }
 
 impl Queue {
@@ -121,6 +134,7 @@ impl Queue {
         mach: &mut Mach,
         [changes, change_count, output, count, timeout]: [u32; 5],
         wide: bool,
+        inspect: impl Fn(u32, bool) -> Inspection,
     ) -> Result<Outcome, u32> {
         if change_count > MAX_EVENTS
             || count > MAX_EVENTS
@@ -156,10 +170,10 @@ impl Queue {
         let mut results = 0;
         for raw in input.chunks_exact(size) {
             let event = Event::read(raw, wide);
-            let result = if event.filter == MACH_FILTER {
-                self.change_port(mach, event, wide)
-            } else {
-                self.change(event)
+            let result = match event.filter {
+                MACH_FILTER => self.change_port(mach, event, wide),
+                READ_FILTER | WRITE_FILTER => self.change_descriptor(event, &inspect),
+                _ => self.change(event),
             };
             if (result.is_err() || event.flags & RECEIPT != 0) && results < count {
                 Event {
@@ -176,7 +190,7 @@ impl Queue {
         if results != 0 || count == 0 {
             return Ok(Outcome::Ready(results));
         }
-        let ready = self.poll(memory, mach, output, count)?;
+        let ready = self.poll(memory, mach, output, count, inspect)?;
         if ready != 0 || duration == Some(Duration::ZERO) {
             Ok(Outcome::Ready(ready))
         } else {
@@ -185,8 +199,52 @@ impl Queue {
                 output,
                 count,
                 deadline,
+                watches_descriptors: self.descriptors.values().any(|watch| watch.enabled),
             }))
         }
+    }
+
+    pub(crate) fn remove_descriptor(&mut self, descriptor: u32) {
+        self.descriptors.remove(&(descriptor, READ_FILTER));
+        self.descriptors.remove(&(descriptor, WRITE_FILTER));
+    }
+
+    fn change_descriptor(
+        &mut self,
+        mut event: Event,
+        inspect: &impl Fn(u32, bool) -> Inspection,
+    ) -> Result<(), u32> {
+        let descriptor = u32::try_from(event.ident).map_err(|_| EBADF)?;
+        let key = (descriptor, event.filter);
+        if event.flags & DELETE != 0 {
+            return self.descriptors.remove(&key).map(|_| ()).ok_or(ENOENT);
+        }
+        if event.fflags != 0 || event.extensions != [0; 2] {
+            return Err(EINVAL);
+        }
+        if event.flags & ADD != 0 {
+            inspect(descriptor, event.filter == READ_FILTER)?;
+            let enabled = event.flags & DISABLE == 0;
+            event.flags &= CLEAR | ONESHOT | DISPATCH;
+            self.descriptors.insert(
+                key,
+                DescriptorEvent {
+                    registered: event,
+                    enabled,
+                    delivered: None,
+                },
+            );
+            return Ok(());
+        }
+        let watch = self.descriptors.get_mut(&key).ok_or(ENOENT)?;
+        if event.flags & ENABLE != 0 {
+            watch.enabled = true;
+            watch.delivered = None;
+        }
+        if event.flags & DISABLE != 0 {
+            watch.enabled = false;
+        }
+        Ok(())
     }
 
     fn change(&mut self, event: Event) -> Result<(), u32> {
@@ -284,6 +342,7 @@ impl Queue {
         mach: &mut Mach,
         output: u32,
         count: u32,
+        inspect: impl Fn(u32, bool) -> Inspection,
     ) -> Result<u32, u32> {
         let mut ready = 0;
         let wide = self.wide.unwrap_or(false);
@@ -342,6 +401,44 @@ impl Queue {
             port.delivered = Some(arrival);
             if event.flags & DISPATCH != 0 {
                 port.enabled = false;
+            }
+            event.flags & ONESHOT == 0
+        });
+        if let Some(error) = error {
+            return Err(error);
+        }
+        self.descriptors.retain(|&(descriptor, filter), watch| {
+            if !watch.enabled || ready == count || error.is_some() {
+                return true;
+            }
+            let observation = match inspect(descriptor, filter == READ_FILTER) {
+                Ok(observation) => observation,
+                Err(EBADF) => return false,
+                Err(errno) => {
+                    error = Some(errno);
+                    return true;
+                }
+            };
+            let Some((size, eof)) = observation else {
+                watch.delivered = None;
+                return true;
+            };
+            let mut event = watch.registered;
+            if event.flags & CLEAR != 0 && watch.delivered == observation {
+                return true;
+            }
+            event.data = size;
+            if eof {
+                event.flags |= EOF;
+            }
+            if let Err(errno) = event.write(memory, output, ready, wide) {
+                error = Some(errno);
+                return true;
+            }
+            ready += 1;
+            watch.delivered = observation;
+            if event.flags & DISPATCH != 0 {
+                watch.enabled = false;
             }
             event.flags & ONESHOT == 0
         });

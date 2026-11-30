@@ -1117,6 +1117,9 @@ impl Process {
                 ),
                 20 => Ok(self.info.pid()),
                 24 | 25 | 43 | 47 => Ok(bsd::MOBILE_ID),
+                28 | 402 => self
+                    .files
+                    .send_socket_message(&self.cpu.mem, args[..3].try_into().unwrap()),
                 29 | 403 => self.files.socket_transfer(
                     &mut self.cpu.mem,
                     args[..6].try_into().unwrap(),
@@ -1218,6 +1221,9 @@ impl Process {
                     false,
                 ),
                 134 => self.files.socket_shutdown(args[0], args[1]),
+                135 => self
+                    .files
+                    .socket_pair(&mut self.cpu.mem, args[..4].try_into().unwrap()),
                 136 => self
                     .files
                     .mkdir(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
@@ -1442,6 +1448,16 @@ impl Process {
                     )));
                 }
             };
+            if action == Action::Continue {
+                if let Err(error) = result {
+                    if let Some(wait) =
+                        self.files
+                            .socket_wait(number as u32, args[..6].try_into().unwrap(), error)
+                    {
+                        action = Action::WaitSocket(wait);
+                    }
+                }
+            }
             self.cpu.st.c = result.is_err();
             self.cpu.st.r[0] = result.unwrap_or_else(|error| error);
             if trace {
@@ -1586,6 +1602,8 @@ impl Process {
         self.scheduler.resume_file_locks(&mut self.files);
         self.scheduler.resume_conditions();
         self.scheduler.resume_select(&self.files, &mut self.cpu.mem);
+        self.scheduler
+            .resume_sockets(&mut self.files, &mut self.cpu.mem);
         self.scheduler
             .resume_events(&mut self.files, &mut self.cpu.mem, &mut self.mach);
     }

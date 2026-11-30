@@ -1,4 +1,4 @@
-use crate::bsd::{Files, SelectWait, EINVAL, ENOMEM, ETIMEDOUT};
+use crate::bsd::{Files, SelectWait, SocketWait, EINVAL, ENOMEM, ETIMEDOUT};
 use crate::events::EventWait;
 use crate::mach::{Mach, Receive, KERN_OPERATION_TIMED_OUT, KERN_TERMINATED, THREAD_PORT};
 use crate::vm::Vm;
@@ -38,6 +38,7 @@ pub(crate) enum Action {
     WaitSemaphore(SemaphoreWait),
     WaitEvents(EventWait),
     WaitSelect(SelectWait),
+    WaitSocket(SocketWait),
     WaitMach(Receive),
     SleepUntil(Instant),
     WaitLock(u64),
@@ -203,6 +204,7 @@ pub(crate) struct Scheduler {
     semaphores: VecDeque<(SemaphoreWait, Thread, State)>,
     events: VecDeque<(EventWait, Thread, State)>,
     selections: VecDeque<(SelectWait, Thread, State)>,
+    sockets: VecDeque<(SocketWait, Thread, State)>,
     mach_waits: VecDeque<(Receive, Thread, State)>,
     sleeping: VecDeque<(Instant, Thread, State)>,
     file_locks: VecDeque<(u64, Thread, State)>,
@@ -230,6 +232,7 @@ impl Scheduler {
             semaphores: VecDeque::new(),
             events: VecDeque::new(),
             selections: VecDeque::new(),
+            sockets: VecDeque::new(),
             mach_waits: VecDeque::new(),
             sleeping: VecDeque::new(),
             file_locks: VecDeque::new(),
@@ -285,6 +288,11 @@ impl Scheduler {
                     .map(|(_, thread, state)| (thread, state)),
             )
             .chain(
+                self.sockets
+                    .iter()
+                    .map(|(_, thread, state)| (thread, state)),
+            )
+            .chain(
                 self.mach_waits
                     .iter()
                     .map(|(_, thread, state)| (thread, state)),
@@ -334,7 +342,15 @@ impl Scheduler {
                     .iter()
                     .filter_map(|(wait, _, _)| wait.deadline),
             )
-            .chain((!self.selections.is_empty()).then(|| Instant::now() + Duration::from_millis(2)))
+            .chain(
+                (!self.selections.is_empty()
+                    || !self.sockets.is_empty()
+                    || self
+                        .events
+                        .iter()
+                        .any(|(event, _, _)| event.watches_descriptors))
+                .then(|| Instant::now() + Duration::from_millis(2)),
+            )
             .chain(
                 self.mach_waits
                     .iter()
@@ -364,6 +380,8 @@ impl Scheduler {
     pub(crate) fn has_waiters(&self) -> bool {
         !self.semaphores.is_empty()
             || !self.events.is_empty()
+            || !self.selections.is_empty()
+            || !self.sockets.is_empty()
             || !self.mach_waits.is_empty()
             || !self.sleeping.is_empty()
             || !self.file_locks.is_empty()
@@ -442,6 +460,20 @@ impl Scheduler {
                     context.r[0] = error;
                 }
             }
+            self.ready.push_back((*thread, *context));
+            false
+        });
+    }
+
+    pub(crate) fn resume_sockets(&mut self, files: &mut Files, memory: &mut Memory) {
+        self.sockets.retain_mut(|(wait, thread, context)| {
+            let result = match files.poll_socket(memory, wait) {
+                Ok(None) => return true,
+                Ok(Some(value)) => Ok(value),
+                Err(error) => Err(error),
+            };
+            context.c = result.is_err();
+            context.r[0] = result.unwrap_or_else(|error| error);
             self.ready.push_back((*thread, *context));
             false
         });
@@ -830,6 +862,7 @@ impl Scheduler {
             Action::WaitSemaphore(wait) => self.semaphores.push_back((wait, self.current, cpu.st)),
             Action::WaitEvents(wait) => self.events.push_back((wait, self.current, cpu.st)),
             Action::WaitSelect(wait) => self.selections.push_back((wait, self.current, cpu.st)),
+            Action::WaitSocket(wait) => self.sockets.push_back((wait, self.current, cpu.st)),
             Action::WaitMach(wait) => self.mach_waits.push_back((wait, self.current, cpu.st)),
             Action::SleepUntil(deadline) => {
                 self.sleeping.push_back((deadline, self.current, cpu.st))

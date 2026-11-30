@@ -3,7 +3,10 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::io;
 use std::mem::MaybeUninit;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const AF_INET: u32 = 2;
 pub(crate) const AF_INET6: u32 = 30;
@@ -16,11 +19,17 @@ const SO_ERROR: u32 = 0x1007;
 pub(crate) const READABLE: u8 = 1;
 pub(crate) const WRITABLE: u8 = 2;
 pub(crate) const EXCEPTION: u8 = 4;
+static NEXT_SOCKET: AtomicU64 = AtomicU64::new(1);
+
+#[repr(C, align(8))]
+struct Control([u8; 64]);
 
 pub(crate) struct NetworkSocket {
     host: Socket,
+    pub(crate) id: u64,
     family: u32,
     no_sigpipe: bool,
+    dns: bool,
 }
 
 impl NetworkSocket {
@@ -37,13 +46,31 @@ impl NetworkSocket {
             _ => return Err(44),          // ESOCKTNOSUPPORT.
         };
         let host = Socket::new(domain, kind, Some(protocol)).map_err(socket_error)?;
+        Self::from_host(host, family, false, false)
+    }
+
+    pub(crate) fn resolver(host: Socket, no_sigpipe: bool) -> Result<Self, u32> {
+        Self::from_host(host, 1, no_sigpipe, true)
+    }
+
+    pub(crate) fn pair() -> Result<(Self, Self), u32> {
+        let (left, right) = Socket::pair(Domain::UNIX, Type::STREAM, None).map_err(socket_error)?;
+        Ok((
+            Self::from_host(left, 1, false, false)?,
+            Self::from_host(right, 1, false, false)?,
+        ))
+    }
+
+    fn from_host(host: Socket, family: u32, no_sigpipe: bool, dns: bool) -> Result<Self, u32> {
         host.set_nonblocking(true).map_err(socket_error)?;
         #[cfg(target_vendor = "apple")]
         host.set_nosigpipe(true).map_err(socket_error)?;
         Ok(Self {
             host,
+            id: NEXT_SOCKET.fetch_add(1, Ordering::Relaxed),
             family,
-            no_sigpipe: false,
+            no_sigpipe,
+            dns,
         })
     }
 
@@ -55,6 +82,23 @@ impl NetworkSocket {
     }
 
     pub(crate) fn readiness(&self, directions: u8) -> Result<u8, u32> {
+        self.poll(directions).map(|(ready, _)| ready)
+    }
+
+    pub(crate) fn event_readiness(&self, reading: bool) -> Result<Option<(i64, bool)>, u32> {
+        let (ready, eof) = self.poll(if reading { READABLE } else { WRITABLE })?;
+        if ready == 0 {
+            return Ok(None);
+        }
+        let available = if reading {
+            i64::from(self.pending_bytes()?)
+        } else {
+            1
+        };
+        Ok(Some((available, eof)))
+    }
+
+    fn poll(&self, directions: u8) -> Result<(u8, bool), u32> {
         let flags = [
             (READABLE, libc::POLLIN),
             (WRITABLE, libc::POLLOUT),
@@ -74,11 +118,12 @@ impl NetworkSocket {
         if poll.revents & alerts != 0 {
             poll.revents |= libc::POLLIN | libc::POLLOUT;
         }
-        Ok(flags
+        let ready = flags
             .into_iter()
             .filter(|(_, flag)| poll.revents & flag != 0)
             .fold(0, |ready, (bit, _)| ready | bit)
-            & directions)
+            & directions;
+        Ok((ready, poll.revents & libc::POLLHUP != 0))
     }
 
     pub(crate) fn bind(&self, raw: &[u8]) -> Result<u32, u32> {
@@ -98,11 +143,17 @@ impl NetworkSocket {
     }
 
     pub(crate) fn local_address(&self) -> Result<Vec<u8>, u32> {
+        if self.family == 1 {
+            return Ok(vec![2, 1]);
+        }
         let address = self.host.local_addr().map_err(socket_error)?;
         encode_address(&address)
     }
 
     pub(crate) fn peer_address(&self) -> Result<Vec<u8>, u32> {
+        if self.family == 1 {
+            return Ok(vec![2, 1]);
+        }
         let address = self.host.peer_addr().map_err(socket_error)?;
         encode_address(&address)
     }
@@ -137,9 +188,7 @@ impl NetworkSocket {
         flags: u32,
         destination: Option<&[u8]>,
     ) -> Result<u32, u32> {
-        let flags = message_flags(flags)?;
-        #[cfg(not(target_vendor = "apple"))]
-        let flags = flags | libc::MSG_NOSIGNAL;
+        let flags = send_flags(flags)?;
         let count = if let Some(destination) = destination {
             self.host
                 .send_to_with_flags(bytes, &self.address(destination)?, flags)
@@ -147,6 +196,46 @@ impl NetworkSocket {
             self.host.send_with_flags(bytes, flags)
         };
         count.map(|length| length as u32).map_err(socket_error)
+    }
+
+    pub(crate) fn send_dns_status(
+        &self,
+        buffer: &[u8],
+        status: &Self,
+        flags: u32,
+    ) -> Result<u32, u32> {
+        // The only right that crosses the emulated Unix socket is the resolver's private
+        // status channel. Guest network and host file descriptors are never transferable.
+        if !self.dns || status.family != 1 || status.dns || buffer.is_empty() {
+            return Err(ENOTSUP);
+        }
+        let flags = send_flags(flags)?;
+        let mut control = Control([0; 64]);
+        let mut vector = libc::iovec {
+            iov_base: buffer.as_ptr().cast_mut().cast(),
+            iov_len: buffer.len(),
+        };
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_iov = &mut vector;
+        message.msg_iovlen = 1;
+        message.msg_control = control.0.as_mut_ptr().cast();
+        let fd_size = size_of::<RawFd>() as u32;
+        let sent = unsafe {
+            message.msg_controllen = libc::CMSG_SPACE(fd_size) as _;
+            let header = libc::CMSG_FIRSTHDR(&message);
+            (*header).cmsg_level = libc::SOL_SOCKET;
+            (*header).cmsg_type = libc::SCM_RIGHTS;
+            (*header).cmsg_len = libc::CMSG_LEN(fd_size) as _;
+            ptr::write_unaligned(
+                libc::CMSG_DATA(header).cast::<RawFd>(),
+                status.host.as_raw_fd(),
+            );
+            libc::sendmsg(self.host.as_raw_fd(), &message, flags)
+        };
+        if sent < 0 {
+            return Err(socket_error(io::Error::last_os_error()));
+        }
+        Ok(sent as u32)
     }
 
     pub(crate) fn shutdown(&self, how: u32) -> Result<u32, u32> {
@@ -171,10 +260,7 @@ impl NetworkSocket {
             if value.is_some() {
                 return Err(ENOPROTOOPT);
             }
-            let mut waiting = 0i32;
-            let result =
-                unsafe { libc::ioctl(self.host.as_raw_fd(), libc::FIONREAD, &mut waiting) };
-            return syscall_result(result).map(|()| waiting);
+            return self.pending_bytes();
         }
         let (host_level, host_option) = socket_option(level, name).ok_or(ENOPROTOOPT)?;
         let fd = self.host.as_raw_fd();
@@ -201,6 +287,12 @@ impl NetworkSocket {
             result = socket_error(io::Error::from_raw_os_error(result)) as i32;
         }
         Ok(result)
+    }
+
+    fn pending_bytes(&self) -> Result<i32, u32> {
+        let mut waiting = 0i32;
+        let result = unsafe { libc::ioctl(self.host.as_raw_fd(), libc::FIONREAD, &mut waiting) };
+        syscall_result(result).map(|()| waiting)
     }
 
     fn address(&self, raw: &[u8]) -> Result<SockAddr, u32> {
@@ -230,6 +322,72 @@ impl NetworkSocket {
         };
         Ok(address.into())
     }
+}
+
+pub(crate) fn read_dns_message(
+    stream: &UnixStream,
+    mut remaining: &mut [u8],
+    status: &mut Option<OwnedFd>,
+) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    let flags = 0;
+    #[cfg(not(target_vendor = "apple"))]
+    let flags = libc::MSG_CMSG_CLOEXEC;
+    while !remaining.is_empty() {
+        let mut control = Control([0; 64]);
+        let mut vector = libc::iovec {
+            iov_base: remaining.as_mut_ptr().cast(),
+            iov_len: remaining.len(),
+        };
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_iov = &mut vector;
+        message.msg_iovlen = 1;
+        message.msg_control = control.0.as_mut_ptr().cast();
+        message.msg_controllen = control.0.len() as _;
+        let received = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut message, flags) };
+        if received < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if received == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        let mut invalid = message.msg_flags & libc::MSG_CTRUNC != 0;
+        unsafe {
+            let mut header = libc::CMSG_FIRSTHDR(&message);
+            while !header.is_null() {
+                if (*header).cmsg_level == libc::SOL_SOCKET
+                    && (*header).cmsg_type == libc::SCM_RIGHTS
+                {
+                    let length =
+                        ((*header).cmsg_len as usize).saturating_sub(libc::CMSG_LEN(0) as usize);
+                    let count = length / size_of::<RawFd>();
+                    let descriptors = libc::CMSG_DATA(header).cast::<RawFd>();
+                    for index in 0..count {
+                        let fd = OwnedFd::from_raw_fd(ptr::read_unaligned(descriptors.add(index)));
+                        let cloexec = libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+                        if status.is_some() || cloexec != 0 {
+                            invalid = true;
+                        } else {
+                            *status = Some(fd);
+                        }
+                    }
+                }
+                header = libc::CMSG_NXTHDR(&message, header);
+            }
+        }
+        if invalid {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid guest DNS status channel",
+            ));
+        }
+        remaining = &mut remaining[received as usize..];
+    }
+    Ok(())
 }
 
 fn encode_address(address: &SockAddr) -> Result<Vec<u8>, u32> {
@@ -299,6 +457,13 @@ fn message_flags(value: u32) -> Result<i32, u32> {
         .enumerate()
         .filter(|(bit, _)| value & (1 << bit) != 0)
         .fold(0, |flags, (_, host)| flags | host))
+}
+
+fn send_flags(value: u32) -> Result<i32, u32> {
+    let flags = message_flags(value)?;
+    #[cfg(not(target_vendor = "apple"))]
+    let flags = flags | libc::MSG_NOSIGNAL;
+    Ok(flags)
 }
 
 fn syscall_result(result: i32) -> Result<(), u32> {

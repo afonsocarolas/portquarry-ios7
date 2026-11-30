@@ -1,6 +1,7 @@
 mod bsd;
 mod checkpoint;
 mod data_volume;
+mod dns;
 mod events;
 mod file_lock;
 mod firmware;
