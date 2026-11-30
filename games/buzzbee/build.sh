@@ -9,7 +9,8 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/Payload/BuzzBee.app"
 mkdir -p "$APP"
-python3 "$HERE/art.py" "$WORK/generated" "$APP"
+rustc --edition 2021 -O "$HERE/art.rs" -o "$WORK/buzzbee-art"
+"$WORK/buzzbee-art" "$WORK/generated" "$APP"
 # ARM rather than Thumb code: the linker leaves the Thumb bit out of the entry point and of
 # Objective-C method addresses for this old target.
 clang -target armv7-apple-ios6.0 -marm -O2 -fno-objc-arc -fobjc-runtime=ios-6.0 -Wall -Wno-incompatible-sysroot \

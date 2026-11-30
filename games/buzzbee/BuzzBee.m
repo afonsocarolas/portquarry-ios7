@@ -1,7 +1,7 @@
 // BuzzBee: tap to keep a bee in the air and fly it through the gaps between honeycomb pillars.
 //
 // An original game for the iOS 6 that PortQuarry runs, built without an Apple SDK (see README.md).
-// Everything is drawn with OpenGL ES 1.1 from one texture atlas that art.py generates.
+// Everything is drawn with OpenGL ES 1.1 from one texture atlas that art.rs generates.
 #import "ios6.h"
 
 typedef struct { float x, y, w, h; } Region;
