@@ -611,7 +611,7 @@ final class GuestSession: ObservableObject {
 
     func button(_ name: String, down: Bool) {
         if let rustGuest {
-            if name == "home", !down { rustGuest.returnHome() }
+            if name == "home", down { rustGuest.returnHome() }
             return
         }
         guard legacyStarted else { return }

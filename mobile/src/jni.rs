@@ -1,6 +1,6 @@
 use crate::{install_firmware, ipsw, GuestSession, InstallStage};
 use jni::objects::{JByteBuffer, JClass, JObject, JString, JValue};
-use jni::sys::{jfloat, jint, jintArray, jlong};
+use jni::sys::{jboolean, jfloat, jint, jintArray, jlong};
 use jni::JNIEnv;
 use portquarry_runtime::{TouchPhase, CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
 use std::cell::RefCell;
@@ -101,6 +101,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenHome(
     archive: JString,
     scratch: JString,
     data: JString,
+    network: jboolean,
 ) {
     let result = (|| {
         let root = string(&mut env, &root)?;
@@ -112,7 +113,41 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenHome(
             Path::new(&data),
             Path::new(&scratch),
             &[PathBuf::from(archive)],
-            false,
+            network != 0,
+        )?;
+        SESSION.with(|session| session.replace(Some(guest)));
+        Ok(())
+    })();
+    if let Err(error) = result {
+        report(&mut env, error);
+    }
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenSystemApp(
+    mut env: JNIEnv,
+    _: JClass,
+    root: JString,
+    data: JString,
+    identifier: JString,
+    network: jboolean,
+    url: JString,
+) {
+    let result = (|| {
+        let root = string(&mut env, &root)?;
+        let data = string(&mut env, &data)?;
+        let identifier = string(&mut env, &identifier)?;
+        let url = if url.is_null() {
+            None
+        } else {
+            Some(string(&mut env, &url)?)
+        };
+        let guest = GuestSession::open_system_app(
+            Path::new(&root),
+            Path::new(&data),
+            &identifier,
+            network != 0,
+            url.as_deref(),
         )?;
         SESSION.with(|session| session.replace(Some(guest)));
         Ok(())

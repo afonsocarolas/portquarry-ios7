@@ -16,6 +16,7 @@ mod plist15;
 mod port_notifications;
 mod status_bar;
 mod tcc;
+mod trust;
 mod web_bookmarks;
 mod wifi;
 mod workspace;
@@ -139,6 +140,7 @@ pub(crate) struct Mach {
     port_notifications: port_notifications::Requests,
     installation: Option<installation::Installation>,
     privacy: Option<tcc::Privacy>,
+    trust_port: Option<u32>,
     web_bookmarks: Option<web_bookmarks::WebBookmarks>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
@@ -181,6 +183,7 @@ impl Mach {
             port_notifications: port_notifications::Requests::default(),
             installation: None,
             privacy: None,
+            trust_port: None,
             web_bookmarks: None,
             workspace: None,
             photo_proxy: None,
@@ -973,6 +976,9 @@ impl Mach {
         thread_state: impl Fn(u32) -> Option<State>,
     ) -> Result<(), u32> {
         let destination = word(request, 8);
+        if self.trust_port == Some(destination) {
+            return self.trust_message(destination, request, memory, vm);
+        }
         if self.web_bookmarks.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.web_bookmarks_message(destination, request);
         }

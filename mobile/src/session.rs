@@ -186,11 +186,7 @@ impl GuestSession {
     }
 
     pub fn touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
-        self.foreground
-            .as_mut()
-            .map(|app| &mut app.process)
-            .unwrap_or(&mut self.process)
-            .queue_touch(phase, x, y)
+        self.input_process().queue_touch(phase, x, y)
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -201,11 +197,16 @@ impl GuestSession {
         y: f32,
         age: Duration,
     ) -> bool {
-        self.foreground
-            .as_mut()
-            .map(|app| &mut app.process)
-            .unwrap_or(&mut self.process)
-            .queue_touch_with_age(phase, x, y, age)
+        self.input_process().queue_touch_with_age(phase, x, y, age)
+    }
+
+    fn input_process(&mut self) -> &mut Process {
+        if self.returning_home.is_none() {
+            if let Some(app) = self.foreground.as_mut() {
+                return &mut app.process;
+            }
+        }
+        &mut self.process
     }
 
     pub fn wants_camera(&self) -> bool {

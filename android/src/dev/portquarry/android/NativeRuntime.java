@@ -17,7 +17,10 @@ final class NativeRuntime {
     static native void nativeImport(int fd, String destination) throws IOException;
     static native void nativeInstallIpsw(int fd, String key, String destination, String scratch,
                                          InstallProgress progress) throws IOException;
-    static native void nativeOpenHome(String firmwareRoot, String archive, String scratch, String data) throws IOException;
+    static native void nativeOpenHome(String firmwareRoot, String archive, String scratch, String data,
+                                      boolean network) throws IOException;
+    static native void nativeOpenSystemApp(String firmwareRoot, String data, String identifier,
+                                           boolean network, String url) throws IOException;
     static native int[] nativeRender(int timeoutMillis) throws IOException;
     static native void nativeTouch(int phase, float x, float y, long ageMillis);
     static native boolean nativeWantsCamera();

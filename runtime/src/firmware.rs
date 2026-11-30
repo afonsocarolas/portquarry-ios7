@@ -3,7 +3,7 @@ use crate::record_lock::RecordLocks;
 use crate::shared_memory::FileMappings;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -24,6 +24,7 @@ pub struct Firmware {
     root: PathBuf,
     data: Option<Rc<MountedData>>,
     bundles: Vec<MountedBundle>,
+    verified_window_server_cache: Rc<OnceCell<File>>,
     pub(crate) network_enabled: bool,
     pub(crate) wifi: Rc<crate::wifi_state::WifiState>,
     pub(crate) brightness: Rc<crate::brightness::Brightness>,
@@ -69,6 +70,7 @@ impl Firmware {
             root,
             data: None,
             bundles: Vec::new(),
+            verified_window_server_cache: Rc::default(),
             network_enabled: false,
             wifi: Rc::default(),
             brightness: Rc::default(),
@@ -507,10 +509,16 @@ impl Firmware {
     }
 
     pub(crate) fn shared_cache(&self) -> io::Result<SharedCache> {
-        SharedCache::open(&self.resolve(Path::new(CACHE_PATH))?)
+        if let Some(cache) = self.verified_window_server_cache.get() {
+            return SharedCache::open(cache);
+        }
+        SharedCache::open(&File::open(self.resolve(Path::new(CACHE_PATH))?)?)
     }
 
     pub fn validate_ios6_window_server_cache(&self) -> io::Result<()> {
+        if self.verified_window_server_cache.get().is_some() {
+            return Ok(());
+        }
         let mut cache = File::open(self.resolve(Path::new(CACHE_PATH))?)?;
         let mut hash = Sha256::new();
         io::copy(&mut cache, &mut hash)?;
@@ -523,6 +531,9 @@ impl Firmware {
                 "the window server requires the iPhone3,1 10A403 ARMv7 cache",
             ));
         }
+        // Apps launched by SpringBoard share the verified firmware. Keep the same file open
+        // so each process can map it privately without hashing the 231 MiB cache again.
+        let _ = self.verified_window_server_cache.set(cache);
         Ok(())
     }
 }
@@ -568,8 +579,7 @@ pub(crate) struct SharedCache {
 }
 
 impl SharedCache {
-    fn open(path: &Path) -> io::Result<Self> {
-        let file = File::open(path)?;
+    fn open(file: &File) -> io::Result<Self> {
         let length = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
         if !(32..=isize::MAX as usize).contains(&length) {
             return Err(invalid_cache());

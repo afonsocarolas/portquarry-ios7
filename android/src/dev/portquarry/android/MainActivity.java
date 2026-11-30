@@ -2,6 +2,10 @@ package dev.portquarry.android;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
@@ -38,7 +42,9 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -46,11 +52,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class MainActivity extends Activity {
     private static final String TAG = "PortQuarry";
     private static final int OPEN_ARCHIVE = 1;
     private static final String FIRMWARE_KEY = "firmware";
+    private static final String NETWORK_KEY = "guestNetwork";
+    private static final String SAFARI_ADDRESS = "safariAddress";
     private static final int PIXEL_WIDTH = 640;
     private static final int PIXEL_HEIGHT = 960;
     private static final int GUEST_WIDTH = 320;
@@ -68,20 +77,27 @@ public final class MainActivity extends Activity {
 
     private final HandlerThread guestThread = new HandlerThread("PortQuarry guest");
     private final Runnable tick = this::renderNext;
+    private final Runnable checkDownload = this::checkFirmwareDownload;
+    private final Handler main = new Handler(android.os.Looper.getMainLooper());
+    private final AtomicReference<int[]> pendingFrame = new AtomicReference<>();
     private Handler worker;
     private CameraFeed camera;
     private SharedPreferences preferences;
+    private FirmwareDownload firmwareDownload;
     private ScreenView screen;
     private LinearLayout placeholder;
     private TextView placeholderTitle;
     private TextView placeholderDetails;
     private Button placeholderAction;
+    private LinearLayout firmwareChoices;
+    private Button cancelDownload;
     private ProgressBar progress;
     private ImageButton homeButton;
     private ImageButton settingsButton;
     private boolean foreground;
     private boolean guestOpen;
     private boolean busy;
+    private boolean waitingForDownload;
     private boolean destroyed;
     private boolean running;
 
@@ -89,6 +105,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         preferences = getSharedPreferences("portquarry", MODE_PRIVATE);
+        firmwareDownload = new FirmwareDownload(this, preferences);
         guestThread.start();
         worker = new Handler(guestThread.getLooper());
         camera = new CameraFeed(this, worker);
@@ -113,7 +130,8 @@ public final class MainActivity extends Activity {
         }
         updateControls("");
         worker.post(this::pruneUnusedFirmware);
-        if (firmwareRoot() != null) openHome();
+        if (firmwareDownload.active()) checkFirmwareDownload();
+        else if (firmwareRoot() != null) openHome();
     }
 
     private LinearLayout makePhone() {
@@ -183,10 +201,16 @@ public final class MainActivity extends Activity {
         detailsPosition.topMargin = dp(6);
         placeholder.addView(placeholderDetails, detailsPosition);
 
-        placeholderAction = action("Import firmware", QuarryIcon.Shape.FOLDER, view -> {
-            if (firmwareRoot() == null) pickArchive();
-            else openHome();
-        });
+        firmwareChoices = new LinearLayout(this);
+        firmwareChoices.setOrientation(LinearLayout.VERTICAL);
+        firmwareChoices.setGravity(Gravity.CENTER_HORIZONTAL);
+        addAction(firmwareChoices, "Download iOS 6.0", null, view -> downloadFirmware());
+        addAction(firmwareChoices, "Choose File", QuarryIcon.Shape.FOLDER, view -> pickArchive());
+        addAction(firmwareChoices, "Copy Link", null, view -> copyLink("iOS 6 firmware", FirmwareDownload.SOURCE));
+        addAction(firmwareChoices, "Open in Browser", null, view -> openLink(FirmwareDownload.SOURCE));
+        placeholder.addView(firmwareChoices, new LinearLayout.LayoutParams(-1, -2));
+
+        placeholderAction = action("Open iOS 6", null, view -> openHome());
         placeholderAction.setPadding(dp(20), 0, dp(20), 0);
         LinearLayout.LayoutParams buttonPosition = new LinearLayout.LayoutParams(-2, dp(48));
         buttonPosition.topMargin = dp(18);
@@ -197,6 +221,13 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams progressPosition = new LinearLayout.LayoutParams(dp(30), dp(30));
         progressPosition.topMargin = dp(15);
         placeholder.addView(progress, progressPosition);
+        cancelDownload = addAction(placeholder, "Cancel Download", null, view -> {
+            main.removeCallbacks(checkDownload);
+            firmwareDownload.clear();
+            waitingForDownload = false;
+            busy = false;
+            updateControls("");
+        });
         return placeholder;
     }
 
@@ -280,27 +311,69 @@ public final class MainActivity extends Activity {
         versionPosition.topMargin = dp(3);
         panel.addView(version, versionPosition);
 
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("PortQuarry Settings")
-            .setView(panel)
+            .setView(scroll)
             .setPositiveButton("Done", null)
             .create();
-        Button importFirmware = action(ready ? "Replace firmware…" : "Import firmware…",
+        if (!ready) {
+            addAction(panel, "Download iOS 6.0", null, view -> {
+                dialog.dismiss();
+                downloadFirmware();
+            });
+            addAction(panel, "Copy Link", null, view -> copyLink("iOS 6 firmware", FirmwareDownload.SOURCE));
+            addAction(panel, "Open in Browser", null, view -> openLink(FirmwareDownload.SOURCE));
+        }
+        addAction(panel, ready ? "Replace Firmware…" : "Choose File",
             QuarryIcon.Shape.FOLDER, view -> {
                 dialog.dismiss();
                 pickArchive();
             });
-        LinearLayout.LayoutParams importPosition = new LinearLayout.LayoutParams(-1, dp(48));
-        importPosition.topMargin = dp(14);
-        panel.addView(importFirmware, importPosition);
         if (ready) {
-            Button restart = action("Restart iOS 6", null, view -> {
+            addAction(panel, "Restart iOS 6", null, view -> {
                 dialog.dismiss();
                 openHome();
             });
-            LinearLayout.LayoutParams restartPosition = new LinearLayout.LayoutParams(-1, dp(48));
-            restartPosition.topMargin = dp(8);
-            panel.addView(restart, restartPosition);
+            addAction(panel, "Settings", null, view -> {
+                dialog.dismiss();
+                openSystemApp("Settings", "com.apple.Preferences", null);
+            });
+            addAction(panel, "Safari", null, view -> {
+                dialog.dismiss();
+                openSafari();
+            });
+            addAction(panel, "Photos", null, view -> {
+                dialog.dismiss();
+                openSystemApp("Photos", "com.apple.mobileslideshow", null);
+            });
+            android.widget.Switch network = new android.widget.Switch(this);
+            network.setText("Guest network access");
+            network.setTextColor(TEXT);
+            network.setMinHeight(dp(48));
+            network.setChecked(preferences.getBoolean(NETWORK_KEY, false));
+            network.setOnCheckedChangeListener((button, checked) -> {
+                preferences.edit().putBoolean(NETWORK_KEY, checked).apply();
+                Toast.makeText(this, "Applies when iOS 6 is restarted", Toast.LENGTH_SHORT).show();
+            });
+            panel.addView(network, new LinearLayout.LayoutParams(-1, -2));
+        }
+        addHeading(panel, "Community");
+        addAction(panel, "Discord", null, view -> openLink("https://discord.gg/eGzEaP6TzR"));
+        addAction(panel, "Telegram", null, view -> openLink("https://t.me/atomsprout"));
+        addAction(panel, "Report a Problem…", null, view -> openLink("https://github.com/atomsprout/portquarry/issues/new"));
+        addHeading(panel, "About");
+        addAction(panel, "Source Code on GitHub", null, view -> openLink("https://github.com/atomsprout/portquarry"));
+        addAction(panel, "Releases", null, view -> openLink("https://github.com/atomsprout/portquarry/releases"));
+        String appVersion;
+        try {
+            appVersion = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException error) {
+            appVersion = "";
+        }
+        if (!appVersion.isEmpty()) {
+            addHeading(panel, "Version " + appVersion);
         }
         dialog.show();
         if (dialog.getWindow() != null) {
@@ -311,9 +384,42 @@ public final class MainActivity extends Activity {
         done.setTextColor(ACCENT);
     }
 
+    private Button addAction(LinearLayout panel, String label, QuarryIcon.Shape shape, View.OnClickListener click) {
+        Button button = action(label, shape, click);
+        LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(-1, dp(44));
+        position.topMargin = dp(6);
+        panel.addView(button, position);
+        return button;
+    }
+
+    private void addHeading(LinearLayout panel, String label) {
+        TextView heading = text(14, MUTED, true);
+        heading.setText(label);
+        heading.setPadding(0, dp(14), 0, dp(2));
+        panel.addView(heading);
+    }
+
+    private void copyLink(String label, Uri link) {
+        getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(label, link.toString()));
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Link copied", Toast.LENGTH_SHORT).show();
+    }
+
+    private void openLink(Uri link) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, link));
+        } catch (ActivityNotFoundException error) {
+            copyLink("Link", link);
+        }
+    }
+
+    private void openLink(String link) {
+        openLink(Uri.parse(link));
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (firmwareDownload.active() && (!busy || waitingForDownload)) checkFirmwareDownload();
         worker.post(() -> {
             foreground = true;
             if (guestOpen) scheduleFrame(0);
@@ -322,6 +428,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        main.removeCallbacks(checkDownload);
         screen.cancelTouch();
         worker.post(() -> {
             foreground = false;
@@ -334,6 +441,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        main.removeCallbacks(checkDownload);
         worker.post(() -> {
             closeGuest();
             guestThread.quitSafely();
@@ -348,6 +456,41 @@ public final class MainActivity extends Activity {
         startActivityForResult(intent, OPEN_ARCHIVE);
     }
 
+    private void downloadFirmware() {
+        try {
+            if (!firmwareDownload.active() && getFilesDir().getUsableSpace() < FirmwareDownload.REQUIRED_SPACE) {
+                throw new IOException("Free up about 3.2 GB before downloading and installing iOS 6.");
+            }
+            firmwareDownload.start(this);
+            checkFirmwareDownload();
+        } catch (IOException | IllegalArgumentException | IllegalStateException error) {
+            fail("Firmware download", false, error);
+        }
+    }
+
+    private void checkFirmwareDownload() {
+        main.removeCallbacks(checkDownload);
+        try {
+            FirmwareDownload.Status status = firmwareDownload.status();
+            if (status.packageUri != null) {
+                waitingForDownload = false;
+                lookUpRootKey(status.packageUri, true);
+                return;
+            }
+            waitingForDownload = true;
+            busy = true;
+            String message = status.code == DownloadManager.STATUS_PAUSED
+                ? "Waiting for the Apple download to continue"
+                : "Downloading from Apple";
+            updateControls(message + " · " + status.bytes / 1_000_000 + " of 930 MB");
+            main.postDelayed(checkDownload, 750);
+        } catch (IOException | SecurityException error) {
+            waitingForDownload = false;
+            firmwareDownload.clear();
+            fail("Firmware download", false, error);
+        }
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
@@ -357,40 +500,58 @@ public final class MainActivity extends Activity {
                 null, null, null)) {
             String name = details != null && details.moveToFirst() ? details.getString(0) : uri.getLastPathSegment();
             if (name != null && name.toLowerCase(Locale.ROOT).endsWith(".ipsw")) {
-                requestRootKey(uri);
+                lookUpRootKey(uri, false);
                 return;
             }
         } catch (SecurityException error) {
             fail("Firmware import", false, error);
             return;
         }
-        importArchive(uri, null);
+        importArchive(uri, null, false);
     }
 
-    private void requestRootKey(Uri uri) {
+    private void lookUpRootKey(Uri uri, boolean downloaded) {
+        busy = true;
+        updateControls("Looking up the firmware key…");
+        new Thread(() -> {
+            try {
+                String key = FirmwareDownload.rootKey();
+                onUi(() -> importArchive(uri, key, downloaded));
+            } catch (IOException error) {
+                onUi(() -> requestRootKey(uri, downloaded, error.getMessage()));
+            }
+        }, "PortQuarry firmware key").start();
+    }
+
+    private void requestRootKey(Uri uri, boolean downloaded, String reason) {
         EditText key = new EditText(this);
         key.setSingleLine(true);
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("iOS 6 root file system key")
-            .setMessage("Enter the 72-character hexadecimal key for iPhone3,1 build 10A403.")
+            .setMessage(reason + "\n\nEnter the 72-character root file system key for iPhone3,1 build 10A403.")
             .setView(key)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Install", null)
             .create();
+        dialog.setOnDismissListener(ignored -> {
+            busy = false;
+            updateControls("");
+        });
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
             String value = key.getText().toString().trim();
-            if (!value.matches("[0-9a-fA-F]{72}")) {
+            if (!FirmwareDownload.isRootKey(value)) {
                 key.setError("Enter all 72 hexadecimal characters.");
                 return;
             }
+            dialog.setOnDismissListener(null);
             dialog.dismiss();
-            importArchive(uri, value);
+            importArchive(uri, value, downloaded);
         }));
         dialog.show();
     }
 
-    private void importArchive(Uri uri, String key) {
+    private void importArchive(Uri uri, String key, boolean downloaded) {
         busy = true;
         updateControls("Importing and verifying firmware…");
         worker.post(() -> {
@@ -413,6 +574,7 @@ public final class MainActivity extends Activity {
                     throw new IOException("Unable to select the imported firmware");
                 }
                 closeGuest();
+                if (downloaded || firmwareDownload.active()) firmwareDownload.clear();
                 if (previous != null) deleteTree(previous);
                 onUi(() -> {
                     screen.clear();
@@ -422,6 +584,7 @@ public final class MainActivity extends Activity {
                 });
             } catch (IOException | SecurityException error) {
                 if (!generation.equals(preferences.getString(FIRMWARE_KEY, ""))) deleteTree(destination);
+                if (downloaded) firmwareDownload.clear();
                 fail("Firmware import", false, error);
             }
         });
@@ -472,7 +635,7 @@ public final class MainActivity extends Activity {
         }
         worker.post(() -> {
             try {
-                if (guestOpen) NativeRuntime.nativeReturnHome();
+                if (guestOpen && !NativeRuntime.nativeReturnHome()) onUi(this::openHome);
             } catch (IOException error) {
                 closeGuest();
                 fail("Home", true, error);
@@ -483,22 +646,67 @@ public final class MainActivity extends Activity {
     private void openHome() {
         File root = firmwareRoot();
         if (root == null || busy) return;
+        boolean network = preferences.getBoolean(NETWORK_KEY, false);
+        startGuest("iOS 6", () -> {
+            File archive = File.createTempFile("portquarry-buzzbee-", ".ipa", getCacheDir());
+            try {
+                copyBuzzBee(archive);
+                NativeRuntime.nativeOpenHome(root.getAbsolutePath(), archive.getAbsolutePath(),
+                    getCacheDir().getAbsolutePath(), deviceDataPath(), network);
+            } finally {
+                if (!archive.delete()) Log.w(TAG, "Unable to remove the temporary BuzzBee archive");
+            }
+        });
+    }
+
+    private void openSafari() {
+        EditText address = new EditText(this);
+        address.setSingleLine(true);
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setText(preferences.getString(SAFARI_ADDRESS, "http://info.cern.ch/"));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Open Safari")
+            .setMessage("Open an address in iOS 6 Safari using your device’s internet connection.")
+            .setView(address).setNegativeButton("Cancel", null).setPositiveButton("Open", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String url = address.getText().toString().trim();
+            Uri parsed = Uri.parse(url);
+            if (!("http".equals(parsed.getScheme()) || "https".equals(parsed.getScheme()))
+                    || parsed.getHost() == null || url.length() > 4096 || !url.matches("[!-~]+")) {
+                address.setError("Enter a full http:// or https:// address.");
+                return;
+            }
+            preferences.edit().putString(SAFARI_ADDRESS, url).apply();
+            dialog.dismiss();
+            openSystemApp("Safari", "com.apple.mobilesafari", url);
+        }));
+        dialog.show();
+    }
+
+    private void openSystemApp(String title, String identifier, String url) {
+        File root = firmwareRoot();
+        if (root == null || busy) return;
+        boolean network = url != null || preferences.getBoolean(NETWORK_KEY, false);
+        startGuest(title, () -> NativeRuntime.nativeOpenSystemApp(root.getAbsolutePath(),
+            deviceDataPath(), identifier, network, url));
+    }
+
+    private String deviceDataPath() {
+        return new File(getFilesDir(), "ios6-data").getAbsolutePath();
+    }
+
+    private interface GuestStart {
+        void open() throws IOException;
+    }
+
+    private void startGuest(String title, GuestStart start) {
         busy = true;
         running = false;
         screen.clear();
-        updateControls("Starting iOS 6…");
+        updateControls("Starting " + title + "…");
         worker.post(() -> {
             closeGuest();
             try {
-                String data = new File(getFilesDir(), "ios6-data").getAbsolutePath();
-                File archive = File.createTempFile("portquarry-buzzbee-", ".ipa", getCacheDir());
-                try {
-                    copyBuzzBee(archive);
-                    NativeRuntime.nativeOpenHome(root.getAbsolutePath(), archive.getAbsolutePath(),
-                        getCacheDir().getAbsolutePath(), data);
-                } finally {
-                    if (!archive.delete()) Log.w(TAG, "Unable to remove the temporary BuzzBee archive");
-                }
+                start.open();
                 int[] first = NativeRuntime.nativeRender(45_000);
                 if (first == null) throw new IOException("Timed out waiting for the first iOS frame");
                 guestOpen = true;
@@ -511,7 +719,7 @@ public final class MainActivity extends Activity {
                 scheduleFrame(0);
             } catch (IOException error) {
                 closeGuest();
-                fail("iOS 6", true, error);
+                fail(title, true, error);
             }
         });
     }
@@ -530,7 +738,12 @@ public final class MainActivity extends Activity {
         try {
             int[] frame = NativeRuntime.nativeRender(20);
             camera.update(NativeRuntime.nativeWantsCamera());
-            if (frame != null) onUi(() -> screen.show(frame));
+            if (frame != null && pendingFrame.getAndSet(frame) == null) {
+                onUi(() -> {
+                    int[] latest = pendingFrame.getAndSet(null);
+                    if (running && !busy) screen.show(latest);
+                });
+            }
             scheduleFrame(frame == null ? 0 : Math.max(0, 16 - (SystemClock.uptimeMillis() - started)));
         } catch (IOException error) {
             closeGuest();
@@ -581,13 +794,14 @@ public final class MainActivity extends Activity {
         homeButton.setEnabled(!busy && ready);
         homeButton.setAlpha(!busy && ready ? 1f : 0.55f);
         placeholder.setVisibility(!running || busy ? View.VISIBLE : View.GONE);
-        placeholderTitle.setText(ready || busy ? "iOS 6" : "Set up iOS 6");
+        placeholderTitle.setText(ready ? "iOS 6" : "Set up iOS 6");
         placeholderDetails.setTextColor(failed ? ERROR : MUTED);
         placeholderDetails.setText(busy || failed ? message
-            : ready ? "iPhone 4" : "Import an iPhone 4 IPSW or a PortQuarry firmware archive.");
-        placeholderAction.setText(ready ? "Open iOS 6" : "Import firmware");
-        placeholderAction.setVisibility(busy ? View.GONE : View.VISIBLE);
+            : ready ? "iPhone 4" : "Download iOS 6 from Apple or choose a firmware file already on this device.");
+        placeholderAction.setVisibility(!busy && ready ? View.VISIBLE : View.GONE);
+        firmwareChoices.setVisibility(!busy && !ready ? View.VISIBLE : View.GONE);
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+        cancelDownload.setVisibility(waitingForDownload ? View.VISIBLE : View.GONE);
     }
 
     private int dp(int value) {

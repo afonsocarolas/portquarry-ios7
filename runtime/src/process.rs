@@ -155,7 +155,7 @@ pub struct Process {
 
 struct PhotoSession {
     client: photos::Client,
-    daemon: Box<Process>,
+    daemon: Option<Box<Process>>,
     relay: PhotoRelay,
     next_pump: Instant,
 }
@@ -244,6 +244,10 @@ impl Process {
                 mach.share_brightness(firmware.brightness.clone());
                 mach.install_wifi(firmware.wifi.clone(), firmware.network_enabled)
                     .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
+                if firmware.network_enabled {
+                    mach.install_trust()
+                        .ok_or_else(|| io::Error::other("cannot register the guest certificate service"))?;
+                }
                 mach.install_privacy(args[0], image.bytes(), photo_client.is_some())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 if args[0] == b"/Applications/MobileMail.app/MobileMail" {
@@ -292,13 +296,23 @@ impl Process {
             }
         }
         let photo_session = if let Some(client) = photo_client {
-            let trace = std::env::var_os("PQ_TRACE").is_some();
-            let daemon = photos::start_photo_daemon_as(firmware.as_ref().unwrap().clone(), pid + 1, trace)?;
             mach.install_photo_proxy()
                 .ok_or_else(|| io::Error::other("cannot register the Photos peer service"))?;
+            // The Settings root page has no need for assetsd. Start it if a panel
+            // such as the wallpaper picker connects to the photo service.
+            let daemon = if matches!(client, photos::Client::Settings) {
+                None
+            } else {
+                let trace = std::env::var_os("PQ_TRACE").is_some();
+                Some(Box::new(photos::start_photo_daemon_as(
+                    firmware.as_ref().unwrap().clone(),
+                    pid + 1,
+                    trace,
+                )?))
+            };
             Some(PhotoSession {
                 client,
-                daemon: Box::new(daemon),
+                daemon,
                 relay: PhotoRelay::default(),
                 next_pump: Instant::now(),
             })
@@ -1058,7 +1072,7 @@ impl Process {
             check_deadline(deadline)?;
             self.pump_photo_session(deadline, stderr, trace)?;
             if self.parked {
-                if !self.wait_for_thread(deadline, stderr, trace)? {
+                if !self.wait_for_thread(boundary, stderr, trace)? {
                     return Err(io::Error::other("no runnable guest thread"));
                 }
             } else {
@@ -1125,7 +1139,7 @@ impl Process {
             }
             if stop == Stop::Count && quantum < remaining {
                 self.resume_waiters();
-                self.switch_thread(Action::Yield, deadline, stderr, trace)?;
+                self.switch_thread(Action::Yield, boundary, stderr, trace)?;
                 continue;
             }
             if stop != Stop::Svc {
@@ -1267,7 +1281,7 @@ impl Process {
                     )?;
                 }
                 if action != Action::Continue
-                    && !self.switch_thread(action, deadline, stderr, trace)?
+                    && !self.switch_thread(action, boundary, stderr, trace)?
                 {
                     return Err(io::Error::other("no runnable guest thread after Mach trap"));
                 }
@@ -1668,7 +1682,7 @@ impl Process {
                     self.cpu.st.r[0], self.cpu.st.c
                 )?;
             }
-            if action != Action::Continue && !self.switch_thread(action, deadline, stderr, trace)? {
+            if action != Action::Continue && !self.switch_thread(action, boundary, stderr, trace)? {
                 if action == Action::Terminate && !self.scheduler.has_waiters() && stop_at.is_none()
                 {
                     return Ok(Completion::Exit(0));
@@ -1681,7 +1695,7 @@ impl Process {
     fn switch_thread(
         &mut self,
         action: Action,
-        wall_deadline: Option<Instant>,
+        boundary: Boundary<'_>,
         stderr: &mut dyn Write,
         trace: bool,
     ) -> io::Result<bool> {
@@ -1693,7 +1707,7 @@ impl Process {
             return Ok(true);
         }
         self.parked = true;
-        self.wait_for_thread(wall_deadline, stderr, trace)
+        self.wait_for_thread(boundary, stderr, trace)
     }
 
     fn pump_photo_session(
@@ -1705,11 +1719,22 @@ impl Process {
         let Some(session) = self.photo_session.as_mut() else {
             return Ok(());
         };
+        let has_requests = self.mach.has_photo_requests();
+        if session.daemon.is_none() {
+            if !has_requests {
+                return Ok(());
+            }
+            session.daemon = Some(Box::new(photos::start_photo_daemon_as(
+                self.firmware.as_ref().unwrap().clone(),
+                self.info.pid() + 1,
+                trace,
+            )?));
+        }
         let now = Instant::now();
-        if now < session.next_pump && !self.mach.has_photo_requests() {
+        if now < session.next_pump && !has_requests {
             return Ok(());
         }
-        let daemon = &mut session.daemon;
+        let daemon = session.daemon.as_mut().unwrap();
         let relay_error = |status| {
             io::Error::other(format!(
                 "Photos Mach relay failed with status {status:#010x}"
@@ -1753,10 +1778,11 @@ impl Process {
 
     fn wait_for_thread(
         &mut self,
-        wall_deadline: Option<Instant>,
+        boundary: Boundary<'_>,
         stderr: &mut dyn Write,
         trace: bool,
     ) -> io::Result<bool> {
+        let wall_deadline = boundary.deadline();
         loop {
             check_deadline(wall_deadline)?;
             self.pump_photo_session(wall_deadline, stderr, trace)?;
@@ -1768,6 +1794,10 @@ impl Process {
             {
                 self.parked = false;
                 return Ok(true);
+            }
+            // A cooperative daemon must yield its unused time to the caller.
+            if matches!(boundary, Boundary::DaemonSlice(_)) {
+                return Err(io::Error::from(io::ErrorKind::TimedOut));
             }
             let wake = match (self.next_deadline(), wall_deadline) {
                 (Some(guest), Some(wall)) => guest.min(wall),
@@ -1787,7 +1817,12 @@ impl Process {
             .chain(self.mach.status_bar_deadline())
             .chain(self.mach.wifi_deadline())
             .chain(self.input.deadline())
-            .chain(self.photo_session.as_ref().map(|session| session.next_pump))
+            .chain(
+                self.photo_session
+                    .as_ref()
+                    .filter(|session| session.daemon.is_some())
+                    .map(|session| session.next_pump),
+            )
             .min()
     }
 

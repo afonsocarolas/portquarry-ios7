@@ -10,7 +10,7 @@ SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
-PACKAGE_VERSION ?= 0.2.1
+PACKAGE_VERSION ?= 0.2.2
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 
 # The ARMv7 interpreter in cpu/ replaces Unicorn wherever its Python front end comes first on the path.
@@ -19,7 +19,7 @@ IOS_SIMULATOR ?= booted
 PQ_IOS_NATIVE_ONLY ?= 1
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20002
+ANDROID_VERSION_CODE ?= 20003
 
 .PHONY: cpu cpu-test test-interpreter ios-python ios-simulator ios-ipa ios-device-check release
 cpu:

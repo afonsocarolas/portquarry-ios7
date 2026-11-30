@@ -8,16 +8,16 @@ PortQuarry 在现代 iPhone、iPad 和 Android 手机上运行原版 iPhone 4 �
 
 | iPhone 和 iPad | Android |
 | --- | --- |
-| **[下载 iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.1/PortQuarry-0.2.1-iOS-arm64-unsigned.ipa)** | **[下载 Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.1/PortQuarry-0.2.1-Android-arm64.apk)** |
+| **[下载 iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.2/PortQuarry-0.2.2-iOS-arm64-unsigned.ipa)** | **[下载 Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.2/PortQuarry-0.2.2-Android-arm64.apk)** |
 | 支持 arm64 设备上的 iOS 17 及以上系统。侧载前需签名。 | 支持 arm64 设备上的 Android 7 及以上系统。下载后打开已签名的 APK 安装。 |
 | [iOS 安装步骤](#iphone-和-ipad-安装步骤) | [Android 安装步骤](#android-安装步骤) |
 
-[发布说明与校验值](https://github.com/atomsprout/portquarry/releases/tag/v0.2.1) · [所有版本](https://github.com/atomsprout/portquarry/releases) · [项目网站](https://atomsprout.com/portquarry/)
+[发布说明与校验值](https://github.com/atomsprout/portquarry/releases/tag/v0.2.2) · [所有版本](https://github.com/atomsprout/portquarry/releases) · [项目网站](https://atomsprout.com/portquarry/)
 
 ### iPhone 和 iPad 安装步骤
 
 1. 下载上面的 IPA，用 [Sideloadly](https://sideloadly.io/)、[AltStore](https://altstore.io/) 或 [SideStore](https://sidestore.io/) 签名并侧载。根据工具提示开启开发者模式或信任签名。
-2. 打开 PortQuarry，点 **Download iOS 6.0**。应用从 Apple 下载 iPhone 4 固件并在本机解包。手头有同一份 IPSW 时，可以点 **Choose File** 导入。
+2. 打开 PortQuarry，点 **Download iOS 6.0**，就能从 Apple 下载并安装 iPhone 4 固件。也可以点 **Copy Link** 复制下载地址，在 Safari 中打开链接，或用 **Choose File** 选取已复制到设备上的固件。
 3. 滑动解锁，点主屏图标打开应用，按圆形 Home 键返回。向左翻页可以找到 BuzzBee。
 
 [完整 iOS 安装指南](docs/ios-sideload.md)
@@ -25,12 +25,14 @@ PortQuarry 在现代 iPhone、iPad 和 Android 手机上运行原版 iPhone 4 �
 ### Android 安装步骤
 
 1. 在手机上下载 APK 并打开。若 Android 提示授权，请允许打开该文件的浏览器或文件管理器安装应用。
-2. 打开 PortQuarry，点 **Import firmware**。选择 iPhone 4 GSM 的 **iOS 6.0（10A403）** IPSW，并根据提示输入根文件系统密钥。也可以导入 PortQuarry 固件归档。
+2. 打开 PortQuarry，点 **Download iOS 6.0**，就能从 Apple 下载并安装 iPhone 4 固件。**Copy Link** 可复制同一个下载地址，**Open in Browser** 可在浏览器打开。用 **Choose File** 可导入已复制到手机的 iPhone 4 GSM **iOS 6.0（10A403）** IPSW 或 PortQuarry 固件归档。
 3. 滑动解锁，点图标打开应用，按圆形 Home 键返回主屏。向左翻页可以找到 BuzzBee。右上角的齿轮打开 PortQuarry 设置。
 
 [从 Apple 下载 IPSW](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw) · [固件密钥资料](https://theapplewiki.com/wiki/Keys:Sundance_10A403_%28iPhone3,1%29) · [固件导入与打包](docs/ios-app.md#提供固件和应用)
 
 固件需单独获取。下载和解包时建议预留约 3.2 GB。 [兼容性清单](docs/compatibility.md)
+
+两端都可以从齿轮菜单打开原版 **Safari** 并访问网页。如果想从主屏图标打开 Safari 上网，在齿轮菜单打开 **Guest network access**，然后重启来宾系统。
 
 ## 视频演示
 
