@@ -1,4 +1,4 @@
-use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOSYS, ENOTSUP, MAX_IO};
+use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOTSUP, MAX_IO};
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
 use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
@@ -1256,7 +1256,9 @@ impl Process {
                     self.cpu.st.r[1] = 0;
                     Ok(self.scheduler.current.id)
                 }
-                381 => bsd::guest_path(&self.cpu.mem, args[0]).and(Err(ENOSYS)),
+                381 => self
+                    .mach
+                    .sandbox_policy(&mut self.cpu.mem, args[..3].try_into().unwrap()),
                 410 if self.info.process_name() == b"checkpointd" => {
                     self.scheduler.current.signal_mask = args[0] & !UNMASKABLE_SIGNALS;
                     action = Action::Yield;

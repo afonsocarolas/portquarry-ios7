@@ -1,9 +1,15 @@
 use super::{xpc, Mach, HEADER_SIZE, SEND_INVALID_DATA, SEND_INVALID_DEST, SEND_TIMED_OUT};
+use crate::bsd::{guest_path, EFAULT, ENOSYS};
 use crate::macho::word;
+use pqcpu::mem::Memory;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::path::Path;
 
 const SERVICE: &[u8] = b"com.apple.tccd";
+pub(crate) const ASSETSD: &str =
+    "/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd";
+const PHOTOS_DATABASE: &str = "/var/mobile/Media/PhotoData/Photos.sqlite";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resource {
@@ -48,7 +54,7 @@ const FIRMWARE_PROGRAMS: &[(&[u8], &str, Resource)] = &[
         Resource::Photos,
     ),
     (
-        b"/System/Library/Frameworks/AssetsLibrary.framework/Support/assetsd",
+        ASSETSD.as_bytes(),
         "fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d",
         Resource::Photos,
     ),
@@ -68,6 +74,7 @@ pub(super) struct Privacy {
     manager: u32,
     channels: HashMap<u32, u32>,
     resource: Option<Resource>,
+    database_writer: bool,
 }
 
 impl Privacy {
@@ -95,6 +102,7 @@ impl Mach {
             manager,
             channels: HashMap::new(),
             resource,
+            database_writer: resource == Some(Resource::Photos) && executable == ASSETSD.as_bytes(),
         });
         Some(())
     }
@@ -131,6 +139,46 @@ impl Mach {
         self.enqueue_guest(local, xpc::packet(local, xpc::REPLY, 18, false, &reply));
         Ok(())
     }
+
+    pub(crate) fn sandbox_policy(
+        &self,
+        memory: &mut Memory,
+        [policy, operation, request]: [u32; 3],
+    ) -> Result<u32, u32> {
+        if guest_path(memory, policy)? != Path::new("Sandbox")
+            || operation != 2
+            || !self
+                .privacy
+                .as_ref()
+                .is_some_and(|privacy| privacy.database_writer)
+        {
+            return Err(ENOSYS);
+        }
+        let result = database_write_check(memory, request, self.pid).ok_or(ENOSYS)?;
+        memory.write64(result, 0).map_err(|_| EFAULT)?;
+        Ok(0)
+    }
+}
+
+fn database_write_check(memory: &Memory, request: u32, pid: u32) -> Option<u32> {
+    let mut bytes = [0; 48];
+    if !memory.read_raw(request, &mut bytes) {
+        return None;
+    }
+    let slot = |offset: usize| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+    let output = u32::try_from(slot(0)).ok()?;
+    if output != request.checked_add(48)?
+        || !output.is_multiple_of(8)
+        || slot(8) != u64::from(pid)
+        || slot(24) != 1
+        || slot(40) != 1
+    {
+        return None;
+    }
+    let operation = guest_path(memory, u32::try_from(slot(16)).ok()?).ok()?;
+    let path = guest_path(memory, u32::try_from(slot(32)).ok()?).ok()?;
+    (operation == Path::new("file-write-data") && path == Path::new(PHOTOS_DATABASE))
+        .then_some(output)
 }
 
 fn preflight(data: &[u8]) -> Result<Option<Resource>, u32> {
@@ -172,6 +220,45 @@ fn preflight(data: &[u8]) -> Result<Option<Resource>, u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_photo_database_policy_checks_the_process_path_and_result_pointer() {
+        let mut memory = Memory::new();
+        assert!(memory.map(0x1000, 4096, 3));
+        assert!(memory.write_raw(0x1100, b"Sandbox\0"));
+        assert!(memory.write_raw(0x1200, b"file-write-data\0"));
+        assert!(memory.write_raw(0x1300, format!("{PHOTOS_DATABASE}\0").as_bytes()));
+        let request = 0x1400;
+        let result = request + 48;
+        let mut mach = Mach::new(true);
+        for (index, value) in [u64::from(result), u64::from(mach.pid), 0x1200, 1, 0x1300, 1]
+            .into_iter()
+            .enumerate()
+        {
+            memory.write64(request + index as u32 * 8, value).unwrap();
+        }
+        assert_eq!(
+            mach.sandbox_policy(&mut memory, [0x1100, 2, request]),
+            Err(ENOSYS)
+        );
+        mach.privacy = Some(Privacy {
+            manager: 0,
+            channels: HashMap::new(),
+            resource: Some(Resource::Photos),
+            database_writer: true,
+        });
+        memory.write64(result, u64::MAX).unwrap();
+        assert_eq!(
+            mach.sandbox_policy(&mut memory, [0x1100, 2, request]),
+            Ok(0)
+        );
+        assert_eq!(memory.read64(result).unwrap(), 0);
+        memory.write64(request, u64::from(result + 8)).unwrap();
+        assert_eq!(
+            mach.sandbox_policy(&mut memory, [0x1100, 2, request]),
+            Err(ENOSYS)
+        );
+    }
 
     #[test]
     fn allows_only_the_expected_guest_preflight() {
