@@ -57,7 +57,7 @@ ios-ipa-with-ios6: ios-python
 release: ios-ipa
 	@ls -1 "$(IOS_PACKAGE)"
 
-# The same pair with the iOS 6 firmware inside, for people who hold that firmware.
+# The same package with the iOS 6 firmware inside, for people who hold that firmware.
 .PHONY: release-with-ios6
 release-with-ios6: ios-ipa-with-ios6
 	@ls -1 "$(IOS_PACKAGE_WITH_IOS6)"
