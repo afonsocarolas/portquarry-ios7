@@ -16,6 +16,7 @@ mod tcc;
 mod wifi;
 mod workspace;
 mod xpc;
+pub(crate) use tcc::ASSETSD;
 pub(crate) use workspace::Launch as WorkspaceLaunch;
 
 const HOST_PORT: u32 = 0x103;
@@ -498,6 +499,12 @@ impl Mach {
 
     pub(crate) fn service_is_active(&self, name: &[u8]) -> bool {
         self.services.get(name).is_some_and(|&port| port != 0)
+    }
+
+    pub(crate) fn service_is_listening(&self, name: &[u8]) -> bool {
+        self.services
+            .get(name)
+            .is_some_and(|port| self.replies.contains_key(port))
     }
 
     pub(crate) fn request_guest_service(

@@ -1,4 +1,4 @@
-use portquarry_runtime::{prepare_photo_device, Firmware};
+use portquarry_runtime::{start_photo_daemon, Firmware};
 use std::io;
 use std::path::Path;
 
@@ -11,7 +11,7 @@ fn main() -> io::Result<()> {
     };
     let mut firmware = Firmware::read(Path::new(root))?;
     firmware.mount_user_data(Path::new(data))?;
-    prepare_photo_device(firmware, std::env::var_os("PQ_TRACE").is_some())?;
-    println!("PASS: original checkpointd verified the photo device cache");
+    start_photo_daemon(firmware, std::env::var_os("PQ_TRACE").is_some())?;
+    println!("PASS: original checkpointd generated the photo device cache and assetsd registered its services");
     Ok(())
 }

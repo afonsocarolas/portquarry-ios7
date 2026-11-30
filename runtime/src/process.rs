@@ -36,6 +36,7 @@ enum Completion {
     Exit(u8),
     ServiceReply(Vec<u8>),
     PhotoDeviceCache,
+    ServicesReady,
 }
 
 #[derive(Clone, Copy)]
@@ -53,15 +54,19 @@ enum Boundary<'a> {
         path: &'a Path,
         deadline: Instant,
     },
+    ServicesReady {
+        names: &'a [&'a [u8]],
+        deadline: Instant,
+    },
 }
 
 impl Boundary<'_> {
     fn deadline(self) -> Option<Instant> {
         match self {
             Self::Display(deadline) | Self::TimedAddress(_, deadline) => Some(deadline),
-            Self::ServiceReply { deadline, .. } | Self::PhotoDeviceCache { deadline, .. } => {
-                Some(deadline)
-            }
+            Self::ServiceReply { deadline, .. }
+            | Self::PhotoDeviceCache { deadline, .. }
+            | Self::ServicesReady { deadline, .. } => Some(deadline),
             _ => None,
         }
     }
@@ -361,7 +366,10 @@ impl Process {
                 Ok(0)
             }
             Completion::Exit(status) => Ok(status),
-            Completion::Display | Completion::ServiceReply(_) | Completion::PhotoDeviceCache => {
+            Completion::Display
+            | Completion::ServiceReply(_)
+            | Completion::PhotoDeviceCache
+            | Completion::ServicesReady => {
                 unreachable!()
             }
         }
@@ -418,6 +426,33 @@ impl Process {
             Err(io::Error::other(
                 "checkpointd stopped before writing the photo device cache",
             ))
+        }
+    }
+
+    pub(crate) fn wait_for_services(
+        &mut self,
+        names: &[&[u8]],
+        timeout: Duration,
+        trace: bool,
+    ) -> io::Result<()> {
+        let deadline = Instant::now() + timeout;
+        let completion = self.run_until(
+            1_500_000_000,
+            &mut io::sink(),
+            &mut io::stderr(),
+            trace,
+            Boundary::ServicesReady { names, deadline },
+        );
+        match completion {
+            Ok(Completion::ServicesReady) => Ok(()),
+            Ok(_) => Err(io::Error::other(
+                "the daemon stopped before registering its Mach services",
+            )),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the daemon did not register its Mach services before the deadline",
+            )),
+            Err(error) => Err(error),
         }
     }
 
@@ -684,6 +719,14 @@ impl Process {
         let mut checkpoint_request = None;
         let mut checkpoint_generating = false;
         loop {
+            if let Boundary::ServicesReady { names, .. } = boundary {
+                if names
+                    .iter()
+                    .all(|name| self.mach.service_is_listening(name))
+                {
+                    return Ok(Completion::ServicesReady);
+                }
+            }
             if matches!(boundary, Boundary::Display(_))
                 && (self.gles.has_frame() || self.mach.has_display_frame())
             {
