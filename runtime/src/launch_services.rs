@@ -1,31 +1,54 @@
 use crate::bsd::MAX_IO;
 use crate::macho::word;
 use crate::{Firmware, Process};
-use std::fs::File;
+use sha2::{Digest, Sha256};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
 const EXECUTABLE: &str = "/usr/libexec/lsd";
 const CACHE: &str = "/var/mobile/Library/Caches/com.apple.LaunchServices-045.csstore";
+const INVENTORY: &str = "/var/mobile/Library/Caches/.portquarry-launch-services";
 const SERVICE: &[u8] = b"com.apple.lsd";
 const GET_STORE: u32 = 14007;
 const STORE_MAGIC: [u8; 4] = [0xd0, 0xfa, 0xd0, 0xda];
 
 pub fn prepare_launch_services(firmware: Firmware, trace: bool) -> io::Result<Firmware> {
     let cache = Path::new(CACHE);
+    let inventory = Path::new(INVENTORY);
+    let mut applications = firmware.application_inventory()?;
+    applications.sort_keys();
+    let mut serialized = Vec::new();
+    plist::Value::Dictionary(applications)
+        .to_writer_binary(&mut serialized)
+        .map_err(io::Error::other)?;
+    let fingerprint: [u8; 32] = Sha256::digest(&serialized).into();
     if firmware
-        .resolve(cache)
+        .resolve(inventory)
         .and_then(File::open)
         .is_ok_and(|mut file| {
-            let mut header = [0; 4];
-            file.read_exact(&mut header).is_ok() && header == STORE_MAGIC
+            let mut saved = [0; 32];
+            file.read_exact(&mut saved).is_ok() && saved == fingerprint
         })
+        && firmware
+            .resolve(cache)
+            .and_then(File::open)
+            .is_ok_and(|mut file| {
+                let mut header = [0; 4];
+                file.read_exact(&mut header).is_ok() && header == STORE_MAGIC
+            })
     {
         crate::icons::prepare(&firmware)?;
         return Ok(firmware);
     }
-    let path = firmware.writable(cache, true)?;
+    let path = firmware.writable(cache, false)?;
+    let inventory = firmware.writable(inventory, false)?;
+    match fs::remove_file(&path) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error),
+    }
     let image = firmware.executable(Path::new(EXECUTABLE))?;
     let mut service = Process::load_from_firmware(firmware, &image, &[EXECUTABLE.as_bytes()], &[])?;
     let reply = service.run_to_service_reply(
@@ -63,13 +86,19 @@ pub fn prepare_launch_services(firmware: Firmware, trace: bool) -> io::Result<Fi
     if !service.read_service_memory(word(body, 4), &mut bytes) || bytes[..4] != STORE_MAGIC {
         return Err(bad_store());
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-    temporary.write_all(&bytes)?;
-    temporary.persist(path).map_err(|error| error.error)?;
+    write_cache(&path, &bytes)?;
+    write_cache(&inventory, &fingerprint)?;
     let firmware = service
         .into_firmware()
         .ok_or_else(|| io::Error::other("LaunchServices has no firmware"))?;
     // On a cold database build, lsd clears the icon cache itself.
     crate::icons::prepare(&firmware)?;
     Ok(firmware)
+}
+
+fn write_cache(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+    temporary.write_all(bytes)?;
+    temporary.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }

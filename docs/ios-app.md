@@ -34,7 +34,7 @@ make release-with-ios6   # 构建内置 iOS 6 固件归档的 IPA，约 748 MB
 
 `make release` 同时构建 `build/dist/PortQuarry-<版本>-Android-arm64.apk`。运行前设置 `ANDROID_RELEASE_KEYSTORE`、`ANDROID_RELEASE_KEY_ALIAS` 和 `ANDROID_RELEASE_STORE_PASSWORD`。密钥密码与 keystore 密码不同时，另设 `ANDROID_RELEASE_KEY_PASSWORD`。Android 构建环境见 [README](../README.md#构建-android-开发版)。
 
-`make ios-ipa PQ_IOS_NATIVE_ONLY=1` 构建原生测试版。这个 IPA 省去 CPython 框架、标准库、Python 代码和旧版 `pqcpu.framework`，内置应用和 BuzzBee 使用静态链接的 Rust 运行时。模拟器已验证从宿主应用列表直接打开自制 UIKit 测试程序的 `.ipa` 与 `.app`。`make ios-simulator PQ_IOS_NATIVE_ONLY=1` 可安装对应的模拟器版本。
+`make ios-ipa PQ_IOS_NATIVE_ONLY=1` 构建原生测试版。这个 IPA 省去 CPython 框架、标准库、Python 代码和旧版 `pqcpu.framework`，内置应用和 BuzzBee 使用静态链接的 Rust 运行时。模拟器已验证从宿主应用列表直接打开自制 UIKit 测试程序的 `.ipa` 与 `.app`，也可以在原版主屏第二页点图标打开导入的应用和 BuzzBee。应用列表变化后会刷新原版 LaunchServices 的缓存。`make ios-simulator PQ_IOS_NATIVE_ONLY=1` 可安装对应的模拟器版本。
 
 `make ios-ipa` 生成未签名的 arm64 包，安装前需要用自己的签名身份重新签名。工程不含任何团队和描述文件。本机已有覆盖目标设备的开发描述文件（例如团队的通配符描述文件）和对应证书时，可以直接签名安装，不会在开发者账号上新建任何内容：
 

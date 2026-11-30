@@ -22,6 +22,10 @@ impl ProcessInfo {
         self.pid
     }
 
+    pub(crate) fn executable(&self) -> &[u8] {
+        &self.path[..self.path.len() - 1]
+    }
+
     pub(crate) fn new(pid: u32, argv0: &[u8]) -> Self {
         let mut path = argv0.to_vec();
         path.push(0);

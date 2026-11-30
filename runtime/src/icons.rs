@@ -1,5 +1,5 @@
 use crate::Firmware;
-use flate2::read::DeflateDecoder;
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 use plist::{Dictionary, Value};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -51,6 +51,7 @@ pub(crate) fn prepare(firmware: &Firmware) -> io::Result<()> {
 
 fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>> {
     let path = Path::new(info.get("Path")?.as_string()?);
+    let imported = info.get("ApplicationType")?.as_string()? == "User";
     let assets: HashMap<_, _> = firmware
         .resolve(path)
         .ok()?
@@ -70,20 +71,53 @@ fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>>
     ]
     .map(str::to_owned)
     .to_vec();
-    if let Some(declared) = info
+    let declared = info
         .get("CFBundleIcons")
         .and_then(Value::as_dictionary)
         .and_then(|icons| icons.get("CFBundlePrimaryIcon"))
         .and_then(Value::as_dictionary)
         .and_then(|icon| icon.get("CFBundleIconFiles"))
-        .and_then(Value::as_array)
-    {
+        .and_then(Value::as_array);
+    if let Some(declared) = declared {
         for name in declared.iter().filter_map(Value::as_string) {
             let stem = name.to_ascii_lowercase();
             let stem = stem.strip_suffix(".png").unwrap_or(&stem);
             if stem.ends_with("@2x~iphone") && Path::new(stem).file_name() == Some(OsStr::new(stem))
             {
                 candidates.push(format!("{stem}.png"));
+            }
+        }
+    }
+    if imported {
+        let mut names: Vec<_> = info
+            .get("CFBundleIconFiles")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_string)
+            .collect();
+        names.extend(info.get("CFBundleIconFile").and_then(Value::as_string));
+        names.push("Icon.png");
+        let mut primary: Vec<_> = declared
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_string)
+            .collect();
+        primary.sort_by_key(|name| {
+            if name.contains("57") {
+                0
+            } else if name.contains("60") {
+                1
+            } else {
+                2
+            }
+        });
+        names.extend(primary);
+        for name in names {
+            let stem = name.to_ascii_lowercase();
+            let stem = stem.strip_suffix(".png").unwrap_or(&stem);
+            if Path::new(stem).file_name() == Some(OsStr::new(stem)) {
+                candidates.extend([format!("{stem}@2x.png"), format!("{stem}.png")]);
             }
         }
     }
@@ -98,7 +132,7 @@ fn application_bitmap(firmware: &Firmware, info: &Dictionary) -> Option<Vec<u8>>
             if image.len() as u64 > MAX_IMAGE {
                 return None;
             }
-            bitmap(&image)
+            bitmap(&image, imported)
         })
 }
 
@@ -116,10 +150,10 @@ fn write_missing(firmware: &Firmware, path: &Path, bytes: &[u8]) -> io::Result<(
     }
 }
 
-fn bitmap(image: &[u8]) -> Option<Vec<u8>> {
+fn bitmap(image: &[u8], imported: bool) -> Option<Vec<u8>> {
     let mut chunks = image.strip_prefix(SIGNATURE)?;
     let mut cgbi = false;
-    let mut rgba8 = false;
+    let mut dimensions = None;
     let mut end = false;
     let mut compressed = Vec::new();
     while chunks.len() >= 12 {
@@ -128,12 +162,15 @@ fn bitmap(image: &[u8]) -> Option<Vec<u8>> {
         let data = &chunk[8..8 + length];
         match &chunk[4..8] {
             b"CgBI" => cgbi = true,
-            b"IHDR" => {
-                let dimensions = [WIDTH as u32, HEIGHT as u32].map(u32::to_be_bytes);
-                rgba8 = data.len() == 13
-                    && data[..4] == dimensions[0]
-                    && data[4..8] == dimensions[1]
-                    && data[8..] == [8, 6, 0, 0, 0];
+            b"IHDR" if data.len() == 13 && data[8] == 8 && data[10..] == [0, 0, 0] => {
+                let width = u32::from_be_bytes(data[..4].try_into().ok()?) as usize;
+                let height = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
+                let channels = match data[9] {
+                    2 => 3,
+                    6 => 4,
+                    _ => return None,
+                };
+                dimensions = Some((width, height, channels));
             }
             b"IDAT" => compressed.extend_from_slice(data),
             b"IEND" => {
@@ -144,10 +181,34 @@ fn bitmap(image: &[u8]) -> Option<Vec<u8>> {
         }
         chunks = rest;
     }
-    if !cgbi || !rgba8 || !end {
+    let (width, height, channels) = dimensions?;
+    let stock = (width, height) == (WIDTH, HEIGHT);
+    let square_icon = imported && width == height && matches!(width, 57 | 114 | 120);
+    if !end || !stock && !square_icon || cgbi && channels != 4 || !imported && !cgbi {
         return None;
     }
-    let mut source = DeflateDecoder::new(compressed.as_slice());
+    let mut deflate;
+    let mut zlib;
+    let source: &mut dyn Read = if cgbi {
+        deflate = DeflateDecoder::new(compressed.as_slice());
+        &mut deflate
+    } else {
+        zlib = ZlibDecoder::new(compressed.as_slice());
+        &mut zlib
+    };
+    let row_size = width * channels;
+    let mut image = Vec::with_capacity(height * row_size);
+    let mut previous = vec![0; row_size];
+    let mut input = vec![0; row_size + 1];
+    for _ in 0..height {
+        source.read_exact(&mut input).ok()?;
+        unfilter(&mut input, &previous, channels)?;
+        previous.copy_from_slice(&input[1..]);
+        image.extend_from_slice(&previous);
+    }
+    if source.read(&mut [0]).ok()? != 0 {
+        return None;
+    }
     let mut pixels = vec![0; OFFSET + STRIDE * HEIGHT];
     let words = [
         OFFSET as u32,
@@ -161,30 +222,79 @@ fn bitmap(image: &[u8]) -> Option<Vec<u8>> {
     for (word, position) in words.into_iter().zip(pixels.chunks_exact_mut(4)) {
         position.copy_from_slice(&word.to_le_bytes());
     }
-    let mut previous = [0; ROW_BYTES];
-    let mut input = [0; ROW_BYTES + 1];
-    for row in pixels[OFFSET..].chunks_exact_mut(STRIDE) {
-        source.read_exact(&mut input).ok()?;
-        unfilter(&mut input, &previous)?;
-        previous.copy_from_slice(&input[1..]);
-        row[..ROW_BYTES].copy_from_slice(&previous);
-    }
-    if source.read(&mut [0]).ok()? == 0 {
-        Some(pixels)
+    if stock && cgbi {
+        for (output, row) in pixels[OFFSET..]
+            .chunks_exact_mut(STRIDE)
+            .zip(image.chunks_exact(ROW_BYTES))
+        {
+            output[..ROW_BYTES].copy_from_slice(row);
+        }
     } else {
-        None
+        draw_icon(
+            &mut pixels,
+            &image,
+            (width, height, channels),
+            cgbi,
+            square_icon,
+        );
+    }
+    Some(pixels)
+}
+
+fn draw_icon(
+    pixels: &mut [u8],
+    image: &[u8],
+    (width, height, channels): (usize, usize, usize),
+    cgbi: bool,
+    square: bool,
+) {
+    let (left, top, drawn_width, drawn_height) = if square {
+        (2, 1, 114, 114)
+    } else {
+        (0, 0, WIDTH, HEIGHT)
+    };
+    for y in 0..drawn_height {
+        for x in 0..drawn_width {
+            if square && outside_corner(x, y, drawn_width) {
+                continue;
+            }
+            let source_x = x * width / drawn_width;
+            let source_y = y * height / drawn_height;
+            let source = (source_y * width + source_x) * channels;
+            let input = &image[source..source + channels];
+            let alpha = input.get(3).copied().unwrap_or(255);
+            let premultiply = |value| ((u16::from(value) * u16::from(alpha) + 127) / 255) as u8;
+            let pixel = if cgbi {
+                [input[0], input[1], input[2], alpha]
+            } else {
+                [
+                    premultiply(input[2]),
+                    premultiply(input[1]),
+                    premultiply(input[0]),
+                    alpha,
+                ]
+            };
+            let target = OFFSET + (top + y) * STRIDE + (left + x) * PIXEL_SIZE;
+            pixels[target..target + PIXEL_SIZE].copy_from_slice(&pixel);
+        }
     }
 }
 
-fn unfilter(input: &mut [u8; ROW_BYTES + 1], previous: &[u8; ROW_BYTES]) -> Option<()> {
+fn outside_corner(x: usize, y: usize, size: usize) -> bool {
+    const RADIUS: usize = 20;
+    let distance = |position| RADIUS.saturating_sub(position);
+    let dx = distance(x.min(size - 1 - x));
+    let dy = distance(y.min(size - 1 - y));
+    dx * dx + dy * dy > RADIUS * RADIUS
+}
+
+fn unfilter(input: &mut [u8], previous: &[u8], channels: usize) -> Option<()> {
     let (filter, row) = input.split_first_mut()?;
     if *filter > 4 {
         return None;
     }
     for index in 0..row.len() {
-        let left = index
-            .checked_sub(PIXEL_SIZE)
-            .map_or(0, |column| row[column]);
+        let left = index.checked_sub(channels).map_or(0, |column| row[column]);
         let above = previous[index];
         let add = match *filter {
             0 => 0,
@@ -193,7 +303,7 @@ fn unfilter(input: &mut [u8; ROW_BYTES + 1], previous: &[u8; ROW_BYTES]) -> Opti
             3 => ((u16::from(left) + u16::from(above)) / 2) as u8,
             4 => {
                 let corner = index
-                    .checked_sub(PIXEL_SIZE)
+                    .checked_sub(channels)
                     .map_or(0, |column| previous[column]);
                 paeth(left, above, corner)
             }

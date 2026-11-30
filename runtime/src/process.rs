@@ -13,6 +13,7 @@ use crate::{checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, State, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
+use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -378,6 +379,12 @@ impl Process {
                 Ok(None)
             }
         }
+    }
+
+    pub fn is_imported_application(&self) -> bool {
+        self.firmware.as_ref().is_some_and(|firmware| {
+            firmware.is_imported_application(Path::new(OsStr::from_bytes(self.info.executable())))
+        })
     }
 
     pub fn finish_workspace_launch(&mut self, app: &mut Self, visible: bool) -> io::Result<()> {

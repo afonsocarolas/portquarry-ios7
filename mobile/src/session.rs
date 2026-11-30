@@ -1,6 +1,6 @@
 use portquarry_runtime::{prepare_launch_services, DisplayFrame, Firmware, Process, TouchPhase};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -11,7 +11,7 @@ const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBo
 pub struct GuestSession {
     process: Process,
     foreground: Option<Foreground>,
-    _bundle: Option<TempDir>,
+    _bundles: Vec<TempDir>,
     frames: FrameSource,
     budget: u64,
     returning_home: Option<Instant>,
@@ -47,7 +47,31 @@ impl GuestSession {
         network: bool,
     ) -> io::Result<Self> {
         let firmware = Self::mount_firmware(firmware_root, data, network)?;
-        Self::launch(firmware, executable, None, FrameSource::UIKit, false)
+        Self::launch(firmware, executable, Vec::new(), FrameSource::UIKit, false)
+    }
+
+    pub fn open_home(
+        firmware_root: &Path,
+        data: &Path,
+        scratch: &Path,
+        applications: &[PathBuf],
+        network: bool,
+    ) -> io::Result<Self> {
+        let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
+        let mut bundles = Vec::new();
+        for application in applications {
+            match Self::mount_application(&mut firmware, application, scratch) {
+                Ok((_, unpacked)) => bundles.extend(unpacked),
+                Err(error) => eprintln!("{}: {error}", application.display()),
+            }
+        }
+        Self::launch(
+            firmware,
+            Path::new(SPRINGBOARD),
+            bundles,
+            FrameSource::UIKit,
+            false,
+        )
     }
 
     pub fn open_system_app(
@@ -59,7 +83,7 @@ impl GuestSession {
     ) -> io::Result<Self> {
         let firmware = Self::mount_firmware(firmware_root, data, network)?;
         let executable = firmware.application_executable(identifier)?;
-        let mut session = Self::launch(firmware, &executable, None, FrameSource::UIKit, false)?;
+        let mut session = Self::launch(firmware, &executable, Vec::new(), FrameSource::UIKit, false)?;
         if let Some(url) = url {
             session.process.queue_open_url(url)?;
         }
@@ -85,6 +109,26 @@ impl GuestSession {
         autoplay: bool,
     ) -> io::Result<Self> {
         let mut firmware = Self::mount_firmware(firmware_root, data, network)?;
+        let (executable, unpacked) = Self::mount_application(&mut firmware, application, scratch)?;
+        let frames = if executable.file_name().is_some_and(|name| name == "BuzzBee") {
+            FrameSource::Display
+        } else {
+            FrameSource::Application
+        };
+        Self::launch(
+            firmware,
+            &executable,
+            unpacked.into_iter().collect(),
+            frames,
+            autoplay,
+        )
+    }
+
+    fn mount_application(
+        firmware: &mut Firmware,
+        application: &Path,
+        scratch: &Path,
+    ) -> io::Result<(PathBuf, Option<TempDir>)> {
         let (unpacked, bundle) = if application.is_dir() {
             (None, application.to_owned())
         } else {
@@ -92,12 +136,7 @@ impl GuestSession {
             (Some(unpacked), bundle)
         };
         let executable = firmware.mount_application(&bundle)?;
-        let frames = if executable.file_name().is_some_and(|name| name == "BuzzBee") {
-            FrameSource::Display
-        } else {
-            FrameSource::Application
-        };
-        Self::launch(firmware, &executable, unpacked, frames, autoplay)
+        Ok((executable, unpacked))
     }
 
     fn mount_firmware(firmware_root: &Path, data: &Path, network: bool) -> io::Result<Firmware> {
@@ -112,7 +151,7 @@ impl GuestSession {
     fn launch(
         firmware: Firmware,
         executable: &Path,
-        bundle: Option<TempDir>,
+        bundles: Vec<TempDir>,
         frames: FrameSource,
         autoplay: bool,
     ) -> io::Result<Self> {
@@ -149,7 +188,7 @@ impl GuestSession {
             process,
             foreground: None,
             frames,
-            _bundle: bundle,
+            _bundles: bundles,
             budget: if home { HOME_BUDGET } else { GUEST_BUDGET },
             returning_home: None,
         })
@@ -213,7 +252,13 @@ impl GuestSession {
                     Err(error) => return Err(error),
                 }
             }
-            let frame = app.process.run_to_uikit_frame(
+            let capture = if app.process.is_imported_application() {
+                Process::run_to_application_frame
+            } else {
+                Process::run_to_uikit_frame
+            };
+            let frame = capture(
+                &mut app.process,
                 GUEST_BUDGET,
                 timeout,
                 &mut io::sink(),

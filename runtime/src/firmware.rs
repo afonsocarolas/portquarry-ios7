@@ -246,6 +246,12 @@ impl Firmware {
         })
     }
 
+    pub(crate) fn is_imported_application(&self, executable: &Path) -> bool {
+        self.bundles
+            .iter()
+            .any(|bundle| executable.starts_with(&bundle.guest_root))
+    }
+
     pub(crate) fn board_capabilities(&self) -> io::Result<Vec<u8>> {
         let board = plist::Value::from_file(self.resolve(Path::new(BOARD_PROFILE))?)
             .map_err(io::Error::other)?;

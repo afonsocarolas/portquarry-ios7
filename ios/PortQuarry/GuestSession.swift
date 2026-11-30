@@ -110,6 +110,14 @@ final class GuestSession: ObservableObject {
         try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
         refreshFirmware()
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
+        // No guest is running yet. Clear bundles left by a terminated session.
+        let scratch = FileManager.default.temporaryDirectory
+        let abandoned = (try? FileManager.default.contentsOfDirectory(at: scratch, includingPropertiesForKeys: nil)) ?? []
+        DispatchQueue.global(qos: .utility).async {
+            for item in abandoned where item.lastPathComponent.range(of: #"^portquarry-app-[A-Za-z0-9]{6}$"#, options: .regularExpression) != nil {
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
         if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
             startCapture()
         }
@@ -316,7 +324,7 @@ final class GuestSession: ObservableObject {
         let environment = ProcessInfo.processInfo.environment
         if nativeRuntime || environment["PQ_NATIVE_HOME"] == "1" {
             homeCanBeSaved = false
-            runRustGuest(firmware, source: .executable("/System/Library/CoreServices/SpringBoard.app/SpringBoard", network: network), title: "iOS 6")
+            runRustGuest(firmware, source: .home(applications, network: network), title: "iOS 6")
             return
         }
         var command: [String: Any] = ["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path,

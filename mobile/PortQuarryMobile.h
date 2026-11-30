@@ -23,6 +23,9 @@ int32_t pq_install_ipsw(const char *archive, const char *key, const char *destin
 /// for the duration of the call. On failure, the functions write a NUL-terminated UTF-8 error.
 bool pq_guest_migrate_data(const char *root, const char *data, const char *legacy, char *error, size_t capacity);
 bool pq_guest_open(const char *root, const char *executable, const char *data, bool network, char *error, size_t capacity);
+/// The application list is a binary property list of host paths.
+bool pq_guest_open_home(const char *root, const char *data, const char *scratch,
+                        const uint8_t *applications, size_t length, bool network, char *error, size_t capacity);
 bool pq_guest_open_system_app(const char *root, const char *data, const char *identifier, bool network, const char *url, char *error, size_t capacity);
 bool pq_guest_open_application(const char *root, const char *application, const char *scratch,
                                const char *data, bool network, bool autoplay, char *error, size_t capacity);

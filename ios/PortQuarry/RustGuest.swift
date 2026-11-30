@@ -3,6 +3,7 @@ import Foundation
 /// A dedicated worker owns the Rust interpreter and feeds it the host's input events.
 final class RustGuest {
     enum Source {
+        case home([URL], network: Bool)
         case executable(String, network: Bool)
         case systemApp(String, network: Bool, url: String?)
         case application(URL, network: Bool, autoplay: Bool, continuous: Bool)
@@ -76,6 +77,14 @@ final class RustGuest {
         let opened: Bool
         let continuous: Bool
         switch source {
+        case .home(let applications, let network):
+            guard let list = try? PropertyListSerialization.data(fromPropertyList: applications.map(\.path), format: .binary, options: 0) else {
+                return "Could not prepare the list of imported apps."
+            }
+            opened = list.withUnsafeBytes { bytes in
+                pq_guest_open_home(firmware.path, data.path, NSTemporaryDirectory(), bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, network, &error, error.count)
+            }
+            continuous = false
         case .executable(let executable, let network):
             opened = pq_guest_open(firmware.path, executable, data.path, network, &error, error.count)
             continuous = false

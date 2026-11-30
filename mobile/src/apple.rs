@@ -7,6 +7,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
+use std::slice;
 use std::time::{Duration, Instant};
 
 type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32);
@@ -183,6 +184,38 @@ unsafe extern "C" fn pq_guest_open_application(
         )
     })();
     open_session(guest, error, capacity)
+}
+
+#[no_mangle]
+unsafe extern "C" fn pq_guest_open_home(
+    root: *const c_char,
+    data: *const c_char,
+    scratch: *const c_char,
+    applications: *const u8,
+    length: usize,
+    network: bool,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = (|| {
+        if applications.is_null() || length > 1024 * 1024 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid guest application list",
+            ));
+        }
+        let paths: Vec<String> = plist::from_bytes(slice::from_raw_parts(applications, length))
+            .map_err(io::Error::other)?;
+        let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
+        GuestSession::open_home(
+            &path_from_c(root)?,
+            &path_from_c(data)?,
+            &path_from_c(scratch)?,
+            &paths,
+            network,
+        )
+    })();
+    open_session(result, error, capacity)
 }
 
 #[no_mangle]
