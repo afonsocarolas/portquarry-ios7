@@ -193,6 +193,21 @@ impl GuestSession {
             .queue_touch(phase, x, y)
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn touch_with_age(
+        &mut self,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+        age: Duration,
+    ) -> bool {
+        self.foreground
+            .as_mut()
+            .map(|app| &mut app.process)
+            .unwrap_or(&mut self.process)
+            .queue_touch_with_age(phase, x, y, age)
+    }
+
     pub fn wants_camera(&self) -> bool {
         self.returning_home.is_none()
             && self

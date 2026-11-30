@@ -348,7 +348,11 @@ impl Process {
     }
 
     pub fn queue_touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
-        self.input.touch(phase, x, y)
+        self.input.touch(phase, x, y, None)
+    }
+
+    pub fn queue_touch_with_age(&mut self, phase: TouchPhase, x: f32, y: f32, age: Duration) -> bool {
+        self.input.touch(phase, x, y, Instant::now().checked_sub(age))
     }
 
     pub fn wants_camera(&self) -> bool {

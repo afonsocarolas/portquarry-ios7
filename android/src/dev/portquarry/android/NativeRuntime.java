@@ -19,7 +19,7 @@ final class NativeRuntime {
                                          InstallProgress progress) throws IOException;
     static native void nativeOpenHome(String firmwareRoot, String archive, String scratch, String data) throws IOException;
     static native int[] nativeRender(int timeoutMillis) throws IOException;
-    static native void nativeTouch(int phase, float x, float y);
+    static native void nativeTouch(int phase, float x, float y, long ageMillis);
     static native boolean nativeWantsCamera();
     static native void nativeCameraFrame(int width, int height, int rotation,
                                          ByteBuffer y, int yRow, int yPixel,

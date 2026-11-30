@@ -17,6 +17,7 @@ struct Touch {
     y: f32,
     identity: u8,
     proximity: u8,
+    time: Option<Instant>,
 }
 
 impl Touch {
@@ -79,10 +80,17 @@ impl Input {
         }
     }
 
-    pub(crate) fn touch(&mut self, phase: TouchPhase, x: f32, y: f32) -> bool {
+    pub(crate) fn touch(
+        &mut self,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+        time: Option<Instant>,
+    ) -> bool {
         if !(0.0..320.0).contains(&x)
             || !(0.0..480.0).contains(&y)
-            || self.pending.len() >= 256
+            // Reserve room for the end of an active gesture even if moves fill the queue.
+            || (self.pending.len() >= 255 && matches!(phase, TouchPhase::Down | TouchPhase::Move))
             || (phase == TouchPhase::Down) == self.active
         {
             return false;
@@ -99,6 +107,7 @@ impl Input {
             y,
             identity: self.identity,
             proximity: if self.active { 3 } else { 0 },
+            time,
         });
         true
     }
@@ -141,14 +150,22 @@ impl Input {
                     self.wake = Some(now + Duration::from_millis(2));
                     return;
                 }
-                let ready = *self.down_taken.get_or_insert(now) + Duration::from_millis(50);
-                if now < ready {
-                    self.wake = Some(ready);
-                    return;
+                if touch.phase == TouchPhase::Up || touch.time.is_none() {
+                    let ready = *self.down_taken.get_or_insert(now) + Duration::from_millis(50);
+                    if now < ready {
+                        self.wake = Some(ready);
+                        return;
+                    }
                 }
                 self.down_delivered = false;
             }
-            if !mach.post_input(&touch.data(mach.monotonic_ticks(), mach.uses_ios6_input())) {
+            let now_tick = mach.monotonic_ticks();
+            let elapsed = touch
+                .time
+                .map_or(0, |time| time.elapsed().as_nanos() as u64);
+            if !mach
+                .post_input(&touch.data(now_tick.saturating_sub(elapsed), mach.uses_ios6_input()))
+            {
                 self.wake = Some(now + Duration::from_millis(2));
                 return;
             }
@@ -180,10 +197,10 @@ mod tests {
     #[test]
     fn a_tap_has_one_touch_identity_and_a_proximity_change() {
         let mut input = Input::default();
-        assert!(!input.touch(TouchPhase::Up, 118.0, 363.0));
-        assert!(input.touch(TouchPhase::Down, 118.0, 363.0));
-        assert!(!input.touch(TouchPhase::Down, 118.0, 363.0));
-        assert!(input.touch(TouchPhase::Up, 118.0, 363.0));
+        assert!(!input.touch(TouchPhase::Up, 118.0, 363.0, None));
+        assert!(input.touch(TouchPhase::Down, 118.0, 363.0, None));
+        assert!(!input.touch(TouchPhase::Down, 118.0, 363.0, None));
+        assert!(input.touch(TouchPhase::Up, 118.0, 363.0, None));
         let down = input.pending[0].data(1, true);
         let up = input.pending[1].data(2, true);
         assert_eq!(word(&down, 0), 3001);
@@ -196,5 +213,18 @@ mod tests {
             (word(&down, 16), word(&down, 20)),
             (118f32.to_bits(), 363f32.to_bits())
         );
+    }
+
+    #[test]
+    fn a_full_move_queue_cannot_drop_a_release() {
+        let mut input = Input::default();
+        assert!(input.touch(TouchPhase::Down, 40.0, 180.0, None));
+        for index in 1..255 {
+            assert!(input.touch(TouchPhase::Move, 40.0 + index as f32, 180.0, None));
+        }
+        assert!(!input.touch(TouchPhase::Move, 295.0, 180.0, None));
+        assert!(input.touch(TouchPhase::Up, 295.0, 180.0, None));
+        assert_eq!(input.pending.len(), 256);
+        assert!(!input.active);
     }
 }

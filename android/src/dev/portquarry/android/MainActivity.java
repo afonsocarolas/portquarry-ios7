@@ -615,10 +615,13 @@ public final class MainActivity extends Activity {
     private final class ScreenView extends View {
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final RectF bounds = new RectF();
+        private final Runnable moveFrame = this::flushMove;
         private Bitmap frame;
         private int pointer = -1;
+        private boolean movePending;
         private float lastX;
         private float lastY;
+        private long lastEventTime;
 
         ScreenView() {
             super(MainActivity.this);
@@ -663,15 +666,22 @@ public final class MainActivity extends Activity {
             if (action == MotionEvent.ACTION_DOWN) {
                 if (!running || busy || !bounds.contains(event.getX(), event.getY())) return false;
                 pointer = event.getPointerId(0);
-                sendTouch(1, event.getX(), event.getY());
+                sendTouch(1, event.getX(), event.getY(), event.getEventTime());
             } else if (pointer == -1) {
                 return false;
             } else if (action == MotionEvent.ACTION_MOVE) {
                 int active = event.findPointerIndex(pointer);
-                if (active >= 0) sendTouch(2, event.getX(active), event.getY(active));
+                if (active >= 0) {
+                    updateTouch(event.getX(active), event.getY(active), event.getEventTime());
+                    if (!movePending) {
+                        movePending = true;
+                        postOnAnimation(moveFrame);
+                    }
+                }
             } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
                 && event.getPointerId(index) == pointer) {
-                sendTouch(6, event.getX(index), event.getY(index));
+                flushMove();
+                sendTouch(6, event.getX(index), event.getY(index), event.getEventTime());
                 pointer = -1;
                 performClick();
             } else if (action == MotionEvent.ACTION_CANCEL) {
@@ -687,21 +697,34 @@ public final class MainActivity extends Activity {
 
         void cancelTouch() {
             if (pointer == -1) return;
+            removeCallbacks(moveFrame);
+            movePending = false;
             pointer = -1;
-            postTouch(8, lastX, lastY);
+            postTouch(8, lastX, lastY, SystemClock.uptimeMillis());
         }
 
-        private void sendTouch(int phase, float x, float y) {
+        private void flushMove() {
+            if (!movePending) return;
+            movePending = false;
+            removeCallbacks(moveFrame);
+            postTouch(2, lastX, lastY, lastEventTime);
+        }
+
+        private void sendTouch(int phase, float x, float y, long time) {
+            updateTouch(x, y, time);
+            postTouch(phase, lastX, lastY, time);
+        }
+
+        private void updateTouch(float x, float y, long time) {
             lastX = Math.max(0, Math.min(GUEST_WIDTH - 0.001f, (x - bounds.left) * GUEST_WIDTH / bounds.width()));
             lastY = Math.max(0, Math.min(GUEST_HEIGHT - 0.001f, (y - bounds.top) * GUEST_HEIGHT / bounds.height()));
-            postTouch(phase, lastX, lastY);
+            lastEventTime = time;
         }
 
-        private void postTouch(int phase, float x, float y) {
+        private void postTouch(int phase, float x, float y, long time) {
             worker.post(() -> {
                 if (!guestOpen) return;
-                NativeRuntime.nativeTouch(phase, x, y);
-                scheduleFrame(0);
+                NativeRuntime.nativeTouch(phase, x, y, Math.max(0, SystemClock.uptimeMillis() - time));
             });
         }
     }

@@ -1,6 +1,6 @@
 use crate::{install_firmware, ipsw, GuestSession, InstallStage};
 use jni::objects::{JByteBuffer, JClass, JObject, JString, JValue};
-use jni::sys::{jfloat, jint, jintArray};
+use jni::sys::{jfloat, jint, jintArray, jlong};
 use jni::JNIEnv;
 use portquarry_runtime::{TouchPhase, CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
 use std::cell::RefCell;
@@ -164,6 +164,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTouch(
     phase: jint,
     x: jfloat,
     y: jfloat,
+    age_millis: jlong,
 ) {
     let phase = match phase {
         1 => TouchPhase::Down,
@@ -174,7 +175,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTouch(
     };
     SESSION.with(|session| {
         if let Some(guest) = session.borrow_mut().as_mut() {
-            guest.touch(phase, x, y);
+            guest.touch_with_age(phase, x, y, Duration::from_millis(age_millis.max(0) as u64));
         }
     });
 }
