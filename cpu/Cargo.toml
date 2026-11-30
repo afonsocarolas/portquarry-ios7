@@ -3,7 +3,7 @@ name = "pqcpu"
 version = "0.1.0"
 edition = "2021"
 description = "ARMv7-A user-mode interpreter for PortQuarry"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]

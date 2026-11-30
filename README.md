@@ -239,3 +239,7 @@ REA 静态证据 `ev_056ea5746fdc214b207cb200a1ee947a213d5bdd8a9701ee98dfdb2c691
 - touchHLE 的公开目标是运行早期 iOS 应用。另一个项目 a32rt 同样提供 ARM32 Mach-O 执行和原版 `dyld` 启动路径，具备后续参考价值。 [touchHLE](https://github.com/touchHLE/touchHLE) · [a32rt](https://github.com/zw3rk/a32rt)
 - 根镜像格式参考了公开实现的 FileVault v2 头和分块布局。 [libdmg-hfsplus](https://github.com/planetbeing/libdmg-hfsplus/blob/master/dmg/filevault.c)
 - DNS 请求和回调的消息结构取自同期 Apple 开源实现。 [Libinfo 查询模块](https://github.com/apple-oss-distributions/Libinfo/blob/Libinfo-406.17/lookup.subproj/mdns_module.c) · [mDNSResponder 协议](https://github.com/apple-oss-distributions/mDNSResponder/blob/mDNSResponder-320.10/mDNSShared/dnssd_ipc.h)
+
+## 许可证
+
+PortQuarry 的源码以 [Apache License 2.0](LICENSE) 发布，包括 ARMv7 解释器、内核层、iOS 应用和 BuzzBee。iOS 应用内附带的 CPython 以 PSF 许可证发布，许可证全文随应用一起分发。iOS 6 固件属于 Apple，不随本项目分发，由应用从 Apple 的服务器下载。
