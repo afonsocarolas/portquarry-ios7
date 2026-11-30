@@ -84,7 +84,7 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 make ios-device-check IOS_DEVICE=<设备 UDID>
 ```
 
-在装好当前版本和固件的设备上，这条命令用 Rust 运行时依次执行十四个场景。它核对设置导航、滚动和原版键盘，检查计算器的运算结果、备忘录的编辑、通讯录、邮件、相机、照片、Safari，以及从锁屏解锁、打开应用和按 Home 返回。游戏场景需要已导入一款游戏。内置 BuzzBee 要达到每秒 30 帧并飞过五根柱子。
+在装好当前版本和固件的设备上，这条命令用 Rust 运行时依次执行十五个场景。它核对设置导航、滚动和原版键盘，检查计算器的运算结果、备忘录的编辑、通讯录、邮件、相机、照片、Safari，以及从锁屏解锁、打开应用和按 Home 返回。游戏场景需要已导入一款游戏。内置 BuzzBee 要达到每秒 30 帧并飞过五根柱子。
 
 Rust 检查器按次采集状态、关键画面和来宾日志，默认保存到 `build/ios-device-check/`。可以指定场景单独运行，例如 `ios/scripts/device-check.sh <UDID> build/device-settings settings settings-scroll`。测试包使用其他 Bundle Identifier 时，通过 `IOS_BUNDLE_ID` 指定。相机场景需要系统相机许可。
 

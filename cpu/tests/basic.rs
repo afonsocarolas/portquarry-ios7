@@ -155,3 +155,68 @@ fn a_native_routine_replaces_the_guest_code_at_its_entry() {
     // Coordinates past the last texel repeat it.
     assert_eq!(drawn, [0x1111_1111, 0x2222_2222, 0x3333_3333, 0x4444_4444, 0x4444_4444, 0x4444_4444]);
 }
+
+#[test]
+fn native_bitmap_sampling_preserves_coregraphics_rounding() {
+    use pqcpu::native::{BITMAP_ARGB, BITMAP_RGB};
+
+    for (routine, pixel_bytes, expected) in [
+        (BITMAP_ARGB, 4, [0x6a05_9574, 0x616f_1f30]),
+        (BITMAP_RGB, 3, [0xbb16_ad6c, 0xbb6a_301f]),
+    ] {
+        let mut cpu = machine(&[0x00, 0xde], true);
+        assert!(cpu.mem.map(0x32dc_4000, 0x1000, 5));
+        let (image, draw, input, output, columns, stack) = (
+            DATA,
+            DATA + 0x100,
+            DATA + 0x200,
+            DATA + 0x300,
+            DATA + 0x400,
+            DATA + 0xf00,
+        );
+        assert!(cpu.mem.write_raw(
+            input,
+            &[
+                0x12, 0x30, 0x6a, 0x91, 0x38, 0x27, 0x99, 0x7e, 0xa6, 0xe2, 0x13, 0x89, 0xc9, 0x5c,
+                0x71, 0xdc,
+            ]
+        ));
+        for (address, value) in [
+            (image + 0x1c, input),
+            (image + 0x20, 1),
+            (image + 0x64, 1),
+            (draw, 1),
+            (draw + 8, 187),
+            (draw + 0xc, output),
+            (draw + 0x10, 2),
+            (draw + 0x18, 9),
+            (draw + 0x20, 4),
+            (draw + 0x28, 16),
+            (draw + 0x38, 16),
+            (draw + 0x3c, pixel_bytes),
+            (draw + 0x40, 8),
+            (draw + 0x44, columns),
+            (columns, 5),
+            (columns + 4, pixel_bytes << 4),
+            (stack, 2),
+            (stack + 4, 1),
+            (0x32dc_45f0 + 4 * 4, 0xf0f0_f0f0),
+            (0x32dc_45f0 + 5 * 4, 0xfefe_fefe),
+        ] {
+            assert!(cpu.mem.write_raw(address, &value.to_le_bytes()));
+        }
+        assert!(cpu.mem.write_raw(0x32dc_4630 + 9, &[4]));
+        cpu.st.r[..4].copy_from_slice(&[image, draw, 0, 0]);
+        cpu.st.r[13] = stack;
+        cpu.st.r[14] = (CODE + 2) | 1;
+        cpu.natives.insert(CODE, routine);
+        cpu.mark(CODE);
+        assert_eq!(cpu.run(1, u32::MAX), Stop::Count);
+        assert_eq!(cpu.st.r[15], CODE + 2);
+        let actual = [
+            cpu.mem.read32(output).unwrap(),
+            cpu.mem.read32(output + 4).unwrap(),
+        ];
+        assert_eq!(actual, expected);
+    }
+}

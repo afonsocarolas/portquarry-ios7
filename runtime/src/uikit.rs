@@ -9,6 +9,21 @@ pub(crate) const OBSERVER_ENTRY: u32 = 0x48;
 pub(crate) const BITMAP_READY: u32 = 0xb2;
 pub(crate) const ALL_WINDOWS_BITMAP_READY: u32 = 0xbe;
 
+/// UIKit's `_UIApp` pointer and its interaction-suppression count in 10A403.
+pub(crate) fn blocks_interaction(cpu: &Cpu) -> bool {
+    const APPLICATION: u32 = 0x39f1_cd28;
+    let word = |address| {
+        let mut bytes = [0; 4];
+        cpu.mem
+            .read_raw(address, &mut bytes)
+            .then(|| u32::from_le_bytes(bytes))
+    };
+    word(APPLICATION)
+        .and_then(|app| app.checked_add(0x58))
+        .and_then(word)
+        .is_some_and(|flags| (flags >> 17) & 0xf != 0)
+}
+
 pub(crate) fn install_compositor_routines(cpu: &mut Cpu) {
     let routines = [
         (0x314b972c, native::SPAN_NEAREST),
@@ -26,6 +41,8 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu) {
         (0x314b6d30, native::SPAN_OFFSET),
         (0x314b7678, native::ROW_SETUP),
         (0x314b780c, native::ROW_END),
+        (0x32cc4384, native::BITMAP_ARGB),
+        (0x32d5f838, native::BITMAP_RGB),
     ];
     for (address, routine) in routines {
         cpu.natives.insert(address, routine);

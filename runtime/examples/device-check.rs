@@ -35,6 +35,7 @@ enum Evidence {
     Calculator,
     Notes,
     Home,
+    SettingsHandoff,
     ShortcutHandoff,
     Camera,
     Game { autoplay: bool },
@@ -144,6 +145,20 @@ const SCENARIOS: &[Scenario] = &[
             "wait-colors:next-settings,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;capture:next"
         ),
         evidence: Evidence::ShortcutHandoff,
+    },
+    Scenario {
+        name: "settings-home",
+        autorun: "home",
+        phase: "iOS 6",
+        steps: concat!(
+            "wait-frame:25;wait:4;swipe:50,430,245,430,400;",
+            "wait-colors:initial-home,20,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;",
+            "mark;tap:274,326,100;wait-colors:settings,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;",
+            "capture:settings;tap:180,361,100;wait-colors:general,20,109,203,000000,35,59,374,000000,35,279,596,000000,35;",
+            "capture:general;mark;home;wait-colors:home,12,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;",
+            "capture:home;tap:274,326,100;wait-colors:reopen,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;capture:next"
+        ),
+        evidence: Evidence::SettingsHandoff,
     },
     Scenario {
         name: "game",
@@ -543,6 +558,21 @@ fn verify_scenario(
             require(
                 returned.has_springboard() && home.difference(&returned, 60..920) < 0.12,
                 "Home did not return to SpringBoard",
+            )?;
+        }
+        Evidence::SettingsHandoff => {
+            let settings = take("settings")?;
+            let general = take("general")?;
+            let home = take("home")?;
+            let next = take("next")?;
+            require(
+                settings.difference(&general, 60..920) > 0.12,
+                "the first tap did not open General",
+            )?;
+            require(home.has_springboard(), "Home did not restore SpringBoard")?;
+            require(
+                settings.difference(&next, 60..920) < 0.12,
+                "the first tap after Home did not reopen Settings",
             )?;
         }
         Evidence::ShortcutHandoff => {

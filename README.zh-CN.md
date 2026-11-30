@@ -8,11 +8,11 @@ PortQuarry 在现代 iPhone、iPad 和 Android 手机上运行原版 iPhone 4 �
 
 | iPhone 和 iPad | Android |
 | --- | --- |
-| **[下载 iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.4/PortQuarry-0.2.4-iOS-arm64-unsigned.ipa)** | **[下载 Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.4/PortQuarry-0.2.4-Android-arm64.apk)** |
+| **[下载 iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-iOS-arm64-unsigned.ipa)** | **[下载 Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-Android-arm64.apk)** |
 | 支持 arm64 设备上的 iOS 17 及以上系统。侧载前需签名。 | 支持 arm64 设备上的 Android 7 及以上系统。下载后打开已签名的 APK 安装。 |
 | [iOS 安装步骤](#iphone-和-ipad-安装步骤) | [Android 安装步骤](#android-安装步骤) |
 
-[发布说明与校验值](https://github.com/atomsprout/portquarry/releases/tag/v0.2.4) · [所有版本](https://github.com/atomsprout/portquarry/releases) · [项目网站](https://atomsprout.com/portquarry/)
+[发布说明与校验值](https://github.com/atomsprout/portquarry/releases/tag/v0.2.5) · [所有版本](https://github.com/atomsprout/portquarry/releases) · [项目网站](https://atomsprout.com/portquarry/)
 
 ### iPhone 和 iPad 安装步骤
 

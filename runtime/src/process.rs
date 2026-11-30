@@ -444,6 +444,15 @@ impl Process {
         self.mach.workspace_application_active()
     }
 
+    pub fn uikit_blocks_interaction(&self) -> bool {
+        self.window_server_started && crate::uikit::blocks_interaction(&self.cpu)
+    }
+
+    fn can_capture_uikit(&self) -> bool {
+        self.input.drained(&self.mach)
+            && (self.info.process_name() != b"Preferences" || !self.uikit_blocks_interaction())
+    }
+
     pub fn open_workspace_application(
         &mut self,
         stderr: &mut dyn Write,
@@ -769,7 +778,7 @@ impl Process {
             }
             // The bitmap hook is a Thumb NOP. Resume at the following instruction to close the context.
             self.cpu.st.r[15] += 2;
-            if !self.input.drained(&self.mach) {
+            if !self.can_capture_uikit() {
                 continue;
             }
             let stride = self.cpu.st.r[7];
@@ -1167,11 +1176,11 @@ impl Process {
                         address == observer.address + crate::uikit::OBSERVER_ENTRY
                     })
                 {
-                    if self.input.drained(&self.mach) {
+                    if self.can_capture_uikit() {
                         self.cpu.skip_break = true;
                     } else {
-                        // This capture would be dropped at BITMAP_READY. Let UIKit process input
-                        // before it spends time rendering all the windows into a host-visible frame.
+                        // Let UIKit handle queued events and finish its interaction-blocking
+                        // transitions before it rasterizes a host-visible capture.
                         self.return_from_break(0);
                     }
                     continue;

@@ -10,7 +10,8 @@
 //! would and continue at the instruction after it.
 
 use crate::cpu::Cpu;
-use crate::mem::Fault;
+use crate::mem::{Fault, CODE, PAGE_SHIFT, PROT_R, PROT_W, WATCH};
+use std::ops::Range;
 
 pub const SPAN_NEAREST: u32 = 1;
 pub const SPAN_BILINEAR_OPAQUE: u32 = 2;
@@ -29,7 +30,9 @@ pub const GRAY_BILINEAR: u32 = 14;
 pub const SYSTEM_SOUND_SILENT: u32 = 15;
 pub const SYSTEM_SOUND_UNAVAILABLE: u32 = 16;
 pub const SYSTEM_SOUND_CREATE_UNAVAILABLE: u32 = 17;
-pub const LAST: u32 = SYSTEM_SOUND_CREATE_UNAVAILABLE;
+pub const BITMAP_ARGB: u32 = 18;
+pub const BITMAP_RGB: u32 = 19;
+pub const LAST: u32 = BITMAP_RGB;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -59,6 +62,8 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         ROW_END => return row_end(cpu).ok().flatten(),
         MODULATE => return modulate(cpu).ok().flatten(),
         GRAY_BILINEAR => return gray_bilinear(cpu).ok().flatten(),
+        BITMAP_ARGB => return bitmap_draw::<false>(cpu).ok().flatten(),
+        BITMAP_RGB => return bitmap_draw::<true>(cpu).ok().flatten(),
         SYSTEM_SOUND_SILENT => {
             cpu.st.r[0] = 0;
             return Some(Next::Return);
@@ -100,6 +105,255 @@ fn odd_opaque(word: u32) -> u32 {
 #[inline(always)]
 fn odd(word: u32) -> u32 {
     word >> 8 & 0x00ff_00ff
+}
+
+#[inline(always)]
+fn bitmap_scale(word: u32, factor: u32) -> u32 {
+    let pair = |channels: u32| {
+        let product = channels * factor;
+        even((product + even(product >> 8) + 0x0001_0001) >> 8)
+    };
+    pair(even(word)) | pair(odd(word)) << 8
+}
+
+fn bitmap_range(start: i64, end: i64) -> Option<Range<u64>> {
+    (0 <= start && start < end && end <= 1i64 << 32).then_some(start as u64..end as u64)
+}
+
+fn bitmap_access(cpu: &Cpu, range: &Range<u64>, access: usize) -> bool {
+    let first = range.start >> PAGE_SHIFT;
+    let last = (range.end - 1) >> PAGE_SHIFT;
+    let mask = access | WATCH | if access & PROT_W != 0 { CODE } else { 0 };
+    (first..=last).all(|page| cpu.mem.entry(page as usize) & mask == access)
+}
+
+fn bitmap_overlaps(a: &Range<u64>, b: &Range<u64>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+// Shared lookup tables in the iPhone3,1 10A403 CoreGraphics text segment.
+const BITMAP_MASKS: u32 = 0x32dc_45f0;
+const BITMAP_VERTICAL_WEIGHTS: u32 = 0x32dc_4630;
+
+#[derive(Clone, Copy)]
+struct BitmapSample {
+    offset: i64,
+    neighbor: i64,
+    shift: u32,
+    mask: u32,
+}
+
+impl BitmapSample {
+    fn new(cpu: &mut Cpu, offset: i64, step: i64, weight: u32) -> Result<Self, Fault> {
+        let shift = weight & 7;
+        let neighbor = if shift == 0 {
+            0
+        } else if weight & 8 == 0 {
+            step
+        } else {
+            -step
+        };
+        let mask = if shift == 0 {
+            0
+        } else {
+            cpu.mem.read32(BITMAP_MASKS + shift * 4)?
+        };
+        Ok(Self {
+            offset,
+            neighbor,
+            shift,
+            mask,
+        })
+    }
+
+    #[inline(always)]
+    fn mix(self, base: u32, next: u32) -> u32 {
+        base.wrapping_add((next & self.mask) >> self.shift)
+            .wrapping_sub((base & self.mask) >> self.shift)
+    }
+}
+
+fn bitmap_extents(samples: &[BitmapSample]) -> (i64, i64) {
+    samples
+        .iter()
+        .fold((i64::MAX, i64::MIN), |(min, max), sample| {
+            (
+                min.min(sample.offset + sample.neighbor.min(0)),
+                max.max(sample.offset + sample.neighbor.max(0)),
+            )
+        })
+}
+
+#[inline(always)]
+fn bitmap_pixel<const RGB: bool>(cpu: &mut Cpu, address: i64) -> Result<u32, Fault> {
+    let address = address as u32;
+    if RGB {
+        let r = cpu.mem.read8(address)?;
+        let g = cpu.mem.read8(address + 1)?;
+        let b = cpu.mem.read8(address + 2)?;
+        Ok(u32::from_be_bytes([r, g, b, 0]))
+    } else {
+        cpu.mem.read32(address)
+    }
+}
+
+/// CoreGraphics has clipped the destination and prepared the horizontal sample offsets.
+/// Its RGB and ARGB routines use the same geometry, interpolation and opacity arithmetic.
+fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let [image, draw, x, y] = std::array::from_fn(|index| cpu.st.r[index]);
+    let sp = cpu.st.r[13];
+    let width = cpu.mem.read32(sp)?;
+    let height = cpu.mem.read32(sp.wrapping_add(4))?;
+    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+        return Ok(None);
+    }
+
+    let filtered = cpu.mem.read32(image.wrapping_add(0x64))? != 0;
+    let copy = cpu.mem.read32(draw)? == 1;
+    let opacity = u32::from(cpu.mem.read8(draw.wrapping_add(8))?);
+    let output = cpu.mem.read32(draw.wrapping_add(0xc))?;
+    let pitch = cpu.mem.read32(draw.wrapping_add(0x10))?;
+    let y_origin = cpu.mem.read32(draw.wrapping_add(0x18))?;
+    let y_shift = cpu.mem.read32(draw.wrapping_add(0x20))?;
+    let y_step = cpu.mem.read32(draw.wrapping_add(0x28))?;
+    let stride = i64::from(cpu.mem.read32(draw.wrapping_add(0x40))? as i32);
+    let columns = cpu.mem.read32(draw.wrapping_add(0x44))?;
+    let input = cpu.mem.read32(image.wrapping_add(0x1c))?;
+    let alpha = if RGB || cpu.mem.read32(image.wrapping_add(0x20))? == 0 {
+        0xff00_0000
+    } else {
+        0
+    };
+    if y_shift > 31 || pitch < width || pitch > 16384 {
+        return Ok(None);
+    }
+
+    let first_y = i64::from(y_origin.wrapping_add(y.wrapping_mul(y_step)) as i32);
+    let y_step = i64::from(y_step as i32);
+    let last_y = first_y + i64::from(height - 1) * y_step;
+    if i32::try_from(last_y).is_err() {
+        return Ok(None);
+    }
+    let (y_min, y_max, x_step) = if filtered {
+        (
+            cpu.mem.read32(draw.wrapping_add(0x30))? as i32,
+            cpu.mem.read32(draw.wrapping_add(0x38))? as i32,
+            i64::from(cpu.mem.read32(draw.wrapping_add(0x3c))? as i32),
+        )
+    } else {
+        (0, 0, 0)
+    };
+    let mut rows = Vec::with_capacity(height as usize);
+    for row in 0..height {
+        let v = (first_y + i64::from(row) * y_step) as i32;
+        let weight = if filtered && (v.wrapping_sub(y_min) | y_max.wrapping_sub(v)) >= 0 {
+            let fraction = if y_shift < 4 {
+                0
+            } else {
+                (v as u32 >> (y_shift - 4)) & 15
+            };
+            u32::from(cpu.mem.read8(BITMAP_VERTICAL_WEIGHTS + fraction)?)
+        } else {
+            0
+        };
+        rows.push(BitmapSample::new(
+            cpu,
+            i64::from(v >> y_shift) * stride,
+            stride,
+            weight,
+        )?);
+    }
+    let column_start = i64::from(columns) + i64::from(x as i32) * 4;
+    let Some(column_range) = bitmap_range(column_start, column_start + i64::from(width) * 4) else {
+        return Ok(None);
+    };
+    if !bitmap_access(cpu, &column_range, PROT_R) {
+        return Ok(None);
+    }
+    let mut samples = Vec::with_capacity(width as usize);
+    for index in 0..width {
+        let column = cpu.mem.read32(column_start as u32 + index * 4)?;
+        let weight = if filtered { column & 15 } else { 0 };
+        samples.push(BitmapSample::new(
+            cpu,
+            i64::from(column as i32 >> 4),
+            x_step,
+            weight,
+        )?);
+    }
+
+    let (top, bottom) = bitmap_extents(&rows);
+    let (left, right) = bitmap_extents(&samples);
+    let input_start = i64::from(input) + top + left;
+    let input_end = i64::from(input) + bottom + right + if RGB { 3 } else { 4 };
+    let output_end =
+        i64::from(output) + (i64::from(height - 1) * i64::from(pitch) + i64::from(width)) * 4;
+    let (Some(input_range), Some(output_range), Some(stack)) = (
+        bitmap_range(input_start, input_end),
+        bitmap_range(i64::from(output), output_end),
+        bitmap_range(
+            i64::from(sp) - if RGB { 0x88 } else { 0x7c },
+            i64::from(sp) + 8,
+        ),
+    ) else {
+        return Ok(None);
+    };
+    // Decline before changing pixels if the operation can fault or if arguments alias output.
+    if !bitmap_access(cpu, &input_range, PROT_R)
+        || !bitmap_access(cpu, &output_range, PROT_R | PROT_W)
+        || [&input_range, &column_range, &stack]
+            .into_iter()
+            .any(|range| bitmap_overlaps(range, &output_range))
+        || bitmap_overlaps(&input_range, &stack)
+        || bitmap_overlaps(&column_range, &stack)
+        || [
+            u64::from(image)..u64::from(image) + 0x68,
+            u64::from(draw)..u64::from(draw) + 0x48,
+        ]
+        .iter()
+        .any(|range| bitmap_overlaps(range, &output_range) || bitmap_overlaps(range, &stack))
+    {
+        return Ok(None);
+    }
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let source = i64::from(input) + row.offset;
+        let mut target = output + index as u32 * pitch * 4;
+        for &column in &samples {
+            let sample = |cpu: &mut Cpu, address| {
+                let base = bitmap_pixel::<RGB>(cpu, address)?;
+                if row.shift == 0 {
+                    Ok(base)
+                } else {
+                    Ok(row.mix(base, bitmap_pixel::<RGB>(cpu, address + row.neighbor)?))
+                }
+            };
+            let address = source + column.offset;
+            let mut pixel = sample(cpu, address)?;
+            if column.shift != 0 {
+                pixel = column.mix(pixel, sample(cpu, address + column.neighbor)?);
+            }
+            if RGB {
+                pixel >>= 8;
+            }
+            pixel |= alpha;
+            if opacity != 255 {
+                pixel = pixel.wrapping_sub(bitmap_scale(pixel, 255 - opacity));
+            }
+            let pixel_alpha = pixel >> 24;
+            if copy || pixel_alpha == 255 {
+                cpu.mem.write32(target, pixel)?;
+            } else if pixel_alpha != 0 {
+                let below = cpu.mem.read32(target)?;
+                cpu.mem.write32(
+                    target,
+                    pixel.wrapping_add(bitmap_scale(below, 255 - pixel_alpha)),
+                )?;
+            }
+            target = target.wrapping_add(4);
+        }
+    }
+    Ok(Some(Next::Return))
 }
 
 #[derive(Clone, Copy)]

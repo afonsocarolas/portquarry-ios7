@@ -17,6 +17,8 @@ pub struct GuestSession {
     frames: FrameSource,
     home: bool,
     returning_home: Option<Instant>,
+    // SpringBoard can draw the icons before UIKit accepts the next touch.
+    settling_home: bool,
     home_frame: Option<DisplayFrame>,
     present_home_frame: bool,
     pending_shortcut: Option<Shortcut>,
@@ -189,6 +191,7 @@ impl GuestSession {
             _bundles: bundles,
             home,
             returning_home: None,
+            settling_home: false,
             home_frame: None,
             present_home_frame: false,
             pending_shortcut: None,
@@ -279,6 +282,7 @@ impl GuestSession {
             app.process.set_sound(false);
             self.process.press_home_button(app.snapshot.take());
             self.returning_home = Some(Instant::now() + Duration::from_secs(10));
+            self.settling_home = true;
         }
         Ok(true)
     }
@@ -333,18 +337,16 @@ impl GuestSession {
                 }
             }
         }
-        if std::mem::take(&mut self.present_home_frame) {
+        if std::mem::take(&mut self.present_home_frame) && !self.settling_home {
             if let Some(frame) = &self.home_frame {
                 return Ok(Some(frame.clone()));
             }
         }
         let budget = if self.home { HOME_BUDGET } else { GUEST_BUDGET };
-        let rendering_app = self.foreground.is_some() && self.returning_home.is_none();
-        let rendering_home = self.home && self.foreground.is_none();
-        let output = if let Some(deadline) = self.returning_home {
-            let frame = self
-                .process
-                .run_to_display_frame(budget, timeout, stdout, stderr, false);
+        if let Some(deadline) = self.returning_home {
+            // The desktop may draw before it has handled the Home event. Keep the last
+            // app frame on screen until SpringBoard has accepted the workspace handoff.
+            self.process.advance_workspace(budget, timeout, stdout, stderr)?;
             if !self.process.workspace_application_active() {
                 self.foreground = None;
                 self.returning_home = None;
@@ -353,8 +355,11 @@ impl GuestSession {
                 self.foreground = None;
                 self.returning_home = None;
             }
-            frame
-        } else if let Some(app) = self.foreground.as_mut() {
+            return Ok(None);
+        }
+        let rendering_app = self.foreground.is_some();
+        let rendering_home = self.home && self.foreground.is_none();
+        let output = if let Some(app) = self.foreground.as_mut() {
             // SpringBoard's deactivation reply can arrive before its animation has run.
             // Keep advancing that transition behind a shortcut opened during the handoff.
             if app.keep_workspace_running || (!app.shortcut && app.startup_remaining.is_none()) {
@@ -438,6 +443,10 @@ impl GuestSession {
                         app.snapshot = Some(frame.clone());
                     }
                 } else if rendering_home && self.foreground.is_none() {
+                    if self.settling_home && self.process.uikit_blocks_interaction() {
+                        return Ok(None);
+                    }
+                    self.settling_home = false;
                     self.home_frame = Some(frame.clone());
                 }
                 Ok(Some(frame))
