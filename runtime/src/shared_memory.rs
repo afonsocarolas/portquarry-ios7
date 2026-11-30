@@ -1,0 +1,239 @@
+use crate::bsd::{errno, EINVAL, ENOENT, ENOMEM};
+use crate::vm::MEMORY_SIZE;
+use pqcpu::mem::PAGE_SIZE;
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+use std::ptr::{self, NonNull};
+use std::rc::Rc;
+
+const EEXIST: u32 = 17;
+const ENAMETOOLONG: u32 = 63;
+const EFBIG: u32 = 27;
+const O_RDWR: u32 = 2;
+const O_CREAT: u32 = 0x200;
+const O_TRUNC: u32 = 0x400;
+const O_EXCL: u32 = 0x800;
+
+/// Host storage for a Darwin object. All guest aliases use the same aligned pages.
+pub(crate) struct Backing {
+    address: NonNull<u8>,
+    length: u32,
+    capacity: usize,
+}
+
+impl Backing {
+    fn allocate(length: u64) -> Result<Self, u32> {
+        if length == 0 {
+            return Err(EINVAL);
+        }
+        if length > u64::from(MEMORY_SIZE) {
+            return Err(EFBIG);
+        }
+        let capacity = (length as usize).next_multiple_of(PAGE_SIZE as usize);
+        let address = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                capacity,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_ANONYMOUS | libc::MAP_SHARED,
+                -1,
+                0,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(errno(std::io::Error::last_os_error()));
+        }
+        let Some(address) = NonNull::new(address.cast()) else {
+            unsafe { libc::munmap(address, capacity) };
+            return Err(ENOMEM);
+        };
+        Ok(Self {
+            address,
+            length: length as u32,
+            capacity,
+        })
+    }
+
+    pub(crate) fn new_with_contents(bytes: &[u8]) -> Result<Rc<Self>, u32> {
+        let backing = Self::allocate(bytes.len() as u64)?;
+        // A new allocation has no guest aliases yet.
+        unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), backing.address.as_ptr(), bytes.len()) };
+        Ok(Rc::new(backing))
+    }
+
+    pub(crate) fn pointer_to_view(&self, offset: u64, rounded_size: u64) -> Result<*mut u8, u32> {
+        let page = u64::from(PAGE_SIZE);
+        if rounded_size == 0
+            || !offset.is_multiple_of(page)
+            || !rounded_size.is_multiple_of(page)
+            || offset
+                .checked_add(rounded_size)
+                .is_none_or(|end| end > self.capacity as u64)
+        {
+            return Err(EINVAL);
+        }
+        // The VM retains an Rc until the last guest alias of this view is unmapped.
+        Ok(unsafe { self.address.as_ptr().add(offset as usize) })
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        let mut bytes = vec![0; self.length as usize];
+        // The runtime serves this on the guest's execution thread with the CPU stopped.
+        unsafe { ptr::copy_nonoverlapping(self.address.as_ptr(), bytes.as_mut_ptr(), bytes.len()) };
+        bytes
+    }
+}
+
+impl Drop for Backing {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.address.as_ptr().cast(), self.capacity) };
+    }
+}
+
+#[derive(Default)]
+struct Object(OnceCell<Rc<Backing>>);
+
+pub(crate) struct Descriptor {
+    object: Rc<Object>,
+    pub(crate) writable: bool,
+}
+
+impl Descriptor {
+    pub(crate) fn identity(&self) -> usize {
+        Rc::as_ptr(&self.object) as usize
+    }
+
+    pub(crate) fn truncate(&self, length: u64) -> Result<u32, u32> {
+        if !self.writable || self.object.0.get().is_some() {
+            return Err(EINVAL);
+        }
+        let backing = Rc::new(Backing::allocate(length)?);
+        self.object.0.set(backing).map_err(|_| EINVAL)?;
+        Ok(0)
+    }
+
+    pub(crate) fn backing(&self) -> Result<Rc<Backing>, u32> {
+        self.object.0.get().cloned().ok_or(EINVAL)
+    }
+
+    pub(crate) fn length(&self) -> u32 {
+        self.object.0.get().map_or(0, |backing| backing.length)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct SharedMemory {
+    objects: BTreeMap<Vec<u8>, Rc<Object>>,
+}
+
+impl SharedMemory {
+    pub(crate) fn open(&mut self, name: Vec<u8>, flags: u32) -> Result<Descriptor, u32> {
+        check_name(&name)?;
+        if flags & !(O_CREAT | O_TRUNC | O_EXCL | 3) != 0 || !matches!(flags & 3, 0 | O_RDWR) {
+            return Err(EINVAL);
+        }
+        let object = match self.objects.entry(name) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                if flags & (O_CREAT | O_EXCL) == (O_CREAT | O_EXCL) {
+                    return Err(EEXIST);
+                }
+                if flags & O_TRUNC != 0 && entry.get().0.get().is_some() {
+                    return Err(EINVAL);
+                }
+                Rc::clone(entry.get())
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                if flags & O_CREAT == 0 {
+                    return Err(ENOENT);
+                }
+                Rc::clone(entry.insert(Rc::new(Object::default())))
+            }
+        };
+        Ok(Descriptor {
+            object,
+            writable: flags & O_RDWR != 0,
+        })
+    }
+
+    pub(crate) fn unlink(&mut self, name: &[u8]) -> Result<u32, u32> {
+        check_name(name)?;
+        self.objects.remove(name).map(|_| 0).ok_or(ENOENT)
+    }
+
+    pub(crate) fn seed(&mut self, name: &[u8], bytes: &[u8]) -> Result<(), u32> {
+        check_name(name)?;
+        match self.objects.entry(name.to_vec()) {
+            std::collections::btree_map::Entry::Occupied(_) => Err(EEXIST),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let backing = Backing::new_with_contents(bytes)?;
+                entry.insert(Rc::new(Object(OnceCell::from(backing))));
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn snapshot(&self, name: &[u8]) -> Option<Vec<u8>> {
+        Some(self.objects.get(name)?.0.get()?.snapshot())
+    }
+}
+
+fn check_name(name: &[u8]) -> Result<(), u32> {
+    if name.is_empty() || name.contains(&0) {
+        return Err(EINVAL);
+    }
+    if name.len() > 31 {
+        return Err(ENAMETOOLONG);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::Vm;
+    use pqcpu::mem::Memory;
+
+    #[test]
+    fn aliases_survive_unlink_close_and_partial_unmap() {
+        let mut objects = SharedMemory::default();
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        let writer = objects
+            .open(b"/status".to_vec(), O_CREAT | O_EXCL | O_RDWR)
+            .unwrap();
+        let reader = objects.open(b"/status".to_vec(), 0).unwrap();
+        assert_eq!(reader.length(), 0);
+        assert_eq!(reader.truncate(1), Err(EINVAL));
+        let length = PAGE_SIZE * 3;
+        writer.truncate(u64::from(length)).unwrap();
+        assert_eq!(reader.length(), length);
+        let write = vm
+            .map_shared(&mut memory, writer.backing().unwrap(), 0, length, 3, 3)
+            .unwrap();
+        let read = vm
+            .map_shared(&mut memory, reader.backing().unwrap(), 0, length, 1, 1)
+            .unwrap();
+        assert_eq!(vm.protect(&mut memory, read, PAGE_SIZE, 3), Err(13));
+        assert!(memory.write_raw(write + 2 * PAGE_SIZE, b"abc"));
+        assert_eq!(
+            &objects.snapshot(b"/status").unwrap()[2 * PAGE_SIZE as usize..][..3],
+            b"abc"
+        );
+        objects.unlink(b"/status").unwrap();
+        drop(writer);
+        drop(reader);
+        assert!(matches!(objects.open(b"/status".to_vec(), 0), Err(ENOENT)));
+        objects.seed(b"/status", b"new").unwrap();
+        vm.deallocate(&mut memory, write, length).unwrap();
+        vm.deallocate(&mut memory, read + PAGE_SIZE, PAGE_SIZE)
+            .unwrap();
+        let mut output = [0; 3];
+        assert!(!memory.read_raw(read + PAGE_SIZE, &mut output));
+        assert!(memory.read_raw(read + 2 * PAGE_SIZE, &mut output));
+        assert_eq!(&output, b"abc");
+        assert_eq!(objects.snapshot(b"/status").unwrap(), b"new");
+        vm.deallocate(&mut memory, read, PAGE_SIZE).unwrap();
+        vm.deallocate(&mut memory, read + 2 * PAGE_SIZE, PAGE_SIZE)
+            .unwrap();
+    }
+}

@@ -1,5 +1,6 @@
 use crate::macho::{word, Image};
 use pqcpu::mem::{Memory, PAGE_SIZE};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -10,6 +11,8 @@ use std::ptr::NonNull;
 
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const CACHE_PATH: &str = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7";
+const BOARD_PROFILE: &str = "/System/Library/CoreServices/SpringBoard.app/N90AP.plist";
+pub(crate) const CAPABILITIES: &[u8] = b"GSCapabilities";
 
 pub struct Firmware {
     root: PathBuf,
@@ -51,6 +54,80 @@ impl Firmware {
 
     pub fn executable(&self, path: &Path) -> io::Result<Image> {
         Image::read(&self.resolve(path)?)
+    }
+
+    pub(crate) fn board_capabilities(&self) -> io::Result<Vec<u8>> {
+        let board = plist::Value::from_file(self.resolve(Path::new(BOARD_PROFILE))?)
+            .map_err(io::Error::other)?;
+        let mut capabilities = board
+            .as_dictionary()
+            .and_then(|board| board.get("capabilities"))
+            .and_then(plist::Value::as_dictionary)
+            .cloned()
+            .ok_or_else(|| io::Error::other("invalid iPhone 4 board capabilities"))?;
+        let root = Path::new("/Applications");
+        let mut identifiers = BTreeSet::new();
+        for item in self.resolve(root)?.read_dir()?.flatten() {
+            let bundle = root.join(item.file_name());
+            if bundle.extension() != Some(OsStr::new("app")) {
+                continue;
+            }
+            let Ok(info) = self.resolve(&bundle.join("Info.plist")) else {
+                continue;
+            };
+            let Ok(info) = plist::Value::from_file(info) else {
+                continue;
+            };
+            let Some(info) = info.as_dictionary() else {
+                continue;
+            };
+            if let (Some(identifier), Some(executable)) = (
+                info.get("CFBundleIdentifier")
+                    .and_then(plist::Value::as_string),
+                info.get("CFBundleExecutable")
+                    .and_then(plist::Value::as_string),
+            ) {
+                if Path::new(executable).file_name() == Some(OsStr::new(executable))
+                    && self
+                        .resolve(&bundle.join(executable))
+                        .is_ok_and(|path| path.is_file())
+                {
+                    identifiers.insert(identifier.to_owned());
+                }
+            }
+        }
+        let dimensions: plist::Dictionary = [
+            (
+                "main-screen-width".to_owned(),
+                plist::Value::Integer(640u32.into()),
+            ),
+            (
+                "main-screen-height".to_owned(),
+                plist::Value::Integer(960u32.into()),
+            ),
+            ("main-screen-scale".to_owned(), plist::Value::Real(2.0)),
+            (
+                "main-screen-orientation".to_owned(),
+                plist::Value::Real(0.0),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        capabilities.insert(
+            "screen-dimensions".to_owned(),
+            plist::Value::Dictionary(dimensions),
+        );
+        capabilities.insert(
+            "application-display-identifiers".to_owned(),
+            plist::Value::Array(identifiers.into_iter().map(plist::Value::String).collect()),
+        );
+        let mut bytes = vec![0; 4];
+        plist::Value::Dictionary(capabilities)
+            .to_writer_binary(&mut bytes)
+            .map_err(io::Error::other)?;
+        let length = u32::try_from(bytes.len() - 4).map_err(io::Error::other)?;
+        bytes[..4].copy_from_slice(&length.to_le_bytes());
+        Ok(bytes)
     }
 
     pub(crate) fn bootstrap(&self, program: &[u8]) -> (Vec<Vec<u8>>, Option<Vec<u8>>) {

@@ -1,8 +1,8 @@
-use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOSYS, MAX_IO};
+use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOSYS, ENOTSUP, MAX_IO};
 use crate::events;
-use crate::firmware::{Firmware, SharedCache};
-use crate::mach::Mach;
-use crate::macho::{FileType, Image};
+use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
+use crate::mach::{Mach, MessageResult};
+use crate::macho::{word, FileType, Image};
 use crate::process_info::ProcessInfo;
 use crate::semaphore;
 use crate::threads::{Action, Scheduler};
@@ -11,6 +11,7 @@ use pqcpu::cpu::{Cpu, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::time::Instant;
 
@@ -26,7 +27,6 @@ pub struct Process {
     cpu: Cpu,
     mach: Mach,
     files: Files,
-    started: Instant,
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
     scheduler: Scheduler,
@@ -86,21 +86,54 @@ impl Process {
                 .as_ref()
                 .is_some_and(|version| version.commpage == 0xffff1000),
         );
+        let standalone = args
+            .windows(2)
+            .any(|pair| pair == [b"-RegisterForSystemEvents".as_slice(), b"YES"]);
         if let Some(firmware) = &firmware {
-            let (services, prefix) = firmware.bootstrap(args[0]);
+            let (mut services, prefix) = firmware.bootstrap(args[0]);
+            if standalone {
+                services.extend(
+                    [
+                        b"com.apple.CARenderServer".as_slice(),
+                        b"com.apple.UIKit.statusbarserver",
+                        b"PurpleSystemEventPort",
+                    ]
+                    .into_iter()
+                    .map(<[u8]>::to_vec),
+                );
+            }
             mach.declare_services(services, prefix);
+        }
+        let mut files = Files::default();
+        if let Some(firmware) = &firmware {
+            if firmware.commpage == 0xffff1000
+                && (args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
+                    || standalone)
+            {
+                files
+                    .shared
+                    .seed(CAPABILITIES, &firmware.board_capabilities()?)
+                    .map_err(shared_error)?;
+            }
         }
         Ok(Self {
             cpu,
             mach,
-            files: Files::default(),
-            started: Instant::now(),
+            files,
             firmware,
             cache: None,
             scheduler,
             vm: Vm::default(),
             info: ProcessInfo::new(PID, args[0]),
         })
+    }
+
+    pub fn seed_shared_memory(&mut self, name: &[u8], bytes: &[u8]) -> io::Result<()> {
+        self.files.shared.seed(name, bytes).map_err(shared_error)
+    }
+
+    pub fn shared_memory_snapshot(&self, name: &[u8]) -> Option<Vec<u8>> {
+        self.files.shared.snapshot(name)
     }
 
     pub fn run(
@@ -115,12 +148,11 @@ impl Process {
         loop {
             self.resume_waiters();
             let remaining = limit - (self.cpu.executed - start);
-            let quantum =
-                if self.scheduler.has_runnable() || self.scheduler.earliest_deadline().is_some() {
-                    remaining.min(THREAD_QUANTUM)
-                } else {
-                    remaining
-                };
+            let quantum = if self.scheduler.has_runnable() || self.next_deadline().is_some() {
+                remaining.min(THREAD_QUANTUM)
+            } else {
+                remaining
+            };
             let stop = self
                 .cpu
                 .run(quantum, stop_at.map_or(u32::MAX, |entry| entry & !1));
@@ -183,7 +215,7 @@ impl Process {
             }
             let number = registers[12] as i32;
             if number == -3 {
-                let nanoseconds = self.started.elapsed().as_nanos() as u64;
+                let nanoseconds = self.mach.monotonic_ticks();
                 self.cpu.st.r[0] = nanoseconds as u32;
                 self.cpu.st.r[1] = (nanoseconds >> 32) as u32;
                 continue;
@@ -202,6 +234,15 @@ impl Process {
                         number,
                         registers[..4].try_into().unwrap(),
                     )
+                } else if number == -31 {
+                    match self.mach.message(
+                        registers[..6].try_into().unwrap(),
+                        &mut self.cpu.mem,
+                        &mut self.vm,
+                    ) {
+                        MessageResult::Complete(status) => (status, Action::Continue),
+                        MessageResult::Pending(wait) => (0, Action::WaitMach(wait)),
+                    }
                 } else {
                     let result = self
                         .mach
@@ -247,7 +288,9 @@ impl Process {
                 3 | 396 => self
                     .files
                     .read(&mut self.cpu.mem, args[0], args[1], args[2]),
-                4 | 397 => self.write_console(args, stdout, stderr),
+                4 | 121 | 397 | 412 => {
+                    self.write_console(args, matches!(number, 121 | 412), stdout, stderr)
+                }
                 5 | 398 => self
                     .files
                     .open(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
@@ -256,6 +299,13 @@ impl Process {
                 24 | 25 | 43 | 47 => Ok(501), // Guest mobile user and group.
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
+                58 => bsd::readlink(
+                    &mut self.cpu.mem,
+                    self.firmware.as_ref(),
+                    args[0],
+                    args[1],
+                    args[2],
+                ),
                 73 => self.vm.deallocate(&mut self.cpu.mem, args[0], args[1]),
                 74 => self
                     .vm
@@ -268,6 +318,12 @@ impl Process {
                     }
                 }
                 116 => self.gettimeofday(args[0], args[1]),
+                131 => self.files.flock(args[0], args[1]).map(|ticket| {
+                    if let Some(ticket) = ticket {
+                        action = Action::WaitLock(ticket);
+                    }
+                    0
+                }),
                 194 => bsd::getrlimit(&mut self.cpu.mem, args[0], args[1], STACK_SIZE),
                 196 | 344 => self.files.getdirentries(
                     &mut self.cpu.mem,
@@ -283,13 +339,37 @@ impl Process {
                         args[3] & 0x10 != 0,
                     )
                 }
+                197 => match args.try_into() {
+                    Ok(args) => self.files.mmap_file(&mut self.cpu.mem, &mut self.vm, args),
+                    Err(_) => Err(EINVAL),
+                },
+                199 => {
+                    let offset = u64::from(args[1]) | (u64::from(args[2]) << 32);
+                    self.files
+                        .seek(args[0], offset as i64, args[3])
+                        .map(|position| {
+                            self.cpu.st.r[1] = (position >> 32) as u32;
+                            position as u32
+                        })
+                }
+                201 => self
+                    .files
+                    .ftruncate(args[0], u64::from(args[1]) | (u64::from(args[2]) << 32)),
                 202 => bsd::sysctl(
                     &mut self.cpu.mem,
                     self.firmware.as_ref(),
                     STACK_TOP,
                     args[..6].try_into().unwrap(),
                 ),
+                220 => bsd::getattrlist(
+                    &mut self.cpu.mem,
+                    self.firmware.as_ref(),
+                    args[..5].try_into().unwrap(),
+                ),
                 286 => Err(3), // ESRCH: this thread has no identity override.
+                266 => self.files.shm_open(&self.cpu.mem, args[0], args[1]),
+                267 => bsd::guest_path(&self.cpu.mem, args[0])
+                    .and_then(|name| self.files.shared.unlink(name.as_os_str().as_bytes())),
                 294 => self.shared_region(args[0])?,
                 301 | 302 => self
                     .scheduler
@@ -298,6 +378,16 @@ impl Process {
                         action = next;
                         result
                     }),
+                303..=305 | 312 => match args.try_into() {
+                    Ok(args) => self
+                        .scheduler
+                        .psynch_condition(number, args, &self.cpu.mem, registers[13])
+                        .map(|(result, next)| {
+                            action = next;
+                            result
+                        }),
+                    Err(_) => Err(EINVAL),
+                },
                 327 => Ok(0), // Credential changes are not exposed to the guest.
                 334 | 423 => match args.try_into() {
                     Ok(args) => {
@@ -349,6 +439,7 @@ impl Process {
                         .and_then(|timeout| {
                             self.files.kevent(
                                 &mut self.cpu.mem,
+                                &mut self.mach,
                                 args[0],
                                 [args[1], args[2], args[3], args[4], timeout],
                                 wide,
@@ -394,7 +485,8 @@ impl Process {
                 )?;
             }
             if action != Action::Continue && !self.switch_thread(action)? {
-                if action == Action::Terminate {
+                if action == Action::Terminate && !self.scheduler.has_waiters() && stop_at.is_none()
+                {
                     return Ok(0);
                 }
                 return Err(io::Error::other("no runnable guest thread"));
@@ -415,8 +507,7 @@ impl Process {
         {
             return Ok(true);
         }
-        while let Some(deadline) = self.scheduler.earliest_deadline() {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        loop {
             self.resume_waiters();
             if self
                 .scheduler
@@ -425,14 +516,30 @@ impl Process {
             {
                 return Ok(true);
             }
+            let Some(deadline) = self.next_deadline() else {
+                return Ok(false);
+            };
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
         }
-        Ok(false)
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        self.scheduler
+            .earliest_deadline()
+            .into_iter()
+            .chain(self.mach.timer_deadline())
+            .min()
     }
 
     fn resume_waiters(&mut self) {
-        self.scheduler.resume_semaphores(&self.mach);
+        self.mach.expire_timers();
         self.scheduler
-            .resume_events(&mut self.files, &mut self.cpu.mem);
+            .resume_mach(&mut self.mach, &mut self.cpu.mem);
+        self.scheduler.resume_semaphores(&self.mach);
+        self.scheduler.resume_file_locks(&mut self.files);
+        self.scheduler.resume_conditions();
+        self.scheduler
+            .resume_events(&mut self.files, &mut self.cpu.mem, &mut self.mach);
     }
 
     fn terminate_thread(
@@ -532,23 +639,47 @@ impl Process {
     fn write_console(
         &self,
         args: &[u32],
+        vectored: bool,
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
     ) -> Result<u32, u32> {
         let descriptor = args[0];
         if !matches!(descriptor, 1 | 2) {
-            return Err(EBADF);
+            return Err(if self.files.is_shared(descriptor) {
+                ENOTSUP
+            } else {
+                EBADF
+            });
         }
-        let count = args[2];
-        if count == 0 {
-            return Ok(0);
-        }
-        if count > MAX_IO {
-            return Err(EINVAL);
-        }
-        let mut bytes = vec![0; count as usize];
-        if !self.cpu.mem.read_raw(args[1], &mut bytes) {
-            return Err(EFAULT);
+        let (pointer, count) = (args[1], args[2]);
+        let mut bytes = Vec::new();
+        if vectored {
+            if !(1..=1024).contains(&count) {
+                return Err(EINVAL);
+            }
+            let mut vectors = vec![0; count as usize * 8];
+            if !self.cpu.mem.read_raw(pointer, &mut vectors) {
+                return Err(EFAULT);
+            }
+            for vector in vectors.as_chunks::<8>().0 {
+                let start = bytes.len();
+                let total = start + word(vector, 4) as usize;
+                if total > MAX_IO as usize {
+                    return Err(EINVAL);
+                }
+                bytes.resize(total, 0);
+                if !self.cpu.mem.read_raw(word(vector, 0), &mut bytes[start..]) {
+                    return Err(EFAULT);
+                }
+            }
+        } else {
+            if count > MAX_IO {
+                return Err(EINVAL);
+            }
+            bytes.resize(count as usize, 0);
+            if !self.cpu.mem.read_raw(pointer, &mut bytes) {
+                return Err(EFAULT);
+            }
         }
         let written = if descriptor == 1 {
             stdout.write(&bytes)
@@ -557,6 +688,12 @@ impl Process {
         };
         written.map(|written| written as u32).map_err(|_| EIO)
     }
+}
+
+fn shared_error(errno: u32) -> io::Error {
+    io::Error::other(format!(
+        "guest shared memory failed with Darwin errno {errno}"
+    ))
 }
 
 fn map_image(memory: &mut Memory, image: &Image) -> io::Result<()> {

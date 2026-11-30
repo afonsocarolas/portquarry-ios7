@@ -1,8 +1,11 @@
 //! The guest's 32-bit address space. These addresses are independent of the host page size.
 
 use crate::bsd::{EINVAL, ENOMEM};
+use crate::shared_memory::Backing;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::BTreeMap;
+use std::ops::Range;
+use std::rc::Rc;
 
 const START: u32 = 0x50000000;
 const END: u32 = 0x70000000;
@@ -12,6 +15,12 @@ pub(crate) const MEMORY_SIZE: u32 = 512 * 1024 * 1024;
 pub(crate) struct Vm {
     next: u32,
     maximum: BTreeMap<u32, u32>,
+    shared: Vec<SharedView>,
+}
+
+struct SharedView {
+    range: Range<u64>,
+    backing: Rc<Backing>,
 }
 
 impl Default for Vm {
@@ -19,6 +28,7 @@ impl Default for Vm {
         Self {
             next: START,
             maximum: BTreeMap::new(),
+            shared: Vec::new(),
         }
     }
 }
@@ -42,6 +52,21 @@ impl Vm {
         alignment: u64,
     ) -> Result<u32, u32> {
         let length = u64::from(size).next_multiple_of(PAGE);
+        let address = self.available_address(memory, length, minimum, alignment)?;
+        if !memory.map(address, length, protection) {
+            return Err(ENOMEM);
+        }
+        self.next = address + length as u32;
+        Ok(address)
+    }
+
+    fn available_address(
+        &self,
+        memory: &Memory,
+        length: u64,
+        minimum: u64,
+        alignment: u64,
+    ) -> Result<u32, u32> {
         if length == 0 {
             return Err(EINVAL);
         }
@@ -64,11 +89,38 @@ impl Vm {
             }
             start = align(u64::from(last) + 1)?;
         }
-        if start + length > u64::from(END) || !memory.map(start as u32, length, protection) {
+        if start + length > u64::from(END) {
             return Err(ENOMEM);
         }
-        self.next = (start + length) as u32;
         Ok(start as u32)
+    }
+
+    pub(crate) fn map_shared(
+        &mut self,
+        memory: &mut Memory,
+        backing: Rc<Backing>,
+        offset: u64,
+        size: u32,
+        protection: u32,
+        maximum: u32,
+    ) -> Result<u32, u32> {
+        if protection & !maximum != 0 || maximum & !7 != 0 {
+            return Err(13); // EACCES.
+        }
+        let length = u64::from(size).next_multiple_of(PAGE);
+        let pointer = backing.pointer_to_view(offset, length)?;
+        let address = self.available_address(memory, length, 0, PAGE)?;
+        if !memory.map_ptr(address, length, protection, pointer) {
+            return Err(ENOMEM);
+        }
+        self.next = address + length as u32;
+        let start = u64::from(address);
+        self.shared.push(SharedView {
+            range: start..start + length,
+            backing,
+        });
+        self.set_maximum(start..start + length, maximum);
+        Ok(address)
     }
 
     pub(crate) fn mach_map(
@@ -104,12 +156,8 @@ impl Vm {
             }
             start as u32
         };
-        if maximum != 7 {
-            let start = u64::from(mapped);
-            for page in (start..start + length).step_by(PAGE_SIZE as usize) {
-                self.maximum.insert(page as u32, maximum);
-            }
-        }
+        let start = u64::from(mapped);
+        self.set_maximum(start..start + length, maximum);
         Ok(mapped)
     }
 
@@ -171,7 +219,47 @@ impl Vm {
         }
         self.maximum
             .retain(|&page, _| page < address || u64::from(page) >= end);
+        self.unmap_shared(u64::from(address)..end);
         Ok(())
+    }
+
+    fn unmap_shared(&mut self, range: Range<u64>) {
+        let mut tails = Vec::new();
+        self.shared.retain_mut(|view| {
+            if range.end <= view.range.start || view.range.end <= range.start {
+                return true;
+            }
+            if range.start <= view.range.start {
+                if range.end >= view.range.end {
+                    return false;
+                }
+                view.range.start = range.end;
+                return true;
+            }
+            if range.end < view.range.end {
+                tails.push(SharedView {
+                    range: range.end..view.range.end,
+                    backing: Rc::clone(&view.backing),
+                });
+            }
+            view.range.end = range.start;
+            true
+        });
+        self.shared.extend(tails);
+    }
+
+    pub(crate) fn restrict_mapping(&mut self, address: u32, size: u32, maximum: u32) {
+        let start = u64::from(address);
+        let length = u64::from(size).next_multiple_of(PAGE);
+        self.set_maximum(start..start + length, maximum);
+    }
+
+    fn set_maximum(&mut self, range: Range<u64>, maximum: u32) {
+        if maximum != 7 {
+            for page in range.step_by(PAGE_SIZE as usize) {
+                self.maximum.insert(page as u32, maximum);
+            }
+        }
     }
 
     pub(crate) fn protect(

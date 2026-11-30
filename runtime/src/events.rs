@@ -1,4 +1,5 @@
 use crate::bsd::{EFAULT, EINVAL, ENOENT, ENOTSUP};
+use crate::mach::{Mach, EVENT_RECEIVE_OPTIONS, RECEIVE};
 use crate::macho::word;
 use pqcpu::mem::Memory;
 use std::collections::BTreeMap;
@@ -14,6 +15,7 @@ const RECEIPT: u16 = 0x0040;
 const DISPATCH: u16 = 0x0080;
 const ERROR: u16 = 0x4000;
 const USER_FILTER: i16 = -10;
+const MACH_FILTER: i16 = -8;
 const NOTE_TRIGGER: u32 = 0x01000000;
 const USER_FLAGS: u32 = 0x00ffffff;
 const MAX_EVENTS: u32 = 1024;
@@ -39,6 +41,7 @@ struct Event {
     fflags: u32,
     data: i64,
     user: u64,
+    extensions: [u64; 2],
 }
 
 impl Event {
@@ -65,6 +68,7 @@ impl Event {
             } else {
                 u64::from(word(bytes, 16))
             },
+            extensions: if wide { [long(32), long(40)] } else { [0; 2] },
         }
     }
 
@@ -79,7 +83,9 @@ impl Event {
         output.extend(&self.data.to_le_bytes()[..if wide { 8 } else { 4 }]);
         output.extend(&self.user.to_le_bytes()[..if wide { 8 } else { 4 }]);
         if wide {
-            output.extend([0; 16]);
+            for extension in self.extensions {
+                output.extend(extension.to_le_bytes());
+            }
         }
         if !memory.write_raw(pointer, &output) {
             return Err(EFAULT);
@@ -94,10 +100,17 @@ struct UserEvent {
     pending: bool,
 }
 
+struct MachEvent {
+    registered: Event,
+    enabled: bool,
+    delivered: Option<u64>,
+}
+
 #[derive(Default)]
 pub(crate) struct Queue {
     wide: Option<bool>,
     users: BTreeMap<u64, UserEvent>,
+    ports: BTreeMap<u32, MachEvent>,
 }
 
 impl Queue {
@@ -105,6 +118,7 @@ impl Queue {
         &mut self,
         descriptor: u32,
         memory: &mut Memory,
+        mach: &mut Mach,
         [changes, change_count, output, count, timeout]: [u32; 5],
         wide: bool,
     ) -> Result<Outcome, u32> {
@@ -142,7 +156,11 @@ impl Queue {
         let mut results = 0;
         for raw in input.chunks_exact(size) {
             let event = Event::read(raw, wide);
-            let result = self.change(event);
+            let result = if event.filter == MACH_FILTER {
+                self.change_port(mach, event, wide)
+            } else {
+                self.change(event)
+            };
             if (result.is_err() || event.flags & RECEIPT != 0) && results < count {
                 Event {
                     flags: ERROR,
@@ -158,7 +176,7 @@ impl Queue {
         if results != 0 || count == 0 {
             return Ok(Outcome::Ready(results));
         }
-        let ready = self.poll(memory, output, count)?;
+        let ready = self.poll(memory, mach, output, count)?;
         if ready != 0 || duration == Some(Duration::ZERO) {
             Ok(Outcome::Ready(ready))
         } else {
@@ -174,6 +192,9 @@ impl Queue {
     fn change(&mut self, event: Event) -> Result<(), u32> {
         if event.filter != USER_FILTER {
             return Err(ENOTSUP);
+        }
+        if event.extensions != [0; 2] {
+            return Err(EINVAL);
         }
         if event.flags & DELETE != 0 {
             return self.users.remove(&event.ident).map(|_| ()).ok_or(ENOENT);
@@ -209,9 +230,58 @@ impl Queue {
         Ok(())
     }
 
+    fn change_port(&mut self, mach: &Mach, mut event: Event, wide: bool) -> Result<(), u32> {
+        let name = u32::try_from(event.ident).map_err(|_| ENOENT)?;
+        if event.flags & DELETE != 0 {
+            return self.ports.remove(&name).map(|_| ()).ok_or(ENOENT);
+        }
+        if event.flags & ADD != 0 {
+            if !mach.has_port_set(name) {
+                return Err(ENOENT);
+            }
+            if event.fflags == 0 {
+                if event.extensions != [0; 2] {
+                    return Err(EINVAL);
+                }
+            } else if !wide
+                || event.fflags & !EVENT_RECEIVE_OPTIONS != 0
+                || event.fflags & RECEIVE == 0
+                || event
+                    .extensions
+                    .iter()
+                    .any(|value| *value == 0 || *value > u64::from(u32::MAX))
+            {
+                return Err(EINVAL);
+            }
+            let flags = event.flags;
+            event.flags &= CLEAR | ONESHOT | DISPATCH;
+            self.ports.insert(
+                name,
+                MachEvent {
+                    registered: event,
+                    enabled: flags & DISABLE == 0,
+                    delivered: None,
+                },
+            );
+            return Ok(());
+        }
+        let port = self.ports.get_mut(&name).ok_or(ENOENT)?;
+        if event.fflags != 0 || event.extensions != [0; 2] {
+            return Err(EINVAL);
+        }
+        if event.flags & ENABLE != 0 {
+            port.enabled = true;
+        }
+        if event.flags & DISABLE != 0 {
+            port.enabled = false;
+        }
+        Ok(())
+    }
+
     pub(crate) fn poll(
         &mut self,
         memory: &mut Memory,
+        mach: &mut Mach,
         output: u32,
         count: u32,
     ) -> Result<u32, u32> {
@@ -239,6 +309,44 @@ impl Queue {
                     user.enabled = false;
                 }
             }
+        }
+        let mut error = None;
+        self.ports.retain(|&name, port| {
+            if !mach.has_port_set(name) {
+                return false;
+            }
+            if !port.enabled || ready == count || error.is_some() {
+                return true;
+            }
+            let Some((arrival, member)) = mach.port_set_event(name) else {
+                return true;
+            };
+            let mut event = port.registered;
+            if event.flags & CLEAR != 0 && port.delivered == Some(arrival) {
+                return true;
+            }
+            event.data = i64::from(member);
+            if event.fflags != 0 {
+                let [address, length] = event.extensions.map(|value| value as u32);
+                let (status, size) =
+                    mach.receive_event((name, member), (address, length), event.fflags, memory);
+                event.fflags = status;
+                event.data = 0;
+                event.extensions[1] = u64::from(size);
+            }
+            if let Err(errno) = event.write(memory, output, ready, wide) {
+                error = Some(errno);
+                return true;
+            }
+            ready += 1;
+            port.delivered = Some(arrival);
+            if event.flags & DISPATCH != 0 {
+                port.enabled = false;
+            }
+            event.flags & ONESHOT == 0
+        });
+        if let Some(error) = error {
+            return Err(error);
         }
         Ok(ready)
     }

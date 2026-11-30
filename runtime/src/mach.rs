@@ -2,7 +2,8 @@ use crate::macho::word;
 use crate::notify::{self, Notify};
 use crate::vm::{Vm, MEMORY_SIZE};
 use pqcpu::mem::Memory;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const HOST_PORT: u32 = 0x103;
 const TASK_PORT: u32 = 0x10b;
@@ -33,9 +34,10 @@ pub(crate) const KERN_OPERATION_TIMED_OUT: u32 = 49;
 pub(crate) const KERN_INVALID_VALUE: u32 = 18;
 
 const SEND: u32 = 1;
-const RECEIVE: u32 = 2;
+pub(crate) const RECEIVE: u32 = 2;
 const RECEIVE_LARGE: u32 = 4;
 const SEND_TIMEOUT: u32 = 0x10;
+const SEND_NOTIFY: u32 = 0x80;
 const RECEIVE_TIMEOUT: u32 = 0x100;
 const SEND_INVALID_DATA: u32 = 0x10000002;
 const SEND_INVALID_DEST: u32 = 0x10000003;
@@ -45,6 +47,21 @@ const RECEIVE_TIMED_OUT: u32 = 0x10004003;
 const RECEIVE_TOO_LARGE: u32 = 0x10004004;
 const RECEIVE_INVALID_DATA: u32 = 0x10004008;
 const RECEIVE_INVALID_TRAILER: u32 = 0x1000400f;
+pub(crate) const EVENT_RECEIVE_OPTIONS: u32 = RECEIVE | RECEIVE_LARGE | 0xff000000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Receive {
+    address: u32,
+    capacity: u32,
+    name: u32,
+    options: u32,
+    pub(crate) deadline: Option<Instant>,
+}
+
+pub(crate) enum MessageResult {
+    Complete(u32),
+    Pending(Receive),
+}
 
 struct ReceivePort {
     messages: VecDeque<QueuedMessage>,
@@ -75,6 +92,7 @@ impl ReceivePort {
 }
 
 pub(crate) struct Mach {
+    started: Instant,
     next_port: u32,
     replies: HashMap<u32, ReceivePort>,
     port_sets: HashMap<u32, BTreeSet<u32>>,
@@ -85,11 +103,13 @@ pub(crate) struct Mach {
     notify: Notify,
     services: HashMap<Vec<u8>, u32>,
     owned_prefix: Option<Vec<u8>>,
+    timers: BTreeMap<u32, Option<u64>>,
 }
 
 impl Mach {
     pub(crate) fn new(wide_context: bool) -> Self {
         Self {
+            started: Instant::now(),
             next_port: 0x203,
             replies: HashMap::new(),
             port_sets: HashMap::new(),
@@ -110,6 +130,7 @@ impl Mach {
             notify: Notify::new(),
             services: [(notify::SERVICE.to_vec(), NOTIFY_PORT)].into(),
             owned_prefix: None,
+            timers: BTreeMap::new(),
         }
     }
 
@@ -210,7 +231,6 @@ impl Mach {
             -27 => self.issue_send(current_thread),
             -28 => self.issue_send(TASK_PORT),
             -29 => self.issue_send(HOST_PORT),
-            -31 => self.message(registers[..5].try_into().unwrap(), memory, vm),
             -89 => {
                 let timebase = [1, 0, 0, 0, 1, 0, 0, 0];
                 if memory.write_raw(registers[0], &timebase) {
@@ -219,8 +239,91 @@ impl Mach {
                     1
                 } // KERN_INVALID_ADDRESS
             }
+            -94..=-91 => self.timer(number, registers[0], registers[1], registers[2], memory),
             _ => return None,
         })
+    }
+
+    pub(crate) fn monotonic_ticks(&self) -> u64 {
+        self.started.elapsed().as_nanos() as u64
+    }
+
+    pub(crate) fn timer_deadline(&self) -> Option<Instant> {
+        self.timers
+            .values()
+            .filter_map(|&time| time)
+            .min()
+            .and_then(|time| self.started.checked_add(Duration::from_nanos(time)))
+    }
+
+    pub(crate) fn expire_timers(&mut self) {
+        if self.timers.is_empty() {
+            return;
+        }
+        let now = self.monotonic_ticks();
+        let mut ready = Vec::new();
+        for (&name, deadline) in &mut self.timers {
+            if deadline.is_some_and(|deadline| deadline <= now) {
+                *deadline = None;
+                ready.push(name);
+            }
+        }
+        for name in ready {
+            let mut message: Vec<_> = [17u32 << 8, 48, 0, name, 0, 0]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            message.resize(48, 0);
+            // Each timer can have one outstanding kernel message, even at the queue limit.
+            if !self.replies[&name]
+                .messages
+                .iter()
+                .any(|queued| queued.bytes == message)
+            {
+                self.enqueue(name, message);
+            }
+        }
+    }
+
+    fn timer(&mut self, trap: i32, name: u32, low: u32, high: u32, memory: &mut Memory) -> u32 {
+        if trap == -91 {
+            let Some(name) = self.allocate_receive() else {
+                return 0;
+            };
+            self.timers.insert(name, None);
+            return name;
+        }
+        let Some(timer) = self.timers.get_mut(&name) else {
+            return if self.replies.contains_key(&name) {
+                KERN_INVALID_ARGUMENT
+            } else {
+                KERN_INVALID_NAME
+            };
+        };
+        match trap {
+            -92 => self.destroy_port(name),
+            -93 => {
+                let deadline = wide_word(low, high);
+                if self
+                    .started
+                    .checked_add(Duration::from_nanos(deadline))
+                    .is_none()
+                {
+                    return KERN_INVALID_ARGUMENT;
+                }
+                *timer = Some(deadline);
+                0
+            }
+            -94 => {
+                let previous = timer.take().unwrap_or_default();
+                if low != 0 && !memory.write_raw(low, &previous.to_le_bytes()) {
+                    5
+                } else {
+                    0
+                }
+            }
+            _ => unreachable!(),
+        }
     }
 
     fn allocate_receive(&mut self) -> Option<u32> {
@@ -275,6 +378,7 @@ impl Mach {
             };
         }
         self.send_rights.remove(&name);
+        self.timers.remove(&name);
         for group in self.port_sets.values_mut() {
             group.remove(&name);
         }
@@ -370,37 +474,107 @@ impl Mach {
         0
     }
 
-    fn message(
+    pub(crate) fn message(
         &mut self,
-        [address, options, send_size, receive_size, receive_name]: [u32; 5],
+        [address, options, send_size, capacity, name, timeout]: [u32; 6],
         memory: &mut Memory,
         vm: &mut Vm,
-    ) -> u32 {
-        if options & !(SEND | RECEIVE | RECEIVE_LARGE | SEND_TIMEOUT | RECEIVE_TIMEOUT | 0x0f000000)
+    ) -> MessageResult {
+        if options
+            & !(SEND
+                | RECEIVE
+                | RECEIVE_LARGE
+                | SEND_TIMEOUT
+                | SEND_NOTIFY
+                | RECEIVE_TIMEOUT
+                | 0x0f000000)
             != 0
             || options & (SEND | RECEIVE) == 0
         {
-            return if options & SEND != 0 {
+            return MessageResult::Complete(if options & SEND != 0 {
                 SEND_INVALID_DATA
             } else {
                 RECEIVE_INVALID_DATA
-            };
+            });
         }
         if options & SEND != 0 {
             if !(HEADER_SIZE as u32..=MAX_MESSAGE).contains(&send_size) || send_size % 4 != 0 {
-                return SEND_INVALID_DATA;
+                return MessageResult::Complete(SEND_INVALID_DATA);
             }
             let mut request = vec![0; send_size as usize];
             if !memory.read_raw(address, &mut request) {
-                return SEND_INVALID_DATA;
+                return MessageResult::Complete(SEND_INVALID_DATA);
             }
             if let Err(error) = self.send(&request, memory, vm) {
-                return error;
+                return MessageResult::Complete(error);
             }
         }
         if options & RECEIVE == 0 {
-            return 0;
+            return MessageResult::Complete(0);
         }
+        let deadline = (options & RECEIVE_TIMEOUT != 0)
+            .then(|| Instant::now() + Duration::from_millis(u64::from(timeout)));
+        let request = Receive {
+            address,
+            capacity,
+            name,
+            options,
+            deadline,
+        };
+        match self.receive(request, memory) {
+            Some(status) => MessageResult::Complete(status),
+            None => MessageResult::Pending(request),
+        }
+    }
+
+    pub(crate) fn has_port_set(&self, name: u32) -> bool {
+        self.port_sets.contains_key(&name)
+    }
+
+    pub(crate) fn port_set_event(&self, name: u32) -> Option<(u64, u32)> {
+        self.port_sets
+            .get(&name)?
+            .iter()
+            .filter_map(|&port| Some((self.replies.get(&port)?.messages.front()?.arrival, port)))
+            .min()
+    }
+
+    pub(crate) fn receive_event(
+        &mut self,
+        (name, member): (u32, u32),
+        (address, capacity): (u32, u32),
+        options: u32,
+        memory: &mut Memory,
+    ) -> (u32, u32) {
+        let size = self
+            .replies
+            .get(&member)
+            .and_then(|port| port.messages.front())
+            .map_or(0, |message| message.bytes.len() as u32);
+        let request = Receive {
+            address,
+            capacity,
+            name,
+            options,
+            deadline: Some(Instant::now()),
+        };
+        let status = self.receive(request, memory).unwrap_or(RECEIVE_TIMED_OUT);
+        let size = if matches!(status, 0 | RECEIVE_TOO_LARGE) {
+            size
+        } else {
+            0
+        };
+        (status, size)
+    }
+
+    pub(crate) fn receive(&mut self, request: Receive, memory: &mut Memory) -> Option<u32> {
+        let Receive {
+            address,
+            capacity,
+            name,
+            options,
+            deadline,
+        } = request;
         let trailer_words = match options >> 24 {
             0 => 2,
             1 => 3,
@@ -408,42 +582,39 @@ impl Mach {
             3 => 13,
             4 => 15,
             7 | 8 => 17,
-            _ => return RECEIVE_INVALID_TRAILER,
+            _ => return Some(RECEIVE_INVALID_TRAILER),
         };
-        let receive_port = if let Some(group) = self.port_sets.get(&receive_name) {
-            group
-                .iter()
-                .filter_map(|&port| {
-                    Some((self.replies.get(&port)?.messages.front()?.arrival, port))
-                })
-                .min()
-                .map(|(_, port)| port)
-        } else if self.replies.contains_key(&receive_name) {
-            Some(receive_name)
+        let receive_port = if self.has_port_set(name) {
+            self.port_set_event(name).map(|(_, port)| port)
+        } else if self.replies.contains_key(&name) {
+            Some(name)
         } else {
-            return RECEIVE_INVALID_NAME;
+            return Some(RECEIVE_INVALID_NAME);
         };
         let Some(port) = receive_port.and_then(|port| self.replies.get_mut(&port)) else {
-            return RECEIVE_TIMED_OUT;
+            return deadline
+                .filter(|deadline| *deadline <= Instant::now())
+                .map(|_| RECEIVE_TIMED_OUT);
         };
         let Some(reply) = port.messages.front().map(|message| &message.bytes) else {
-            // Thread parking is handled by the scheduler once it owns this receive queue.
-            return RECEIVE_TIMED_OUT;
+            return deadline
+                .filter(|deadline| *deadline <= Instant::now())
+                .map(|_| RECEIVE_TIMED_OUT);
         };
         let trailer_size = trailer_words * 4;
-        if (receive_size as usize) < reply.len() + trailer_size {
+        if (capacity as usize) < reply.len() + trailer_size {
             let size = word(reply, 4).to_le_bytes();
             if options & RECEIVE_LARGE == 0 {
                 port.dequeue();
             }
-            if receive_size >= 8
+            if capacity >= 8
                 && !address
                     .checked_add(4)
                     .is_some_and(|pointer| memory.write_raw(pointer, &size))
             {
-                return RECEIVE_INVALID_DATA;
+                return Some(RECEIVE_INVALID_DATA);
             }
-            return RECEIVE_TOO_LARGE;
+            return Some(RECEIVE_TOO_LARGE);
         }
         let mut trailer = [0u32; 17];
         trailer[1] = trailer_size as u32; // MACH_MSG_TRAILER_FORMAT_0.
@@ -459,10 +630,10 @@ impl Mach {
                 .flat_map(|word| word.to_le_bytes()),
         );
         if !memory.write_raw(address, &packet) {
-            return RECEIVE_INVALID_DATA;
+            return Some(RECEIVE_INVALID_DATA);
         }
         port.dequeue();
-        0
+        Some(0)
     }
 
     fn send(&mut self, request: &[u8], memory: &mut Memory, vm: &mut Vm) -> Result<(), u32> {
@@ -513,6 +684,23 @@ impl Mach {
                     reply.extend(word.to_le_bytes());
                 }
             }
+        } else if message_id == 1000
+            && matches!(destination, SYSTEM_CLOCK_PORT | CALENDAR_CLOCK_PORT)
+        {
+            if !body.is_empty() {
+                return Err(SEND_INVALID_DATA);
+            }
+            let ticks = if destination == SYSTEM_CLOCK_PORT {
+                Duration::from_nanos(self.monotonic_ticks())
+            } else {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+            };
+            reply.extend(NDR);
+            reply.extend(0u32.to_le_bytes());
+            reply.extend((ticks.as_secs() as u32).to_le_bytes());
+            reply.extend(ticks.subsec_nanos().to_le_bytes());
         } else if matches!(
             (destination, message_id),
             (HOST_PORT, HOST_GET_CLOCK_SERVICE) | (TASK_PORT, TASK_GET_SPECIAL_PORT)
@@ -839,4 +1027,74 @@ fn vm_map(id: u32, body: &[u8], memory: &mut Memory, vm: &mut Vm) -> Option<Resu
         return Some(Err(KERN_INVALID_ARGUMENT));
     }
     Some(vm.mach_map(memory, args, [flags, u32_at(tail + 4), u32_at(tail + 8)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{Outcome, Queue};
+
+    #[test]
+    fn timer_fires_once_and_kevent64_can_receive_it_from_a_port_set() {
+        let mut mach = Mach::new(true);
+        let mut memory = Memory::new();
+        let page = 0x1000;
+        assert!(memory.map(page, 0x1000, 3));
+        let port = mach.timer(-91, 0, 0, 0, &mut memory);
+        assert_ne!(port, 0);
+        mach.port_sets.insert(0x600, BTreeSet::from([port]));
+        let message = page + 0x200;
+        let result = mach.message(
+            [message, RECEIVE, 0, 56, port, 0],
+            &mut memory,
+            &mut Vm::default(),
+        );
+        let MessageResult::Pending(wait) = result else {
+            panic!("empty timer port should block")
+        };
+        assert_eq!(mach.timer(-93, port, 0, 0, &mut memory), 0);
+        mach.expire_timers();
+        assert_eq!(mach.timer(-93, port, 0, 0, &mut memory), 0);
+        mach.expire_timers();
+        assert_eq!(mach.replies[&port].messages.len(), 1);
+
+        let event: Vec<_> = [
+            0x600, 0, 0x0031fff8, RECEIVE, 0, 0, 42, 0, message, 0, 56, 0,
+        ]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+        assert!(memory.write_raw(page, &event));
+        let mut queue = Queue::default();
+        let event_output = page + 0x100;
+        assert!(matches!(
+            queue.submit(
+                3,
+                &mut memory,
+                &mut mach,
+                [page, 1, event_output, 1, 0],
+                true
+            ),
+            Ok(Outcome::Ready(1))
+        ));
+        let mut output = [0; 48];
+        assert!(memory.read_raw(event_output, &mut output));
+        assert_eq!(word(&output, 12), 0);
+        assert_eq!(word(&output, 16), 0);
+        assert_eq!(word(&output, 24), 42);
+        assert_eq!(word(&output, 32), message);
+        assert_eq!(word(&output, 40), 48);
+        let mut packet = [0; 56];
+        assert!(memory.read_raw(message, &mut packet));
+        assert_eq!(word(&packet, 4), 48);
+        assert_eq!(word(&packet, 12), port);
+        assert_eq!(word(&packet, 48 + 4), 8);
+        assert_eq!(mach.receive(wait, &mut memory), None);
+        assert_eq!(mach.timer(-93, port, 0, 0, &mut memory), 0);
+        mach.expire_timers();
+        assert_eq!(queue.poll(&mut memory, &mut mach, event_output, 1), Ok(0));
+        assert_eq!(mach.receive(wait, &mut memory), Some(0));
+        assert_eq!(mach.timer(-92, port, 0, 0, &mut memory), 0);
+        assert_eq!(mach.receive(wait, &mut memory), Some(RECEIVE_INVALID_NAME));
+    }
 }

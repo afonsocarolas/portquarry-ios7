@@ -1,12 +1,12 @@
 use crate::bsd::{Files, EINVAL, ENOMEM, ETIMEDOUT};
 use crate::events::EventWait;
-use crate::mach::{Mach, KERN_OPERATION_TIMED_OUT, KERN_TERMINATED, THREAD_PORT};
+use crate::mach::{Mach, Receive, KERN_OPERATION_TIMED_OUT, KERN_TERMINATED, THREAD_PORT};
 use crate::vm::Vm;
 use pqcpu::cpu::{Cpu, State};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
-use std::collections::{HashMap, VecDeque};
-use std::time::Instant;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 const WORKER_STACK: u32 = 512 * 1024;
 const MAX_WORKERS: usize = 512;
@@ -19,6 +19,12 @@ const SEQUENCE_STEP: u32 = 0x100;
 const MUTEX_FIRST_FIT: u32 = 0x80;
 const MUTEX_GRANTED: u32 = 0x03;
 const MUTEX_PREPOST: u32 = 0x02;
+const CV_CLEARED: u32 = 0x01;
+const CV_PREPOSTED: u32 = 0x02;
+
+fn generation_distance(sequence: u32, previous: u32) -> u32 {
+    sequence.wrapping_sub(previous) & SEQUENCE_MASK
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
@@ -28,6 +34,9 @@ pub(crate) enum Action {
     Terminate,
     WaitSemaphore(SemaphoreWait),
     WaitEvents(EventWait),
+    WaitMach(Receive),
+    WaitLock(u64),
+    WaitCondition(u32, ConditionWait),
     WaitMutex { address: u32, generation: u32 },
 }
 
@@ -36,6 +45,12 @@ pub(crate) struct SemaphoreWait {
     pub(crate) port: u32,
     pub(crate) deadline: Option<Instant>,
     pub(crate) bsd: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ConditionWait {
+    sequence: u32,
+    deadline: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -66,6 +81,24 @@ struct Mutex {
     waiters: VecDeque<(u32, Thread, State)>,
 }
 
+#[derive(Default)]
+struct Condition {
+    waiters: Vec<(ConditionWait, Thread, State)>,
+    preposted: HashSet<u32>,
+}
+
+impl Condition {
+    fn state(&self) -> u32 {
+        if !self.preposted.is_empty() {
+            CV_PREPOSTED
+        } else if self.waiters.is_empty() {
+            CV_CLEARED
+        } else {
+            0
+        }
+    }
+}
+
 impl Mutex {
     fn grant(&self, sequence: u32) -> u32 {
         self.waiters
@@ -93,6 +126,9 @@ pub(crate) struct Scheduler {
     ready: VecDeque<(Thread, State)>,
     semaphores: VecDeque<(SemaphoreWait, Thread, State)>,
     events: VecDeque<(EventWait, Thread, State)>,
+    mach_waits: VecDeque<(Receive, Thread, State)>,
+    file_locks: VecDeque<(u64, Thread, State)>,
+    conditions: HashMap<u32, Condition>,
     mutexes: HashMap<u32, Mutex>,
     workqueue: Option<WorkQueue>,
 }
@@ -113,6 +149,9 @@ impl Scheduler {
             ready: VecDeque::new(),
             semaphores: VecDeque::new(),
             events: VecDeque::new(),
+            mach_waits: VecDeque::new(),
+            file_locks: VecDeque::new(),
+            conditions: HashMap::new(),
             mutexes: HashMap::new(),
             workqueue: None,
         }
@@ -127,13 +166,87 @@ impl Scheduler {
             .iter()
             .filter_map(|(wait, _, _)| wait.deadline)
             .chain(self.events.iter().filter_map(|(wait, _, _)| wait.deadline))
+            .chain(
+                self.mach_waits
+                    .iter()
+                    .filter_map(|(wait, _, _)| wait.deadline),
+            )
+            .chain(self.conditions.values().flat_map(|condition| {
+                condition
+                    .waiters
+                    .iter()
+                    .filter_map(|(wait, _, _)| wait.deadline)
+            }))
             .min()
     }
 
-    pub(crate) fn resume_events(&mut self, files: &mut Files, memory: &mut Memory) {
+    pub(crate) fn resume_mach(&mut self, mach: &mut Mach, memory: &mut Memory) {
+        self.mach_waits.retain_mut(|(wait, thread, context)| {
+            let Some(result) = mach.receive(*wait, memory) else {
+                return true;
+            };
+            context.r[0] = result;
+            self.ready.push_back((*thread, *context));
+            false
+        });
+    }
+
+    pub(crate) fn has_waiters(&self) -> bool {
+        !self.semaphores.is_empty()
+            || !self.events.is_empty()
+            || !self.mach_waits.is_empty()
+            || !self.file_locks.is_empty()
+            || self
+                .conditions
+                .values()
+                .any(|condition| !condition.waiters.is_empty())
+            || self.mutexes.values().any(|mutex| !mutex.waiters.is_empty())
+    }
+
+    pub(crate) fn resume_file_locks(&mut self, files: &mut Files) {
+        self.file_locks.retain(|(ticket, thread, state)| {
+            let Some(result) = files.lock_result(*ticket) else {
+                return true;
+            };
+            let mut state = *state;
+            state.c = result.is_err();
+            state.r[0] = result.unwrap_or_else(|error| error);
+            self.ready.push_back((*thread, state));
+            false
+        });
+    }
+
+    pub(crate) fn resume_conditions(&mut self) {
+        let now = Instant::now();
+        self.conditions.retain(|_, condition| {
+            let mut remaining = condition.waiters.len();
+            condition.waiters.retain(|(wait, thread, state)| {
+                if wait.deadline.is_none_or(|deadline| now < deadline) {
+                    return true;
+                }
+                remaining -= 1;
+                let mut state = *state;
+                state.c = true;
+                state.r[0] = ETIMEDOUT;
+                if remaining == 0 && condition.preposted.is_empty() {
+                    state.r[0] |= SEQUENCE_STEP;
+                }
+                self.ready.push_back((*thread, state));
+                false
+            });
+            condition.state() != CV_CLEARED
+        });
+    }
+
+    pub(crate) fn resume_events(
+        &mut self,
+        files: &mut Files,
+        memory: &mut Memory,
+        mach: &mut Mach,
+    ) {
         let now = Instant::now();
         self.events.retain_mut(|(wait, thread, context)| {
-            let result = files.poll_queue(memory, wait);
+            let result = files.poll_queue(memory, mach, wait);
             if result == Ok(0) && !wait.deadline.is_some_and(|deadline| deadline <= now) {
                 return true;
             }
@@ -269,6 +382,123 @@ impl Scheduler {
         ))
     }
 
+    pub(crate) fn psynch_condition(
+        &mut self,
+        number: u32,
+        [address, sequence, _, third, fourth, fifth, sixth]: [u32; 7],
+        memory: &Memory,
+        stack: u32,
+    ) -> Result<(u32, Action), u32> {
+        if address == 0 || !address.is_multiple_of(4) {
+            return Err(EINVAL);
+        }
+        let sequence = sequence & SEQUENCE_MASK;
+        if number == 305 {
+            // The ARM syscall wrapper leaves four more argument words above r4–r6.
+            let mut tail = [0; 16];
+            if !stack
+                .checked_add(28)
+                .is_some_and(|p| memory.read_raw(p, &mut tail))
+            {
+                return Err(crate::bsd::EFAULT);
+            }
+            let flags = crate::macho::word(&tail, 0);
+            let seconds = i64::from_le_bytes(tail[4..12].try_into().unwrap());
+            let nanos = crate::macho::word(&tail, 12) & 0x3fffffff;
+            if seconds < 0 || nanos >= 1_000_000_000 {
+                return Err(EINVAL);
+            }
+            let timeout = Duration::new(seconds as u64, nanos);
+            let deadline = (!timeout.is_zero())
+                .then(|| Instant::now().checked_add(timeout).ok_or(EINVAL))
+                .transpose()?;
+            if fourth != 0 {
+                self.psynch_mutex(false, fourth, fifth, sixth, flags)?;
+            }
+            if let Some(condition) = self.conditions.get_mut(&address) {
+                if condition.preposted.remove(&sequence) {
+                    let state = if condition.preposted.is_empty() {
+                        CV_CLEARED
+                    } else {
+                        CV_PREPOSTED
+                    };
+                    if condition.state() == CV_CLEARED {
+                        self.conditions.remove(&address);
+                    }
+                    return Ok((SEQUENCE_STEP | state, Action::Continue));
+                }
+            }
+            return Ok((
+                0,
+                Action::WaitCondition(address, ConditionWait { sequence, deadline }),
+            ));
+        }
+        if number == 312 {
+            if let Some(condition) = self.conditions.get_mut(&address) {
+                let last = fifth & SEQUENCE_MASK;
+                condition
+                    .preposted
+                    .retain(|sequence| generation_distance(last, *sequence) >= 0x80000000);
+                if condition.state() == CV_CLEARED {
+                    self.conditions.remove(&address);
+                }
+            }
+            return Ok((0, Action::Continue));
+        }
+        let broadcast = number == 303;
+        let previous = if broadcast { fourth } else { third } & SEQUENCE_MASK;
+        let target = if broadcast { 0 } else { fourth };
+        let span = generation_distance(sequence, previous);
+        if span >= 0x80000000 || broadcast && span > MAX_WORKERS as u32 * SEQUENCE_STEP {
+            return Err(EINVAL);
+        }
+        let condition = self.conditions.entry(address).or_default();
+        let distance = |wait: &ConditionWait| generation_distance(wait.sequence, previous);
+        let mut matching: Vec<_> = condition
+            .waiters
+            .iter()
+            .enumerate()
+            .filter(|(_, (wait, thread, _))| {
+                (1..=span).contains(&distance(wait)) && (target == 0 || target == thread.port)
+            })
+            .map(|(index, (wait, _, _))| (distance(wait), index))
+            .collect();
+        matching.sort_unstable();
+        if broadcast {
+            for step in (SEQUENCE_STEP..=span).step_by(SEQUENCE_STEP as usize) {
+                if matching
+                    .binary_search_by_key(&step, |&(distance, _)| distance)
+                    .is_err()
+                {
+                    condition
+                        .preposted
+                        .insert(previous.wrapping_add(step) & SEQUENCE_MASK);
+                }
+            }
+        } else {
+            matching.truncate(1);
+            if matching.is_empty() && span != 0 && target == 0 {
+                condition.preposted.insert(sequence);
+            }
+        }
+        for &(_, index) in &matching {
+            let (_, thread, mut state) = condition.waiters[index];
+            state.c = false;
+            state.r[0] = 0;
+            self.ready.push_back((thread, state));
+        }
+        let count = matching.len() as u32;
+        matching.sort_unstable_by_key(|&(_, index)| index);
+        for (_, index) in matching.into_iter().rev() {
+            condition.waiters.remove(index);
+        }
+        let state = condition.state();
+        if state == CV_CLEARED {
+            self.conditions.remove(&address);
+        }
+        Ok(((count * SEQUENCE_STEP) | state, Action::Continue))
+    }
+
     pub(crate) fn open_workqueue(&mut self) -> Result<u32, u32> {
         if self
             .registration
@@ -366,6 +596,14 @@ impl Scheduler {
             }
             Action::WaitSemaphore(wait) => self.semaphores.push_back((wait, self.current, cpu.st)),
             Action::WaitEvents(wait) => self.events.push_back((wait, self.current, cpu.st)),
+            Action::WaitMach(wait) => self.mach_waits.push_back((wait, self.current, cpu.st)),
+            Action::WaitLock(ticket) => self.file_locks.push_back((ticket, self.current, cpu.st)),
+            Action::WaitCondition(address, wait) => self
+                .conditions
+                .entry(address)
+                .or_default()
+                .waiters
+                .push((wait, self.current, cpu.st)),
             Action::WaitMutex {
                 address,
                 generation,
@@ -493,4 +731,41 @@ fn thread_start(
     state.r[14] = 0;
     state_reg_write(&mut state, REG_PC_INTERWORK, u64::from(entry));
     state
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn condition_signal_preserves_generation_and_wait_timeout() {
+        let mut cpu = Cpu::new();
+        let mut vm = Vm::default();
+        let mut mach = Mach::new(true);
+        let mut scheduler = Scheduler::new(cpu.st);
+        let page = 0x1000;
+        assert!(cpu.mem.map(page, 0x1000, 3));
+        let condition = page + 256;
+        let args = [condition, SEQUENCE_STEP, 0, 0, 0, 0, 0];
+        assert!(matches!(
+            scheduler.psynch_condition(304, args, &cpu.mem, page),
+            Ok((CV_PREPOSTED, Action::Continue))
+        ));
+        assert!(matches!(
+            scheduler.psynch_condition(305, args, &cpu.mem, page),
+            Ok((0x101, Action::Continue))
+        ));
+        assert!(cpu.mem.write_raw(page + 40, &1u32.to_le_bytes()));
+        let (_, wait) = scheduler
+            .psynch_condition(305, args, &cpu.mem, page)
+            .unwrap();
+        assert!(!scheduler
+            .switch(wait, &mut cpu, &mut vm, &mut mach)
+            .unwrap());
+        assert!(scheduler.earliest_deadline().is_some());
+        scheduler.resume_conditions();
+        assert!(scheduler.dispatch(&mut cpu, &mut vm, &mut mach).unwrap());
+        assert_eq!(cpu.st.r[0], ETIMEDOUT | SEQUENCE_STEP);
+        assert!(cpu.st.c);
+    }
 }

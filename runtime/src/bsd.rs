@@ -1,14 +1,19 @@
 use crate::events::{self, EventWait};
+use crate::file_lock::{Key as LockKey, Locks};
+use crate::mach::Mach;
+use crate::macho::word;
+use crate::shared_memory::{self, SharedMemory};
+use crate::vm::Vm;
 use crate::Firmware;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -25,6 +30,7 @@ pub(crate) const MAX_IO: u32 = 1024 * 1024;
 const FD_LIMIT: u32 = 256;
 const EMFILE: u32 = 24;
 const ENOTDIR: u32 = 20;
+const ENODEV: u32 = 19;
 
 type BsdResult = Result<u32, u32>;
 
@@ -32,6 +38,9 @@ type BsdResult = Result<u32, u32>;
 pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
     queues: HashMap<u32, events::Queue>,
+    shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
+    locks: Locks,
+    pub(crate) shared: SharedMemory,
 }
 
 struct Descriptor {
@@ -55,12 +64,18 @@ struct DirectoryEntry {
 
 impl Files {
     pub(crate) fn count(&self) -> u32 {
-        3 + self.descriptors.len() as u32 + self.queues.len() as u32
+        3 + self.descriptors.len() as u32
+            + self.queues.len() as u32
+            + self.shared_descriptors.len() as u32
     }
 
     fn free_descriptor(&self) -> BsdResult {
         (3..FD_LIMIT)
-            .find(|fd| !self.descriptors.contains_key(fd) && !self.queues.contains_key(fd))
+            .find(|fd| {
+                !self.descriptors.contains_key(fd)
+                    && !self.queues.contains_key(fd)
+                    && !self.shared_descriptors.contains_key(fd)
+            })
             .ok_or(EMFILE)
     }
 
@@ -73,6 +88,7 @@ impl Files {
     pub(crate) fn kevent(
         &mut self,
         memory: &mut Memory,
+        mach: &mut Mach,
         descriptor: u32,
         args: [u32; 5],
         wide: bool,
@@ -80,14 +96,21 @@ impl Files {
         self.queues
             .get_mut(&descriptor)
             .ok_or(EBADF)?
-            .submit(descriptor, memory, args, wide)
+            .submit(descriptor, memory, mach, args, wide)
     }
 
-    pub(crate) fn poll_queue(&mut self, memory: &mut Memory, wait: &EventWait) -> BsdResult {
-        self.queues
-            .get_mut(&wait.descriptor)
-            .ok_or(EBADF)?
-            .poll(memory, wait.output, wait.count)
+    pub(crate) fn poll_queue(
+        &mut self,
+        memory: &mut Memory,
+        mach: &mut Mach,
+        wait: &EventWait,
+    ) -> BsdResult {
+        self.queues.get_mut(&wait.descriptor).ok_or(EBADF)?.poll(
+            memory,
+            mach,
+            wait.output,
+            wait.count,
+        )
     }
 
     pub(crate) fn open(
@@ -145,6 +168,9 @@ impl Files {
         pointer: u32,
         count: u32,
     ) -> BsdResult {
+        if self.shared_descriptors.contains_key(&descriptor) {
+            return Err(ENOTSUP); // Shared-memory objects are accessed through a mapping.
+        }
         let descriptor = self.descriptors.get_mut(&descriptor).ok_or(EBADF)?;
         if descriptor.directory.is_some() {
             return Err(21); // EISDIR.
@@ -158,13 +184,74 @@ impl Files {
     }
 
     pub(crate) fn close(&mut self, descriptor: u32) -> BsdResult {
-        if self.queues.remove(&descriptor).is_some() {
+        self.locks.close(descriptor);
+        if self.queues.remove(&descriptor).is_some()
+            || self.shared_descriptors.remove(&descriptor).is_some()
+        {
             return Ok(0);
         }
         self.descriptors.remove(&descriptor).map(|_| 0).ok_or(EBADF)
     }
 
+    pub(crate) fn seek(&mut self, descriptor: u32, offset: i64, whence: u32) -> Result<u64, u32> {
+        if descriptor < 3
+            || self.shared_descriptors.contains_key(&descriptor)
+            || self.queues.contains_key(&descriptor)
+        {
+            return Err(29); // ESPIPE.
+        }
+        let open = self.descriptors.get_mut(&descriptor).ok_or(EBADF)?;
+        if open.directory.is_some() {
+            return Err(29);
+        }
+        let from = match whence {
+            0 if offset >= 0 => SeekFrom::Start(offset as u64),
+            1 => SeekFrom::Current(offset),
+            2 => SeekFrom::End(offset),
+            _ => return Err(EINVAL),
+        };
+        open.file.seek(from).map_err(errno)
+    }
+
+    pub(crate) fn flock(&mut self, descriptor: u32, operation: u32) -> Result<Option<u64>, u32> {
+        let key = if let Some(shared) = self.shared_descriptors.get(&descriptor) {
+            LockKey::Shared(shared.identity())
+        } else if let Some(open) = self.descriptors.get(&descriptor) {
+            let info = open.file.metadata().map_err(errno)?;
+            if !info.is_file() && !info.is_dir() {
+                return Err(ENOTSUP);
+            }
+            LockKey::File {
+                device: info.dev(),
+                inode: info.ino(),
+            }
+        } else if descriptor < 3 || self.queues.contains_key(&descriptor) {
+            return Err(ENOTSUP);
+        } else {
+            return Err(EBADF);
+        };
+        self.locks.flock(descriptor, key, operation)
+    }
+
+    pub(crate) fn lock_result(&mut self, ticket: u64) -> Option<BsdResult> {
+        self.locks.result(ticket)
+    }
+
     pub(crate) fn stat64(&self, memory: &mut Memory, descriptor: u32, address: u32) -> BsdResult {
+        if let Some(shared) = self.shared_descriptors.get(&descriptor) {
+            let mut stat = [0; 108];
+            stat[4..6].copy_from_slice(&0o100600u16.to_le_bytes());
+            stat[6..8].copy_from_slice(&1u16.to_le_bytes());
+            stat[16..20].copy_from_slice(&501u32.to_le_bytes());
+            stat[20..24].copy_from_slice(&501u32.to_le_bytes());
+            stat[60..68].copy_from_slice(&u64::from(shared.length()).to_le_bytes());
+            stat[76..80].copy_from_slice(&PAGE_SIZE.to_le_bytes());
+            return if memory.write_raw(address, &stat) {
+                Ok(0)
+            } else {
+                Err(EFAULT)
+            };
+        }
         let info = if descriptor < 3 {
             Path::new("/dev/null").metadata()
         } else {
@@ -176,6 +263,73 @@ impl Files {
         }
         .map_err(errno)?;
         write_stat64(memory, address, &info)
+    }
+
+    pub(crate) fn shm_open(&mut self, memory: &Memory, name: u32, flags: u32) -> BsdResult {
+        let path = guest_path(memory, name)?;
+        let descriptor = self.free_descriptor()?;
+        let object = self
+            .shared
+            .open(path.into_os_string().into_encoded_bytes(), flags)?;
+        self.shared_descriptors.insert(descriptor, object);
+        Ok(descriptor)
+    }
+
+    pub(crate) fn ftruncate(&self, descriptor: u32, length: u64) -> BsdResult {
+        if let Some(object) = self.shared_descriptors.get(&descriptor) {
+            return object.truncate(length);
+        }
+        if self.descriptors.contains_key(&descriptor)
+            || descriptor < 3
+            || self.queues.contains_key(&descriptor)
+        {
+            return Err(EINVAL);
+        }
+        Err(EBADF)
+    }
+
+    pub(crate) fn mmap_file(
+        &self,
+        memory: &mut Memory,
+        vm: &mut Vm,
+        [address, size, protection, flags, descriptor, low, high]: [u32; 7],
+    ) -> BsdResult {
+        let offset = u64::from(low) | (u64::from(high) << 32);
+        if !matches!(flags, 1 | 2 | 0x12)
+            || size == 0
+            || protection & !7 != 0
+            || offset > i64::MAX as u64
+            || !offset.is_multiple_of(u64::from(PAGE_SIZE))
+        {
+            return Err(EINVAL);
+        }
+        if let Some(shared) = self.shared_descriptors.get(&descriptor) {
+            if flags != 1 {
+                return Err(EINVAL);
+            }
+            let maximum = if shared.writable { 7 } else { 5 };
+            return vm.map_shared(memory, shared.backing()?, offset, size, protection, maximum);
+        }
+        let file = &self.descriptors.get(&descriptor).ok_or(EBADF)?.file;
+        if !file.metadata().map_err(errno)?.is_file() {
+            return Err(ENODEV);
+        }
+        if flags == 1 && protection & 2 != 0 {
+            return Err(13); // EACCES. Files from the firmware volume are read-only.
+        }
+        let mapped = vm.map_anonymous(memory, address, size, protection, flags == 0x12)?;
+        if let Err(error) = copy_file_contents(memory, file, mapped, size, offset) {
+            let _ = vm.deallocate(memory, mapped, size);
+            return Err(error);
+        }
+        if flags == 1 {
+            vm.restrict_mapping(mapped, size, 5);
+        }
+        Ok(mapped)
+    }
+
+    pub(crate) fn is_shared(&self, descriptor: u32) -> bool {
+        self.shared_descriptors.contains_key(&descriptor)
     }
 
     pub(crate) fn statfs64(&self, memory: &mut Memory, descriptor: u32, address: u32) -> BsdResult {
@@ -201,6 +355,33 @@ impl Files {
         let directory = file.directory.as_mut().ok_or(ENOTDIR)?;
         directory.read(memory, address, capacity.min(MAX_IO) as usize, offset, wide)
     }
+}
+
+fn copy_file_contents(
+    memory: &mut Memory,
+    file: &File,
+    address: u32,
+    size: u32,
+    offset: u64,
+) -> Result<(), u32> {
+    let mut buffer = vec![0; size.min(MAX_IO) as usize];
+    let mut cursor = 0;
+    while cursor < size {
+        let count = ((size - cursor) as usize).min(buffer.len());
+        let received = match file.read_at(&mut buffer[..count], offset + u64::from(cursor)) {
+            Ok(received) => received,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(errno(error)),
+        };
+        if !memory.write_raw(address + cursor, &buffer[..received]) {
+            return Err(EFAULT);
+        }
+        if received < count {
+            break;
+        }
+        cursor += received as u32;
+    }
+    Ok(())
 }
 
 impl Directory {
@@ -301,6 +482,8 @@ pub(crate) fn errno(error: io::Error) -> u32 {
         io::ErrorKind::IsADirectory => 21,
         io::ErrorKind::Interrupted => 4,
         io::ErrorKind::WouldBlock => 35,
+        io::ErrorKind::NotSeekable => 29,
+        io::ErrorKind::OutOfMemory => ENOMEM,
         _ => EIO,
     }
 }
@@ -358,6 +541,200 @@ pub(crate) fn stat64(
     write_stat64(memory, output, &info)
 }
 
+pub(crate) fn readlink(
+    memory: &mut Memory,
+    firmware: Option<&Firmware>,
+    pointer: u32,
+    output: u32,
+    capacity: u32,
+) -> BsdResult {
+    if capacity == 0 {
+        return Err(EINVAL);
+    }
+    let name = guest_path(memory, pointer)?;
+    let path = firmware.ok_or(ENOENT)?.resolve_link(&name).map_err(errno)?;
+    let target = path.read_link().map_err(errno)?;
+    let bytes = target.as_os_str().as_bytes();
+    let bytes = &bytes[..bytes.len().min(capacity as usize)];
+    if !memory.write_raw(output, bytes) {
+        return Err(EFAULT);
+    }
+    Ok(bytes.len() as u32)
+}
+
+pub(crate) fn getattrlist(
+    memory: &mut Memory,
+    firmware: Option<&Firmware>,
+    [pointer, attributes, output, capacity, options]: [u32; 5],
+) -> BsdResult {
+    const RETURNED: u32 = 0x80000000;
+    const COMMON: u32 = 0x8803ceab | 0x8627de2f;
+    let mut bytes = [0; 24];
+    if !memory.read_raw(attributes, &mut bytes) {
+        return Err(EFAULT);
+    }
+    if word(&bytes, 0) as u16 != 5 || capacity < 4 {
+        return Err(EINVAL);
+    }
+    let (common, volume, directory, file, fork) = (
+        word(&bytes, 4),
+        word(&bytes, 8),
+        word(&bytes, 12),
+        word(&bytes, 16),
+        word(&bytes, 20),
+    );
+    if options & !13 != 0
+        || options & 8 != 0 && common & RETURNED == 0
+        || common & !COMMON != 0
+        || directory & !5 != 0
+        || file & !0x3601 != 0
+        || volume != 0
+        || fork != 0
+    {
+        return Err(ENOTSUP);
+    }
+    let firmware = firmware.ok_or(ENOENT)?;
+    let guest = guest_path(memory, pointer)?;
+    let host = if options & 1 != 0 {
+        firmware.resolve_link(&guest)
+    } else {
+        firmware.resolve(&guest)
+    }
+    .map_err(errno)?;
+    let info = host.symlink_metadata().map_err(errno)?;
+    let root = firmware.root();
+    let name = Path::new("/").join(host.strip_prefix(root).map_err(|_| EINVAL)?);
+    let is_directory = info.is_dir();
+    let parent = if common & 0x04000080 != 0 {
+        host.parent()
+            .filter(|parent| parent.starts_with(root))
+            .unwrap_or(root)
+            .metadata()
+            .map_err(errno)?
+            .ino()
+    } else {
+        0
+    };
+    let vnode = match info.mode() >> 12 {
+        8 => 1,
+        4 => 2,
+        6 => 3,
+        2 => 4,
+        10 => 5,
+        12 => 6,
+        1 => 7,
+        _ => 0,
+    };
+    let mut record = vec![0; 4];
+    let mut references = Vec::new();
+    if common & RETURNED != 0 {
+        for value in [
+            common,
+            0,
+            if is_directory { directory } else { 0 },
+            if is_directory { 0 } else { file },
+            0,
+        ] {
+            record.extend(value.to_le_bytes());
+        }
+    }
+    if common & 1 != 0 {
+        references.push((
+            record.len(),
+            name.file_name().unwrap_or(OsStr::new("/")).as_bytes(),
+        ));
+        record.extend([0; 8]);
+    }
+    if common & 2 != 0 {
+        record.extend((info.dev() as u32).to_le_bytes());
+    }
+    if common & 4 != 0 {
+        record.extend(info.dev().to_le_bytes());
+    }
+    if common & 8 != 0 {
+        record.extend((vnode as u32).to_le_bytes());
+    }
+    for (flag, value) in [(0x20, info.ino()), (0x80, parent)] {
+        if common & flag != 0 {
+            record.extend((value as u32).to_le_bytes());
+            record.extend([0; 4]); // The guest does not expose inode generations.
+        }
+    }
+    for (flag, (seconds, nanos)) in [
+        (0x200, creation_time(&info)),
+        (0x400, (info.mtime(), info.mtime_nsec())),
+        (0x800, (info.ctime(), info.ctime_nsec())),
+        (0x1000, (info.atime(), info.atime_nsec())),
+    ] {
+        if common & flag != 0 {
+            record.extend((seconds as u32).to_le_bytes());
+            record.extend((nanos as u32).to_le_bytes());
+        }
+    }
+    if common & 0x4000 != 0 {
+        record.extend([0; 32]);
+    }
+    for (flag, value) in [
+        (0x8000, info.uid()),
+        (0x10000, info.gid()),
+        (0x20000, info.mode()),
+        (0x40000, 0),
+        (0x200000, 5),
+    ] {
+        if common & flag != 0 {
+            record.extend(value.to_le_bytes());
+        }
+    }
+    if common & 0x02000000 != 0 {
+        record.extend(info.ino().to_le_bytes());
+    }
+    if common & 0x04000000 != 0 {
+        record.extend(parent.to_le_bytes());
+    }
+    if common & 0x08000000 != 0 {
+        references.push((record.len(), name.as_os_str().as_bytes()));
+        record.extend([0; 8]);
+    }
+    if (if is_directory { directory } else { file }) & 1 != 0 {
+        record.extend((info.nlink() as u32).to_le_bytes());
+    }
+    if is_directory {
+        if directory & 4 != 0 {
+            record.extend(
+                u32::from(name == Path::new("/") || name == Path::new("/private/var"))
+                    .to_le_bytes(),
+            );
+        }
+    } else {
+        for (flag, value) in [
+            (0x200, info.size()),
+            (0x400, info.blocks() * 512),
+            (0x1000, 0),
+            (0x2000, 0),
+        ] {
+            if file & flag != 0 {
+                record.extend(value.to_le_bytes());
+            }
+        }
+    }
+    for (offset, value) in references {
+        let distance = (record.len() - offset) as u32;
+        let size = (value.len() + 1) as u32;
+        record[offset..offset + 4].copy_from_slice(&distance.to_le_bytes());
+        record[offset + 4..offset + 8].copy_from_slice(&size.to_le_bytes());
+        record.extend(value);
+        record.resize((record.len() + 1).next_multiple_of(4), 0);
+    }
+    let size = record.len() as u32;
+    let returned = size.min(capacity);
+    let reported = if options & 4 != 0 { size } else { returned };
+    record[..4].copy_from_slice(&reported.to_le_bytes());
+    if !memory.write_raw(output, &record[..returned as usize]) {
+        return Err(EFAULT);
+    }
+    Ok(0)
+}
+
 pub(crate) fn access(
     memory: &Memory,
     firmware: Option<&Firmware>,
@@ -391,18 +768,11 @@ fn write_stat64(memory: &mut Memory, output: u32, info: &std::fs::Metadata) -> B
     bytes[16..20].copy_from_slice(&info.uid().to_le_bytes());
     bytes[20..24].copy_from_slice(&info.gid().to_le_bytes());
     bytes[24..28].copy_from_slice(&(info.rdev() as u32).to_le_bytes());
-    let creation = info
-        .created()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or((0, 0), |time| {
-            (time.as_secs() as i64, i64::from(time.subsec_nanos()))
-        });
     let times = [
         (info.atime(), info.atime_nsec()),
         (info.mtime(), info.mtime_nsec()),
         (info.ctime(), info.ctime_nsec()),
-        creation,
+        creation_time(info),
     ];
     for (slot, (sec, nanos)) in bytes[28..60].as_chunks_mut::<8>().0.iter_mut().zip(times) {
         slot[..4].copy_from_slice(&(sec as u32).to_le_bytes());
@@ -416,6 +786,15 @@ fn write_stat64(memory: &mut Memory, output: u32, info: &std::fs::Metadata) -> B
         return Err(EFAULT);
     }
     Ok(0)
+}
+
+fn creation_time(info: &std::fs::Metadata) -> (i64, i64) {
+    info.created()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or((0, 0), |time| {
+            (time.as_secs() as i64, i64::from(time.subsec_nanos()))
+        })
 }
 
 pub(crate) fn statfs64(
