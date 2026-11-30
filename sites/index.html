@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PortQuarry — original iOS 6 inside an iOS app</title>
-<meta name="description" content="PortQuarry runs the original iOS 6 userland inside an ordinary iOS or macOS app, without JIT.">
+<meta name="description" content="PortQuarry runs the original iOS 6 userland inside an ordinary iOS app, without JIT.">
 <style>
   :root {
     --linen: #44474f;
@@ -267,8 +267,8 @@
       <span data-lang="en">The original iOS 6, running inside an app.</span>
       <span data-lang="zh">原版 iOS 6，运行在一个应用里。</span>
     </h2>
-    <p data-lang="en">PortQuarry runs the unmodified iOS 6.0 userland — dyld, UIKit, CoreAnimation, Settings, Photos — on a modern iPhone or Mac. An ARMv7 interpreter executes the code, a small kernel layer answers its system calls, and nothing is compiled at run time.</p>
-    <p data-lang="zh">PortQuarry 在现代 iPhone 和 Mac 上运行未经修改的 iOS 6.0 用户态程序：dyld、UIKit、CoreAnimation、「设置」、「照片」。ARMv7 解释器执行代码，一个小型内核层应答系统调用，运行时不生成任何机器码。</p>
+    <p data-lang="en">PortQuarry runs the unmodified iOS 6.0 userland — dyld, UIKit, CoreAnimation, Settings, Photos — on a modern iPhone or iPad. An ARMv7 interpreter executes the code, a small kernel layer answers its system calls, and nothing is compiled at run time.</p>
+    <p data-lang="zh">PortQuarry 在现代 iPhone 和 iPad 上运行未经修改的 iOS 6.0 用户态程序：dyld、UIKit、CoreAnimation、「设置」、「照片」。ARMv7 解释器执行代码，一个小型内核层应答系统调用，运行时不生成任何机器码。</p>
     <div class="buttons">
       <a class="glossy" href="https://github.com/atomsprout/portquarry/releases">
         <span data-lang="en">Download</span><span data-lang="zh">下载</span>
@@ -277,8 +277,8 @@
         <span data-lang="en">Source</span><span data-lang="zh">源码</span>
       </a>
     </div>
-    <div class="fine" data-lang="en">iOS 17 or later on arm64 · macOS 13 or later on Apple Silicon · unsigned builds</div>
-    <div class="fine" data-lang="zh">arm64 设备上的 iOS 17 及以上 · Apple Silicon 上的 macOS 13 及以上 · 未签名构建</div>
+    <div class="fine" data-lang="en">iOS 17 or later on arm64 · unsigned build</div>
+    <div class="fine" data-lang="zh">arm64 设备上的 iOS 17 及以上 · 未签名构建</div>
   </div>
 
   <div>
@@ -431,27 +431,27 @@
 <pre data-lang="en"><span class="note"># Build the interpreter and run the tests</span>
 make cpu-test test-interpreter
 
-<span class="note"># Original Settings on the interpreter, on a Mac</span>
+<span class="note"># Original Settings on the interpreter, on a development Mac</span>
 PYTHONPATH="$PWD/cpu/python" make settings-first-frame \
   FIRMWARE_ROOT=/path/to/10A403/mount
 
 <span class="note"># The iOS app, in the Simulator</span>
 make ios-simulator IOS_SIMULATOR=booted
 
-<span class="note"># Both packages: a macOS disk image and an iOS .ipa</span>
+<span class="note"># The unsigned iOS .ipa</span>
 make release
 </pre>
 <pre data-lang="zh"><span class="note"># 构建解释器并运行测试</span>
 make cpu-test test-interpreter
 
-<span class="note"># 在 Mac 上用解释器运行原版「设置」</span>
+<span class="note"># 在开发用的 Mac 上用解释器运行原版「设置」</span>
 PYTHONPATH="$PWD/cpu/python" make settings-first-frame \
   FIRMWARE_ROOT=/path/to/10A403/mount
 
 <span class="note"># 在模拟器里运行 iOS 应用</span>
 make ios-simulator IOS_SIMULATOR=booted
 
-<span class="note"># 两个产物：macOS 磁盘映像和 iOS .ipa</span>
+<span class="note"># 未签名的 iOS .ipa</span>
 make release
 </pre>
     </div>

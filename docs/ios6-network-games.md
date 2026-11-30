@@ -16,15 +16,15 @@ uv run --offline --script tests/check_settings_wifi_join.py \
 
 使用 Apple 2012 年的 SimpleURLConnections 示例，在 10A403 中用原版 NSURLConnection 从公网下载并显示图片。固件内置根证书用于验证连接。用相同固件的 Security.framework 检查了有效证书、不可信 CA 和主机名不匹配三种情形。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
 
-原版 Safari 可通过 macOS 启动器或 `window.py --system-app com.apple.mobilesafari --network --open-url URL` 打开。已实测载入公网 `https://example.com/`。在本地 HTTP 和 HTTPS 测试页中已验证原版 WebKit 执行 JavaScript、滚动和链接跳转。其他公网网站的兼容性仍需逐站验证。
+原版 Safari 可在 iOS 应用里打开，开发时也可用 `system_app.py --system-app com.apple.mobilesafari --network --open-url URL`。已实测载入公网 `https://example.com/`。在本地 HTTP 和 HTTPS 测试页中已验证原版 WebKit 执行 JavaScript、滚动和链接跳转。其他公网网站的兼容性仍需逐站验证。
 
-构建该示例并启动后，按窗口内的 Get 即可复跑公网取图。
+构建该示例并启动后，`-GetURLText` 让它启动后自动取图。
 
 ```sh
 mkdir -p build
 tools/build-urlconnect.sh build/URLConnect-iOS6.app
-uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-https.png \
-  --run-app build/URLConnect-iOS6.app --network --guest-arg=-GetURLText \
+uv run --script system_app.py --root /path/to/10A403/mount --frame build/ios6-https.png \
+  --app build/URLConnect-iOS6.app --network --guest-arg=-GetURLText \
   --guest-arg=https://www.google.com/images/branding/googlelogo/1x/googlelogo_color_272x92dp.png
 ```
 
@@ -42,14 +42,14 @@ Flappy Bird 使用 OpenGL ES 2 着色器、纹理帧缓冲和有索引绘制。`
 ```sh
 mkdir -p build
 tools/build-lights-off.py /path/to/iPhoneOS5.0.sdk build/LightsOffTouch.app
-make app-simulator FIRMWARE_ROOT=/path/to/10A403/mount APP=build/LightsOffTouch.app
+make app-first-frame FIRMWARE_ROOT=/path/to/10A403/mount APP=build/LightsOffTouch.app
 
 tools/build-inethack.py /path/to/iPhoneOS5.0.sdk build/iNetHack.app
-uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-inethack.png \
-  --run-app build/iNetHack.app --guest-env='NETHACKOPTIONS=!legacy'
+uv run --script system_app.py --root /path/to/10A403/mount --frame build/ios6-inethack.png \
+  --app build/iNetHack.app --guest-env='NETHACKOPTIONS=!legacy'
 
-uv run --script window.py --root /path/to/10A403/mount --frame build/ios6-touch-and-go.png \
-  --run-app /path/to/TouchAndGo.ipa --host-gles --host-openal --host-audioqueue
+uv run --script system_app.py --root /path/to/10A403/mount --frame build/ios6-touch-and-go.png \
+  --app /path/to/TouchAndGo.ipa --host-gles --host-openal --host-audioqueue
 uv run --script tests/check_flappy_bird.py --root /path/to/10A403/mount \
   --app /path/to/FlappyBird.ipa --output build/ios6-flappy-test
 make firmware-gles1-test FIRMWARE_ROOT=/path/to/10A403/mount
@@ -68,5 +68,4 @@ Flypaper 名称有歧义。Andrea Pace 的 2011 年版是让苍蝇躲障碍的�
 | 照片、相机和墙纸 | 独立启动的原版「照片」能打开新建相簿对话框，用原版键盘输入相簿名，并在隔离图库数据库中保存新相簿。使用持久化数据卷重启后，相簿列表显示保存的 `Q`；点入后显示原版空相簿画面。取消新建对话框后一次重开、输入和保存的严格测试在源码运行连续三次通过，DMG 内程序也通过一次；相簿重启后打开和安装包基础冒烟测试通过。窗口抓取现在等 UIKit 解除交互屏蔽，避免把无法操作的过渡画面显示给用户。原版「亮度与墙纸」面板、系统缩略图和单张预览已可操作；分别选择「设为锁定屏幕」和「设为主屏幕」后，持久化设备目录写出对应壁纸。运行中的原版 SpringBoard 已实测即时刷新锁屏与主屏背景。亮度滑块数值可保存，macOS 窗口会调暗模拟画面。预先把 JPEG 放入 DCIM 的隔离测试没有导入照片，仍需接通原版图库写入 API；其他相册操作与拍摄照片仍需验证。 [相册触摸排查](ios6-photos-cancel-investigation.md) · [照片导入测试](ios6-photo-import-investigation.md) · [设置实测](ios6-settings.md) |
 | 网络与服务 | Safari 已加载公网 HTTPS。同一持久化设备目录中的 Wi-Fi OFF/ON 跨三次原版「设置」启动得到验证，恢复 ON 后原版 Safari 从该目录完成本地 HTTP 请求、JavaScript 执行和页面绘制。原版网络列表显示 `PortQuarry Host` 宿主路由，随 ON/OFF/ON 出现、消失和恢复。实验性 SystemConfiguration helper 下，点选后可完成关联并显示连接勾选，Safari 仍通过本地 HTTP、JavaScript 和绘制测试；同进程快速 OFF→ON 的触摸稳定性待修复。使用新 TLS、证书或 WebKit 特性的网页需逐站验证。真实 Wi-Fi 选网、蓝牙、蜂窝及 Bonjour 尚未实现。 [来宾联网](../README.md#来宾联网) |
 | 系统设置和在线服务 | 通知列表、自动锁定、邮件账户仍缺相应服务。VPN 连接、软件更新和密码锁定仅验证到各自的页面或初始化。App Store 下载和 Game Center 登录未验收。 [设置实测](ios6-settings.md) |
-| 游戏存档和设置保留 | 独立启动时可用 `--data-dir` 保留来宾应用容器。原版 Flappy Bird 两次运行均在同一容器写入 `Documents/score.dat` 和偏好文件；隔离测试卷预置的最高分 `7` 已验证跨次显示与落盘。启动器的独立模式及主屏拉起的应用默认保留数据；共享设备目录只允许一个应用写入，切换时前一个应用会先保存退出。SpringBoard 本身仍使用临时容器。 |
-| 安装和分发 | Apple Silicon DMG 可在本机挂载并安装，仍需 Apple 公证、Gatekeeper 和另一台 Mac 上的首次启动验收。 [安装包说明](macos-install.md) |
+| 游戏存档和设置保留 | 独立启动时可用 `--data-dir` 保留来宾应用容器。原版 Flappy Bird 两次运行均在同一容器写入 `Documents/score.dat` 和偏好文件；隔离测试卷预置的最高分 `7` 已验证跨次显示与落盘。iOS 应用的独立模式及主屏拉起的应用默认保留数据；共享设备目录只允许一个应用写入，切换时前一个应用会先保存退出。SpringBoard 本身仍使用临时容器。 |

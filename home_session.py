@@ -1,10 +1,9 @@
 """Run the original SpringBoard and the apps it launches inside one host process.
 
-On a Mac the window starts every guest as a process of its own. iOS allows a single
-process, so here each guest is a thread with its own emulator. The session shows the
-frames of whichever guest is in front and sends the host's input to it.
+iOS allows a single process, so each guest is a thread with its own emulator. The session
+shows the frames of whichever guest is in front and sends the host's input to it.
 
-Host input uses the lines that window.py writes: `touch down X Y`, `home down`, ... Two more
+Host input arrives as lines: `touch down X Y`, `home down`, ... Two more
 lines belong to the session itself: `hibernate` saves SpringBoard and keeps it still, `thaw` lets
 it run again (see guest_hibernate).
 """

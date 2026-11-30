@@ -2,7 +2,7 @@
 
 BuzzBee 是随 PortQuarry 附带的一个小游戏：点屏幕让蜜蜂往上飞，从蜂巢柱子之间的空隙穿过去，碰到柱子或地面就结束。它是本项目原创的，名字、玩法细节、画面和代码都是自己的，所以可以和应用一起公开发布。
 
-iOS 应用里它出现在 iOS 6 主屏的应用里，也列在设置页的 `Your apps` 下（不能移除）；Mac 的启动器里在「Open」菜单选 `BuzzBee`。
+iOS 应用里它出现在 iOS 6 主屏的第二页，也列在设置页的 `Your apps` 下（不能移除）。
 
 ## 怎么构建
 
@@ -10,7 +10,7 @@ iOS 应用里它出现在 iOS 6 主屏的应用里，也列在设置页的 `Your
 games/buzzbee/build.sh build/BuzzBee.ipa
 ```
 
-产物是一个未加密的 iOS 6 应用（armv7），和导入的游戏一样由原版 iOS 6 运行。iOS 应用和 Mac 包在打包时都会自动构建它。需要的只有 Xcode 命令行工具里的 `clang` 和 `ld`，以及 `python3`。
+产物是一个未加密的 iOS 6 应用（armv7），和导入的游戏一样由原版 iOS 6 运行。iOS 应用在打包时会自动构建它。需要的只有 Xcode 命令行工具里的 `clang` 和 `ld`，以及 `python3`。
 
 | 文件 | 内容 |
 | --- | --- |

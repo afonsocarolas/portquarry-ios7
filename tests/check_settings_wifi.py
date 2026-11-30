@@ -115,7 +115,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--executable', type=Path, help='run an installed PortQuarry launcher')
+    parser.add_argument('--executable', type=Path, help='run this PortQuarry executable instead of the sources')
     parser.add_argument('--data-dir', type=Path, help='keep guest settings between launches')
     parser.add_argument('--experimental-configd', action='store_true',
                         help='exercise the original SystemConfiguration helper and dynamic store')

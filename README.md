@@ -71,24 +71,20 @@ iOS 应用右上角的齿轮（设置页）里有 `Report a Problem…`：它在
 
 有新版本时，设置页的 About 里会多出一行提示，点它打开发布页。详见 [侧载说明](docs/ios-sideload.md#更新提示)。
 
-## macOS 本地测试包
-
-在 Apple Silicon Mac 上运行 `make macos-package`，构建可拖入「应用程序」的 DMG。包内带有运行所需的 Python 和项目自己的 ARMv7 解释器。使用时自行提供原版固件。构建方式、启动入口和验证步骤见 [macOS 安装包说明](docs/macos-install.md)。
-
 ## iOS 应用与解释器
 
 ```sh
 make cpu-test test-interpreter     # 解释器单元测试，并在解释器上重跑 make test
 make ios-simulator IOS_SIMULATOR=<UDID> \
   IOS_ENVIRONMENT='PQ_FIRMWARE_ROOT=/path/to/10A403/mount PQ_AUTORUN=settings'
-make release                       # 一次构建出 macOS DMG 和未签名的 iOS IPA
+make release                       # 构建未签名的 iOS IPA
 ```
 
 解释器在原版「设置」启动全程与 Unicorn 逐块对拍，约 9183 万个代码块没有不一致；同一场景下总耗时约 7 秒，Unicorn 约 24 秒。iOS 应用已在一台实体 iPhone 14 和模拟器上验收。构建方式、固件导入和已知边界见 [iOS 应用](docs/ios-app.md)，安装步骤见 [在 iPhone 上安装](docs/ios-sideload.md)。
 
-## 在这台 Mac 上复跑
+## 在 Mac 上开发和测试
 
-需要 Xcode 命令行工具和 `uv`。打开模拟器窗口还需要带 Tk 的 Python。
+PortQuarry 只为 iPhone 和 iPad 发布应用。开发和测试在 Apple Silicon Mac 的命令行上进行，需要 Xcode 命令行工具和 `uv`。
 
 ```sh
 make test
@@ -97,28 +93,22 @@ make springboard-first-frame FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard-boot FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard-lock-screen FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make settings-first-frame FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
-make simulator FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount FRAME=build/simulator.png
-make settings-simulator FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount
 make springboard FIRMWARE_ROOT=/tmp/ios5-userland-lab.owdlAH/mount GUEST_TIMEOUT=90 \
   ENTRY_FLAG='--frame build/springboard-live.png'
 ```
 
 `firmware-smoke` 验证原版程序的入口、CoreAnimation 渲染线程收到消息 `40001`、绘图探针、开机画面、SpringBoard 的开机通知、锁屏、独立运行的设置首页、原版 libSystem 的 DNS 解析和原版 Security.framework 的证书验证。`springboard-first-frame`、`springboard-lock-screen` 和 `settings-first-frame` 保存对应流程的第一帧非黑画面并退出。最后一条命令让 SpringBoard 继续运行并更新截图。临时挂载消失后，可以按下面的步骤重新准备固件。
 
-`make simulator` 在 Mac 窗口显示来宾画面，默认使用已完成首次设置的空白虚拟设备配置。该配置保持虚拟屏幕可见，并关闭自动启动电话和邮件的后台行为。设置只写入临时来宾数据卷。锁屏出现后点窗口下方的 Home，再把滑块拖到底。主屏显示后点按「设置」，等待新来宾进程提交画面。`make settings-simulator` 可在窗口中直接打开原版「设置」。
-
-可以通过 `SIMULATOR_FLAGS='--configured --battery-level 37 --battery-state charging --battery-percentage'` 配置虚拟电池。电量范围为 0–100，供电状态支持 `unplugged`、`charging` 和 `plugged`。默认电量为 100%，状态为 `unplugged`。加入 `--battery-percentage` 可在原版状态栏显示数字百分比。配置在来宾启动时读取。
+要看着来宾运行并用手操作，用 iOS 模拟器里的 iOS 应用（`make ios-simulator`，见 [iOS 应用](docs/ios-app.md)）。命令行入口 `system_app.py` 把来宾的画面写进 PNG 文件，`--input-stdin` 从标准输入读入触摸和按键；`--battery-level`、`--battery-state` 和 `--battery-percentage` 配置虚拟电池。
 
 测试和打包都在本机运行，仓库没有配置持续集成。发布前依次执行 `make test`、`make cpu-test test-interpreter`，装有固件时再执行 `make firmware-ios6-smoke`。
 
 ## 导入早期 iOS 应用
 
-可以导入最低系统版本不高于当前来宾的未加密 ARMv6／ARMv7 设备应用，支持本地 `.ipa` 或 `.app`。每次启动使用临时应用容器。`make simulator APP=…` 将应用加入 SpringBoard，`make app-simulator APP=…` 直接打开该应用。在 `window.py` 重复指定 `--app PATH` 可以加入多个应用。
+可以导入最低系统版本不高于当前来宾的未加密 ARMv6／ARMv7 设备应用，支持本地 `.ipa` 或 `.app`。每次启动使用临时应用容器。`system_app.py --app PATH` 直接打开该应用；在 iOS 应用里，加入的应用出现在主屏第二页。
 
 ```sh
 make app-first-frame FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.ipa
-make app-simulator FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.app
-make simulator FIRMWARE_ROOT=/path/to/9A334 APP=/path/to/Example.app NETWORK=1
 ```
 
 可从 Apple 官方归档重建 SimpleURLConnections，使用原版 Objective-C 源码和图片资源。构建脚本用当前 Xcode 生成 ARMv7 可执行文件，并将编译后的界面资源转换成 UIKit 5 可读的格式。 [Apple 原始示例](https://developer.apple.com/library/archive/samplecode/SimpleURLConnections/Introduction/Intro.html)
@@ -128,8 +118,8 @@ mkdir -p build
 tools/build-urlconnect.sh build/URLConnect.app
 python3 -m http.server --bind 127.0.0.1 --directory build/URLConnect.app 9000
 # 在另一个终端打开应用，点按 Get。
-uv run --script window.py --root /path/to/9A334 --frame build/urlconnect.png \
-  --run-app build/URLConnect.app --network \
+uv run --script system_app.py --root /path/to/9A334 --frame build/urlconnect.png --input-stdin \
+  --app build/URLConnect.app --network \
   --guest-arg=-GetURLText --guest-arg=http://localhost:9000/TestImage1.png
 ```
 
@@ -140,12 +130,12 @@ Touch & Go LITE 原版 IPA 可从 touchHLE 的应用归档下载。 [作者授�
 ```sh
 mkdir -p build
 tools/build-inethack.py /path/to/iPhoneOS5.0.sdk build/iNetHack.app
-make app-simulator FIRMWARE_ROOT=/path/to/9A334 APP=build/iNetHack.app
+make app-first-frame FIRMWARE_ROOT=/path/to/9A334 APP=build/iNetHack.app
 ```
 
 ## 来宾联网
 
-为 `emulate.py`、`system_app.py` 或 `window.py` 加上 `--network`，来宾应用即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。使用 Make 启动应用时可传 `NETWORK=1`。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。
+为 `emulate.py` 或 `system_app.py` 加上 `--network`，来宾应用即可通过宿主发起 IPv4／IPv6 的 TCP 和 UDP 连接。使用 Make 启动应用时可传 `NETWORK=1`。地址解析走来宾的原版 libSystem 和模拟的 mDNSResponder，支持 A、AAAA 及 PTR。来宾绑定的监听地址限于宿主回环接口。
 
 iOS 6 用 `NETWORK=1` 启动时，原版「设置」中的 Wi-Fi 开关控制虚拟网络，列表显示 `PortQuarry Host` 宿主路由。使用 `--data-dir` 时，开关状态在重启后保留，同一设备数据目录中的 Safari 等应用也遵守该状态。关闭时断开已建立的来宾 TCP、UDP 和 DNS 套接字。实际流量由 Mac 的现有连接转发。列表中的虚拟网络点选关联尚未完成；物理 Wi-Fi 扫描和入网、蜂窝网络及 Bonjour 服务发现也未实现。
 
@@ -179,9 +169,9 @@ make firmware-smoke FIRMWARE_ROOT="$lab_dir/mount"
 
 PortQuarry 可直接运行 iPhone 4 GSM 原版 iOS 6.0（10A403）的「设置」、Safari 和「照片」，输出 640 × 960 Retina 画面。`launchd`、`backboardd` 和 SpringBoard 均进入原始程序入口。原版 `lsd` 生成应用目录后，SpringBoard 发出 `com.apple.springboard.bootedcleanly` 并显示锁屏。已实测拖动原版滑块解锁，从主屏打开「设置」并进入 Wi-Fi 页面，按 Home 返回，再次打开后继续操作同一页面。独立启动「照片」时，原版 `checkpointd` 生成设备缓存，原版 `assetsd` 在隔离来宾数据卷中建立图库；已实测打开新建相簿对话框、用原版键盘输入标题，并在图库数据库中保存相簿。
 
-独立启动应用时可用 `--data-dir /path/to/device-data` 保留来宾的照片图库、设置和应用存档。原版「照片」重启后可显示并打开先前保存的空相簿。macOS 启动器把独立模式及主屏启动的应用数据存到 `~/Library/Application Support/PortQuarry/Devices/`。同一设备目录一次只由一个应用写入；从主屏切换应用时，前一个应用会先保存并退出。SpringBoard 本身仍使用临时容器，但会读取该设备目录中已保存的锁屏与主屏壁纸文件。已用非默认测试壁纸验证原版锁屏渲染；原版「设置」能写出主屏壁纸文件。桌面窗口检测到壁纸文件变化后会通知运行中的 SpringBoard，锁屏和主屏都已实测即时刷新。
+独立启动应用时可用 `--data-dir /path/to/device-data` 保留来宾的照片图库、设置和应用存档。原版「照片」重启后可显示并打开先前保存的空相簿。同一设备目录一次只由一个应用写入；从主屏切换应用时，前一个应用会先保存并退出。SpringBoard 本身仍使用临时容器，但会读取该设备目录中已保存的锁屏与主屏壁纸文件。已用非默认测试壁纸验证原版锁屏渲染；原版「设置」能写出主屏壁纸文件。
 
-原版「设置」的亮度滑块经 BackBoard 消息保存到同一设备目录，重启后恢复。macOS 窗口按保存值调暗模拟画面，不更改 Mac 的实体屏幕亮度。命令行输出的原始来宾帧不叠加这个调暗层。
+原版「设置」的亮度滑块经 BackBoard 消息保存到同一设备目录，重启后恢复。
 
 iOS 6 继续使用 ARMv7 和同类共享缓存格式。启动层新增了 `LC_MAIN`，更换了 ARM commpage 地址和部分 Mach 接口，并使用新版 `libdispatch` 工作线程协议。显示与触摸服务迁到独立的 `backboardd`，应用清单查询改用 XPC。PortQuarry 在 UI 来宾中启动原版 QuartzCore 渲染服务，通过共享映射接收像素，并为原版 MobileInstallation 客户端提供应用清单。
 
@@ -193,7 +183,6 @@ uv run --script prepare_firmware.py "$ios6_dir/firmware.ipsw" "$ios6_dir/root.dm
 mkdir "$ios6_dir/mount"
 hdiutil attach -readonly -nobrowse -noautofsck -mountpoint "$ios6_dir/mount" "$ios6_dir/root.dmg"
 make firmware-ios6-smoke FIRMWARE_ROOT="$ios6_dir/mount"
-make settings-simulator FIRMWARE_ROOT="$ios6_dir/mount" SETTINGS_FRAME=build/ios6-settings-window.png
 ```
 
 `firmware-ios6-smoke` 验证上述入口、SpringBoard 开机通知和首帧、CoreGraphics 像素、原版 libSystem DNS 与 Security.framework，以及「设置」和 Safari 的完整画面。主屏测试拖动原版锁屏滑块，检查 SpringBoard 发布解锁状态并画出图标网格和 Dock。测试还给原版「设置」发送触摸并检查「勿扰模式」和 Wi-Fi 开关。

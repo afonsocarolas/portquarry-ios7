@@ -4,7 +4,7 @@ The host app starts this module on a dedicated thread and talks to it through
 two pipes and two C callbacks whose addresses arrive in the environment:
 
 * PQ_COMMAND_FD  one JSON object per line: what to run next
-* PQ_INPUT_FD    touch and button lines, in the format window.py sends
+* PQ_INPUT_FD    touch and button lines: `touch down X Y`, `home down`, ...
 * PQ_FRAME_CALLBACK   void (*)(const void *bgra, int width, int height, int stride)
 * PQ_STATUS_CALLBACK  void (*)(const char *json)
 

@@ -11,13 +11,7 @@ SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
 PACKAGE_VERSION ?= 0.1.7
-MACOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64.dmg
-SIMULATOR_FLAGS ?= --configured
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
-
-.PHONY: macos-package macos-package-smoke
-macos-package:
-	uv run --managed-python --python 3.14.7 --script tools/package-macos.py --version "$(PACKAGE_VERSION)"
 
 # The ARMv7 interpreter in cpu/ replaces Unicorn wherever its Python front end comes first on the path.
 INTERPRETER_PATH = $(CURDIR)/cpu/python$(if $(PYTHONPATH),:$(PYTHONPATH))
@@ -59,24 +53,16 @@ ios-ipa-with-ios6: ios-python
 	@test -f "$(IOS_FIRMWARE_ARCHIVE)" || { echo "Pack the firmware first: tools/pack-ios-firmware.py <mount> ios6-root.tar && zstd -19 -T0 ios6-root.tar" >&2; exit 2; }
 	ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
 
-# One build, two packages: a macOS disk image and an unsigned iOS package.
-release: macos-package ios-ipa
-	@ls -1 build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64.dmg "$(IOS_PACKAGE)"
+# A release is one unsigned iOS package.
+release: ios-ipa
+	@ls -1 "$(IOS_PACKAGE)"
 
 # The same pair with the iOS 6 firmware inside, for people who hold that firmware.
 .PHONY: release-with-ios6
-release-with-ios6: macos-package-with-ios6 ios-ipa-with-ios6
-	@ls -1 build/dist/PortQuarry-$(PACKAGE_VERSION)-macOS-arm64-with-ios6.dmg "$(IOS_PACKAGE_WITH_IOS6)"
+release-with-ios6: ios-ipa-with-ios6
+	@ls -1 "$(IOS_PACKAGE_WITH_IOS6)"
 
-.PHONY: macos-package-with-ios6
-macos-package-with-ios6:
-	uv run --managed-python --python 3.14.7 --script tools/package-macos.py --version "$(PACKAGE_VERSION)" \
-		--ios6-root-image artifacts/firmware/ios6/iPhone3,1_6.0_10A403-root.dmg
-
-macos-package-smoke:
-	uv run --python 3.14.7 python tests/check_macos_package.py "$(MACOS_PACKAGE)" $(if $(IOS5_ROOT),--ios5-root "$(IOS5_ROOT)") $(if $(FIRMWARE_ROOT),--ios6-root "$(FIRMWARE_ROOT)")
-
-.PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen simulator
+.PHONY: demo launchd backboardd settings-entry springboard springboard-render-smoke springboard-first-frame springboard-boot springboard-ios6-boot springboard-ios6-first-frame springboard-lock-screen
 demo: $(GUEST)
 	$(PYTHON) --trace $(GUEST)
 
@@ -101,10 +87,6 @@ launchd backboardd settings-entry springboard springboard-render-smoke springboa
 build:
 	mkdir -p $@
 
-simulator: | build
-	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
-	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(FRAME)" $(if $(APP),--app "$(APP)") $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
-
 build/abi-probe.o: guest/abi-probe.s | build
 	xcrun clang -target armv7-apple-ios5.0 -isysroot / -c $< -o $@
 
@@ -119,16 +101,6 @@ firmware-photos-persistence-smoke:
 .PHONY: firmware-wifi-persistence-smoke
 firmware-wifi-persistence-smoke:
 	uv run --script tests/check_wifi_power_persistence.py --root "$(FIRMWARE_ROOT)" --output build/ios6-wifi-persistence
-
-.PHONY: firmware-home-wifi-persistence-smoke
-firmware-home-wifi-persistence-smoke:
-	uv run --script tests/check_home_wifi_persistence.py --root "$(FIRMWARE_ROOT)" --output build/ios6-home-wifi-persistence
-
-.PHONY: firmware-home-system-apps-smoke
-firmware-home-system-apps-smoke:
-	uv run --script tests/check_safari_from_home.py --root "$(FIRMWARE_ROOT)" --output build/ios6-safari-from-home
-	uv run --script tests/check_photos_from_home.py --root "$(FIRMWARE_ROOT)" --output build/ios6-photos-from-home
-	uv run --script tests/check_home_app_switch.py --root "$(FIRMWARE_ROOT)" --output build/ios6-home-app-switch
 
 .PHONY: firmware-flappy-score-persistence
 firmware-flappy-score-persistence:
@@ -147,15 +119,11 @@ safari-http-smoke:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	uv run --script tests/check_safari_http.py --root "$(FIRMWARE_ROOT)"
 
-.PHONY: settings-first-frame settings-simulator settings-interaction-smoke settings-wifi-smoke
+.PHONY: settings-first-frame settings-interaction-smoke settings-wifi-smoke
 settings-first-frame: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
 	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
 		--frame "$(SETTINGS_FRAME)" --stop-on-frame
-
-settings-simulator: | build
-	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }
-	uv run --script window.py --settings --root "$(FIRMWARE_ROOT)" --frame "$(SETTINGS_FRAME)" $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
 
 settings-interaction-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
@@ -200,7 +168,7 @@ settings-wifi-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	uv run --script tests/check_settings_wifi.py --root "$(FIRMWARE_ROOT)" --output "$(SETTINGS_WIFI_OUTPUT)"
 
-.PHONY: app-first-frame app-simulator check-app-input
+.PHONY: app-first-frame check-app-input
 check-app-input:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 5.0 image" >&2; exit 2; }
 	@test -n "$(APP)" || { echo "Set APP to a local iOS application or IPA" >&2; exit 2; }
@@ -208,9 +176,6 @@ check-app-input:
 app-first-frame: check-app-input | build
 	uv run --script system_app.py --root "$(FIRMWARE_ROOT)" --timeout $(FRAME_TIMEOUT) \
 		--frame "$(APP_FRAME)" --app "$(APP)" --stop-on-frame $(NETWORK_FLAG)
-
-app-simulator: check-app-input | build
-	uv run --script window.py --root "$(FIRMWARE_ROOT)" --frame "$(APP_FRAME)" --run-app "$(APP)" $(NETWORK_FLAG) $(SIMULATOR_FLAGS)
 
 render: build/graphics-probe
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iPhone 4 GSM firmware" >&2; exit 2; }

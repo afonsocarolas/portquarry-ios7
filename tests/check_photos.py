@@ -189,7 +189,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
-    parser.add_argument('--executable', type=Path, help='run an installed PortQuarry launcher')
+    parser.add_argument('--executable', type=Path, help='run this PortQuarry executable instead of the sources')
     parser.add_argument('--data-dir', type=Path, help='keep the guest Photos library after the test')
     parser.add_argument('--cancel-reopen', action='store_true', help='also require one-tap reopening after Cancel')
     args = parser.parse_args()

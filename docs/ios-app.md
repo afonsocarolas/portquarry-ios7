@@ -1,6 +1,6 @@
 # iOS 应用
 
-`ios/` 是 PortQuarry 的 iOS 外壳：SwiftUI 界面、嵌入的 CPython 3.14 和 [ARMv7 解释器](interpreter.md)。Python 内核层与 Mac 版是同一份源码，在应用内的专用线程上运行，不使用 JIT，也不启动子进程。
+`ios/` 是 PortQuarry 的 iOS 外壳：SwiftUI 界面、嵌入的 CPython 3.14 和 [ARMv7 解释器](interpreter.md)。Python 内核层与开发、测试时在 Mac 命令行上运行的是同一份源码，在应用内的专用线程上运行，不使用 JIT，也不启动子进程。
 
 2026-11-28 实测，固件为 iPhone3,1 iOS 6.0 (10A403)：
 
@@ -29,7 +29,7 @@ make ios-python      # 下载并校验 BeeWare 的 Python 3.14 iOS 支持包（�
 make ios-simulator IOS_SIMULATOR=<模拟器 UDID>
 make ios-ipa         # build/dist/PortQuarry-<版本>-iOS-arm64-unsigned.ipa
 make ios-ipa-with-ios6   # 同上，内置 iOS 6 固件归档，约 748 MB
-make release             # 一次构建：macOS DMG 与 iOS IPA
+make release             # 构建未签名的 iOS IPA
 make release-with-ios6   # 同一对产物，都内置 iOS 6 固件
 ```
 
@@ -167,7 +167,7 @@ iPhone 14 上恢复后翻到第二页、打开导入的 Flappy Bird，游戏以�
 | 部分 | 做法 |
 | --- | --- |
 | 画面 | Python 把来宾提交的 BGRA 帧交给 Swift 的回调，界面直接显示，不再编码 PNG |
-| 输入 | 触摸和 Home 键以 `window.py` 相同的文本行写入管道 |
+| 输入 | 触摸和 Home 键以文本行（`touch down X Y`、`home down` 等）写入管道 |
 | 切换 | 在设置页里选另一种启动方式时，先在 Python 线程里触发 `KeyboardInterrupt` 停下当前来宾，会话收尾后再启动新的；来宾自己停止时回到一个只有 `Home Screen` 按钮的起始页 |
 | 图形 | 导入的应用通过 `host_gl.py` 的 EAGL 后端使用宿主 OpenGL ES；每个来宾上下文对应一个同版本的宿主上下文 |
 | 数据 | 来宾设置和应用存档保存在 Application Support 的设备目录 |
