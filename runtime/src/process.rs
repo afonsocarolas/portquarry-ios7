@@ -1154,6 +1154,15 @@ impl Process {
                 92 | 406 => self
                     .files
                     .fcntl(&mut self.cpu.mem, args[0], args[1], args[2]),
+                93 | 407 => self
+                    .files
+                    .select(&mut self.cpu.mem, args[..5].try_into().unwrap())
+                    .map(|(count, wait)| {
+                        if let Some(wait) = wait {
+                            action = Action::WaitSelect(wait);
+                        }
+                        count
+                    }),
                 95 => self.files.fsync(args[0]),
                 96 => match (args[0], args[1]) {
                     (PRIO_DARWIN_THREAD, 0) => {
@@ -1576,6 +1585,7 @@ impl Process {
         self.scheduler.resume_semaphores(&self.mach);
         self.scheduler.resume_file_locks(&mut self.files);
         self.scheduler.resume_conditions();
+        self.scheduler.resume_select(&self.files, &mut self.cpu.mem);
         self.scheduler
             .resume_events(&mut self.files, &mut self.cpu.mem, &mut self.mach);
     }

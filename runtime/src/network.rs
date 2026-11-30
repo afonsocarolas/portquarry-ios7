@@ -13,6 +13,9 @@ const SOL_SOCKET: u32 = 0xffff;
 const SO_NOSIGPIPE: u32 = 0x1022;
 const SO_NREAD: u32 = 0x1020;
 const SO_ERROR: u32 = 0x1007;
+pub(crate) const READABLE: u8 = 1;
+pub(crate) const WRITABLE: u8 = 2;
+pub(crate) const EXCEPTION: u8 = 4;
 
 pub(crate) struct NetworkSocket {
     host: Socket,
@@ -49,6 +52,33 @@ impl NetworkSocket {
             .connect(&self.address(raw)?)
             .map_err(socket_error)?;
         Ok(0)
+    }
+
+    pub(crate) fn readiness(&self, directions: u8) -> Result<u8, u32> {
+        let flags = [
+            (READABLE, libc::POLLIN),
+            (WRITABLE, libc::POLLOUT),
+            (EXCEPTION, libc::POLLPRI),
+        ];
+        let events = flags
+            .iter()
+            .filter(|(bit, _)| directions & bit != 0)
+            .fold(0, |events, (_, flag)| events | flag);
+        let mut poll = libc::pollfd {
+            fd: self.host.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        syscall_result(unsafe { libc::poll(&mut poll, 1, 0) })?;
+        let alerts = libc::POLLHUP | libc::POLLERR;
+        if poll.revents & alerts != 0 {
+            poll.revents |= libc::POLLIN | libc::POLLOUT;
+        }
+        Ok(flags
+            .into_iter()
+            .filter(|(_, flag)| poll.revents & flag != 0)
+            .fold(0, |ready, (bit, _)| ready | bit)
+            & directions)
     }
 
     pub(crate) fn bind(&self, raw: &[u8]) -> Result<u32, u32> {

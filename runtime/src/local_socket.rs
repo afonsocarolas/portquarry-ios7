@@ -43,6 +43,19 @@ impl Socket {
         })
     }
 
+    pub(crate) fn readiness(&self) -> u8 {
+        use crate::network::{READABLE, WRITABLE};
+        let Some(service) = &self.lockdown else {
+            return 0;
+        };
+        let readable = if self.read_shutdown || !service.replies.is_empty() {
+            READABLE
+        } else {
+            0
+        };
+        readable | WRITABLE
+    }
+
     pub(crate) fn connect(
         &mut self,
         address: &[u8],

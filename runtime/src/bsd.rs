@@ -3,7 +3,7 @@ use crate::file_lock::{Key as LockKey, Locks};
 use crate::local_socket::Socket;
 use crate::mach::Mach;
 use crate::macho::word;
-use crate::network::{NetworkSocket, AF_INET, AF_INET6};
+use crate::network::{NetworkSocket, AF_INET, AF_INET6, EXCEPTION, READABLE, WRITABLE};
 use crate::shared_memory::{self, FileMappings, SharedMemory};
 use crate::vm::Vm;
 use crate::xattr::Attributes;
@@ -18,7 +18,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub(crate) const EBADF: u32 = 9;
 pub(crate) const EBUSY: u32 = 16;
@@ -55,6 +55,16 @@ const GUARD_DUP: u32 = 2;
 const GUARD_ALL: u32 = 0xf;
 
 type BsdResult = Result<u32, u32>;
+
+const FD_SET_LIMIT: u32 = 1024;
+const FD_SET_BYTES: usize = FD_SET_LIMIT as usize / 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SelectWait {
+    width: u32,
+    sets: [u32; 3],
+    pub(crate) deadline: Option<Instant>,
+}
 
 pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
@@ -321,6 +331,108 @@ impl Files {
         let descriptor = self.free_descriptor()?;
         self.queues.insert(descriptor, events::Queue::default());
         Ok(descriptor)
+    }
+
+    pub(crate) fn select(
+        &self,
+        memory: &mut Memory,
+        [width, read, write, exceptions, timeout]: [u32; 5],
+    ) -> Result<(u32, Option<SelectWait>), u32> {
+        if width > FD_SET_LIMIT {
+            return Err(EINVAL);
+        }
+        let deadline = if timeout == 0 {
+            None
+        } else {
+            let mut bytes = [0; 8];
+            if !memory.read_raw(timeout, &mut bytes) {
+                return Err(EFAULT);
+            }
+            let seconds = word(&bytes, 0);
+            let micros = word(&bytes, 4);
+            if seconds > i32::MAX as u32 || micros >= 1_000_000 {
+                return Err(EINVAL);
+            }
+            let duration = Duration::new(u64::from(seconds), micros * 1000);
+            Some(Instant::now().checked_add(duration).ok_or(EINVAL)?)
+        };
+        let wait = SelectWait {
+            width,
+            sets: [read, write, exceptions],
+            deadline,
+        };
+        Ok(match self.poll_select(memory, &wait)? {
+            Some(count) => (count, None),
+            None => (0, Some(wait)),
+        })
+    }
+
+    pub(crate) fn poll_select(
+        &self,
+        memory: &mut Memory,
+        wait: &SelectWait,
+    ) -> Result<Option<u32>, u32> {
+        let length = wait.width.div_ceil(32) as usize * 4;
+        let mut sets = [[0; FD_SET_BYTES]; 3];
+        for (&pointer, set) in wait.sets.iter().zip(&mut sets) {
+            if pointer != 0 && length != 0 && !memory.read_raw(pointer, &mut set[..length]) {
+                return Err(EFAULT);
+            }
+        }
+        let kinds = [READABLE, WRITABLE, EXCEPTION];
+        let mut completed = [[0; FD_SET_BYTES]; 3];
+        let mut count = 0;
+        for descriptor in 0..wait.width {
+            let index = descriptor as usize / 8;
+            let bit = 1 << (descriptor % 8);
+            let mut requested = 0;
+            for (set, kind) in sets.iter().zip(kinds) {
+                if set[index] & bit != 0 {
+                    requested |= kind;
+                }
+            }
+            if requested == 0 {
+                continue;
+            }
+            let ready = self.descriptor_readiness(descriptor, requested)?;
+            for (set, kind) in completed.iter_mut().zip(kinds) {
+                if ready & kind != 0 {
+                    set[index] |= bit;
+                    count += 1;
+                }
+            }
+        }
+        if count == 0
+            && wait
+                .deadline
+                .is_none_or(|deadline| Instant::now() < deadline)
+        {
+            return Ok(None);
+        }
+        for (&pointer, set) in wait.sets.iter().zip(&completed) {
+            if pointer != 0 && length != 0 && !memory.write_raw(pointer, &set[..length]) {
+                return Err(EFAULT);
+            }
+        }
+        Ok(Some(count))
+    }
+
+    fn descriptor_readiness(&self, descriptor: u32, requested: u8) -> Result<u8, u32> {
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            return socket.readiness(requested);
+        }
+        if let Some(socket) = self.local_sockets.get(&descriptor) {
+            return Ok(socket.readiness() & requested);
+        }
+        if !self.has_descriptor(descriptor) {
+            return Err(EBADF);
+        }
+        let ready = if self.queues.contains_key(&descriptor) {
+            0
+        } else {
+            READABLE | WRITABLE
+        };
+        Ok(ready & requested)
     }
 
     pub(crate) fn guarded_open(
