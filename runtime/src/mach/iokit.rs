@@ -1,8 +1,10 @@
 use super::{append_port, Mach, HEADER_SIZE, IO_MASTER_PORT, NDR, SEND_INVALID_DATA, TASK_PORT};
+use crate::brightness::Brightness;
 use crate::macho::word;
 use crate::vm::Vm;
 use pqcpu::mem::Memory;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 mod display;
@@ -47,7 +49,7 @@ pub(super) struct IoKit {
     backboard: Option<u32>,
     check_in: Option<u32>,
     hid: Option<u32>,
-    brightness: Option<f32>,
+    brightness: Rc<Brightness>,
 }
 
 impl IoKit {
@@ -99,6 +101,10 @@ impl IoKit {
 }
 
 impl Mach {
+    pub(crate) fn share_brightness(&mut self, brightness: Rc<Brightness>) {
+        self.iokit.brightness = brightness;
+    }
+
     pub(crate) fn workspace_snapshot_surface(
         &mut self,
         surface: Option<u32>,
@@ -159,10 +165,9 @@ impl Mach {
             }
             (false, 6000030, 0x13) if body.len() == 16 && body[..8] == NDR && body[12] <= 1 => {
                 let brightness = f32::from_bits(word(body, 8));
-                if !(0.0..=1.0).contains(&brightness) {
-                    return Err(SEND_INVALID_DATA);
-                }
-                self.iokit.brightness = Some(brightness);
+                self.iokit.brightness
+                    .set_level(brightness)
+                    .map_err(|_| SEND_INVALID_DATA)?;
             }
             _ => return Err(SEND_INVALID_DATA),
         }
@@ -230,12 +235,13 @@ impl Mach {
             return match id {
                 6000027 if data.is_empty() => {
                     let mut data = status(0);
-                    data.extend(self.iokit.brightness.unwrap_or(0.5).to_le_bytes());
+                    data.extend(self.iokit.brightness.level().to_le_bytes());
                     Ok((false, data))
                 }
                 6000028 if data.len() == 16 && self.notification_port(data).is_some() => {
                     Ok((false, status(0)))
                 }
+                6000031 if data.is_empty() => Ok((false, status(0))), // Flush already saved updates.
                 _ => Err(SEND_INVALID_DATA),
             };
         }
@@ -710,6 +716,58 @@ mod tests {
         data[28..36].copy_from_slice(&NDR);
         data[40..48].copy_from_slice(&NDR);
         data
+    }
+
+    #[test]
+    fn backboard_brightness_is_shared_and_survives_restart() {
+        let volume = tempfile::tempdir().unwrap();
+        let brightness = Rc::new(Brightness::mount(volume.path()).unwrap());
+        let mut settings = Mach::new(true);
+        settings.share_brightness(brightness.clone());
+        settings.install_backboard_hid().unwrap();
+        let mut home = Mach::new(true);
+        home.share_brightness(brightness);
+        home.install_backboard_hid().unwrap();
+        let set = |mach: &mut Mach, level: f32| {
+            let mut message = [0; HEADER_SIZE + 16];
+            message[..4].copy_from_slice(&0x13u32.to_le_bytes());
+            message[20..24].copy_from_slice(&6000030u32.to_le_bytes());
+            let body = &mut message[HEADER_SIZE..];
+            body[..8].copy_from_slice(&NDR);
+            body[8..12].copy_from_slice(&level.to_le_bytes());
+            body[12] = 1;
+            mach.backboard_oneway(mach.iokit.hid.unwrap(), &message)
+        };
+        let get = |mach: &mut Mach| {
+            let (_, response) = mach
+                .iokit_request(
+                    mach.iokit.hid.unwrap(),
+                    6000027,
+                    &[],
+                    &mut Memory::new(),
+                    &mut Vm::default(),
+                )
+                .unwrap();
+            f32::from_bits(word(&response, 12))
+        };
+        assert_eq!(get(&mut home), 1.0);
+        assert_eq!(set(&mut settings, 0.37), Ok(()));
+        assert_eq!(set(&mut settings, f32::NAN), Err(SEND_INVALID_DATA));
+        assert_eq!(
+            settings.iokit_request(
+                settings.iokit.hid.unwrap(),
+                6000031,
+                &[],
+                &mut Memory::new(),
+                &mut Vm::default(),
+            ),
+            Ok((false, status(0))),
+        );
+        assert_eq!(get(&mut home), 0.37);
+        assert_eq!(Brightness::mount(volume.path()).unwrap().level(), 0.37);
+        drop(volume);
+        assert_eq!(set(&mut settings, 0.75), Err(SEND_INVALID_DATA));
+        assert_eq!(get(&mut home), 0.37);
     }
 
     #[test]

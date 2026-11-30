@@ -8,6 +8,7 @@ use crate::process_info::ProcessInfo;
 use crate::semaphore;
 use crate::threads::{Action, Scheduler};
 use crate::vm::Vm;
+use crate::wallpaper::{self, WallpaperUpdates};
 use crate::workspace_snapshot::WorkspaceSnapshot;
 use crate::{checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, State, Stop};
@@ -137,6 +138,7 @@ pub struct Process {
     uikit_observer: Option<UIKitObserver>,
     input: Input,
     workspace_snapshot: Option<WorkspaceSnapshot>,
+    wallpaper: Option<WallpaperUpdates>,
     workspace_launch: Option<WorkspaceLaunch>,
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
@@ -145,6 +147,7 @@ pub struct Process {
 }
 
 struct PhotoSession {
+    client: photos::Client,
     daemon: Box<Process>,
     relay: PhotoRelay,
     next_pump: Instant,
@@ -224,12 +227,17 @@ impl Process {
         let standalone = args
             .windows(2)
             .any(|pair| pair == [b"-RegisterForSystemEvents".as_slice(), b"YES"]);
+        let photo_client = firmware
+            .as_ref()
+            .filter(|firmware| firmware.commpage == 0xffff1000 && firmware.file_mappings().is_some())
+            .and_then(|_| photos::client(args[0], image.bytes()));
         if let Some(firmware) = &firmware {
             let (mut services, prefix) = firmware.bootstrap(args[0]);
             if firmware.commpage == 0xffff1000 {
+                mach.share_brightness(firmware.brightness.clone());
                 mach.install_wifi(firmware.wifi.clone(), firmware.network_enabled)
                     .ok_or_else(|| io::Error::other("cannot register MobileWiFi"))?;
-                mach.install_privacy(args[0], image.bytes())
+                mach.install_privacy(args[0], image.bytes(), photo_client.is_some())
                     .ok_or_else(|| io::Error::other("cannot register the guest privacy service"))?;
                 if args[0] == b"/Applications/MobileMail.app/MobileMail" {
                     mach.install_offline_configd().ok_or_else(|| {
@@ -259,7 +267,7 @@ impl Process {
             }
             mach.declare_services(services, prefix);
         }
-        let mut files = Files::for_firmware(firmware.as_ref());
+        let mut files = Files::for_firmware(firmware.as_ref(), pid);
         if let Some(firmware) = &firmware {
             if firmware.commpage == 0xffff1000
                 && (args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
@@ -272,16 +280,13 @@ impl Process {
                     .map_err(shared_error)?;
             }
         }
-        let photo_session = if let Some(firmware) = firmware.as_ref().filter(|firmware| {
-            firmware.commpage == 0xffff1000
-                && firmware.file_mappings().is_some()
-                && photos::supports(args[0], image.bytes())
-        }) {
+        let photo_session = if let Some(client) = photo_client {
             let trace = std::env::var_os("PQ_TRACE").is_some();
-            let daemon = photos::start_photo_daemon_as(firmware.clone(), pid + 1, trace)?;
+            let daemon = photos::start_photo_daemon_as(firmware.as_ref().unwrap().clone(), pid + 1, trace)?;
             mach.install_photo_proxy()
                 .ok_or_else(|| io::Error::other("cannot register the Photos peer service"))?;
             Some(PhotoSession {
+                client,
                 daemon: Box::new(daemon),
                 relay: PhotoRelay::default(),
                 next_pump: Instant::now(),
@@ -290,6 +295,11 @@ impl Process {
             None
         };
         let network_online = firmware.as_ref().is_some_and(Firmware::network_online);
+        let workspace = WorkspaceSnapshot::supports(args[0], image.bytes());
+        let wallpaper = firmware
+            .as_ref()
+            .filter(|_| workspace)
+            .map(WallpaperUpdates::new);
         Ok(Self {
             cpu,
             mach,
@@ -304,8 +314,8 @@ impl Process {
             window_server_started: false,
             uikit_observer: None,
             input: Input::default(),
-            workspace_snapshot: WorkspaceSnapshot::supports(args[0], image.bytes())
-                .then(WorkspaceSnapshot::default),
+            workspace_snapshot: workspace.then(WorkspaceSnapshot::default),
+            wallpaper,
             workspace_launch: None,
             next_workspace_pid: PID + 1,
             photo_session,
@@ -672,7 +682,10 @@ impl Process {
         let start = self.cpu.executed;
         if self.uikit_observer.is_none() {
             let all_windows = self.capture_all_windows();
-            let entry = if all_windows && self.photo_session.is_none() {
+            let is_photos = self.photo_session.as_ref().is_some_and(|session| {
+                matches!(session.client, photos::Client::Photos)
+            });
+            let entry = if all_windows && !is_photos {
                 // A nib-based app can show its first window without calling makeKeyAndVisible.
                 APPLICATION_MAIN
             } else {
@@ -856,6 +869,11 @@ impl Process {
         trace: bool,
         boundary: Boundary<'_>,
     ) -> io::Result<Completion> {
+        if let (Some(wallpaper), Some(firmware)) = (&mut self.wallpaper, &self.firmware) {
+            if wallpaper.poll(firmware, Instant::now()) {
+                self.mach.publish_notification(wallpaper::CHANGED);
+            }
+        }
         let start = self.cpu.executed;
         let deadline = boundary.deadline();
         let stop_at = match boundary {

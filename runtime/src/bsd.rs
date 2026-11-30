@@ -4,6 +4,7 @@ use crate::local_socket::Socket;
 use crate::mach::Mach;
 use crate::macho::word;
 use crate::network::{NetworkSocket, AF_INET, AF_INET6, EXCEPTION, READABLE, WRITABLE};
+use crate::record_lock::{self, RecordOwner};
 use crate::shared_memory::{self, FileMappings, SharedMemory};
 use crate::vm::Vm;
 use crate::xattr::Attributes;
@@ -83,6 +84,7 @@ pub(crate) struct Files {
     shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
     controls: HashMap<u32, DescriptorControl>,
     locks: Locks,
+    record_owner: RecordOwner,
     attributes: Attributes,
     pub(crate) shared: SharedMemory,
     file_mappings: FileMappings,
@@ -91,6 +93,12 @@ pub(crate) struct Files {
 
 impl Default for Files {
     fn default() -> Self {
+        Self::for_firmware(None, crate::process::PID)
+    }
+}
+
+impl Files {
+    pub(crate) fn for_firmware(firmware: Option<&Firmware>, pid: u32) -> Self {
         Self {
             descriptors: HashMap::new(),
             local_sockets: HashMap::new(),
@@ -99,9 +107,13 @@ impl Default for Files {
             shared_descriptors: HashMap::new(),
             controls: HashMap::new(),
             locks: Locks::default(),
+            record_owner: RecordOwner::new(
+                firmware.and_then(Firmware::record_locks).unwrap_or_default(),
+                pid,
+            ),
             attributes: Attributes::default(),
             shared: SharedMemory::default(),
-            file_mappings: FileMappings::default(),
+            file_mappings: firmware.and_then(Firmware::file_mappings).unwrap_or_default(),
             creation_mask: 0o022,
         }
     }
@@ -146,15 +158,6 @@ struct DirectoryEntry {
 }
 
 impl Files {
-    pub(crate) fn for_firmware(firmware: Option<&Firmware>) -> Self {
-        Self {
-            file_mappings: firmware
-                .and_then(Firmware::file_mappings)
-                .unwrap_or_default(),
-            ..Self::default()
-        }
-    }
-
     pub(crate) fn extended_attribute(
         &mut self,
         memory: &mut Memory,
@@ -308,8 +311,9 @@ impl Files {
         command: u32,
         address: u32,
     ) -> BsdResult {
-        let file = &self.descriptors.get(&descriptor).ok_or(EBADF)?.file;
-        if !file.metadata().map_err(errno)?.is_file() {
+        let mut file = &self.descriptors.get(&descriptor).ok_or(EBADF)?.file;
+        let info = file.metadata().map_err(errno)?;
+        if !info.is_file() {
             return Err(EBADF);
         }
         let mut bytes = [0; 24];
@@ -322,45 +326,57 @@ impl Files {
             return Err(EINVAL);
         }
         let access = self.controls.get(&descriptor).ok_or(EBADF)?.access & 3;
-        if command != 7 && ((mode == 1 && access == 1) || (mode == 3 && access == 0)) {
+        if command != 7
+            && ((mode == record_lock::READ && access == 1) || (mode == record_lock::WRITE && access == 0))
+        {
             return Err(EBADF);
         }
-        // Darwin and Android give the same names different numeric values and use different layouts.
-        let types = [libc::F_RDLCK, libc::F_UNLCK, libc::F_WRLCK];
-        let mut host: libc::flock = unsafe { std::mem::zeroed() };
-        host.l_start = i64::from_le_bytes(bytes[..8].try_into().unwrap());
-        host.l_len = i64::from_le_bytes(bytes[8..16].try_into().unwrap());
-        host.l_type = types[usize::from(mode - 1)] as _;
-        host.l_whence = [libc::SEEK_SET, libc::SEEK_CUR, libc::SEEK_END][usize::from(whence)] as _;
-        let operation = if command == 7 {
-            libc::F_GETLK
-        } else {
-            libc::F_SETLK
+        let origin = match whence {
+            1 => file.stream_position().map_err(errno)?,
+            2 => info.len(),
+            _ => 0,
         };
-        if unsafe { libc::fcntl(file.as_raw_fd(), operation, &raw mut host) } == -1 {
-            let failure = errno(io::Error::last_os_error());
-            // A single guest process cannot wait safely on an outside owner from this syscall.
-            return Err(if command == 9 && matches!(failure, 13 | 35) {
-                ENOTSUP
-            } else {
-                failure
-            });
+        let relative = i64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let start = i128::from(origin) + i128::from(relative);
+        let length = i128::from(i64::from_le_bytes(bytes[8..16].try_into().unwrap()));
+        let first = start + length.min(0);
+        let end = start + length.max(0);
+        if first < 0 {
+            return Err(EINVAL);
         }
+        if start > i128::from(i64::MAX) || end > i128::from(i64::MAX) + 1 {
+            return Err(84); // EOVERFLOW.
+        }
+        let end = if length == 0 {
+            record_lock::END_OF_FILE
+        } else {
+            end as u64
+        };
+        let key = LockKey::of_file(&info);
+        // Cooperating guests run inside one host process and need distinct POSIX lock owners.
+        let requested = self.record_owner.request(first as u64, end, mode);
+        let conflict = self.record_owner.conflict(key, requested);
         if command == 7 {
-            let mode = 1 + types
-                .iter()
-                .position(|&value| value as i16 == host.l_type)
-                .ok_or(EIO)? as u16;
+            let mode = conflict.map_or(record_lock::UNLOCK, |lock| lock.mode);
             bytes[20..22].copy_from_slice(&mode.to_le_bytes());
-            if mode != 2 {
-                bytes[..8].copy_from_slice(&host.l_start.to_le_bytes());
-                bytes[8..16].copy_from_slice(&host.l_len.to_le_bytes());
-                bytes[16..20].copy_from_slice(&host.l_pid.to_le_bytes());
+            if let Some(lock) = conflict {
+                let length = if lock.end == record_lock::END_OF_FILE {
+                    0
+                } else {
+                    lock.end - lock.start
+                };
+                bytes[..8].copy_from_slice(&lock.start.to_le_bytes());
+                bytes[8..16].copy_from_slice(&length.to_le_bytes());
+                bytes[16..20].copy_from_slice(&lock.pid.to_le_bytes());
                 bytes[22..24].copy_from_slice(&0u16.to_le_bytes());
             }
             if !memory.write_raw(address, &bytes) {
                 return Err(EFAULT);
             }
+        } else if conflict.is_some() {
+            return Err(if command == 8 { 35 } else { ENOTSUP }); // EAGAIN for F_SETLK.
+        } else {
+            self.record_owner.replace(key, requested);
         }
         Ok(0)
     }
@@ -1169,7 +1185,13 @@ impl Files {
         {
             return Ok(0);
         }
-        self.descriptors.remove(&descriptor).map(|_| 0).ok_or(EBADF)
+        let descriptor = self.descriptors.remove(&descriptor).ok_or(EBADF)?;
+        if self.record_owner.volume_has_locks() {
+            if let Ok(info) = descriptor.file.metadata() {
+                self.record_owner.close(LockKey::of_file(&info));
+            }
+        }
+        Ok(0)
     }
 
     pub(crate) fn seek(&mut self, descriptor: u32, offset: i64, whence: u32) -> Result<u64, u32> {
@@ -2342,7 +2364,7 @@ mod tests {
         assert!(memory.write_raw(0x1500, b"ab"));
         assert!(memory.write_raw(0x1600, b"com.apple.test\0"));
 
-        let mut files = Files::for_firmware(Some(&firmware));
+        let mut files = Files::for_firmware(Some(&firmware), 42);
         let mut vm = Vm::default();
         assert_eq!(
             files.open(&memory, Some(&firmware), 0x1200, O_CREAT | 2, 0o644),
@@ -2383,7 +2405,7 @@ mod tests {
         assert_eq!(&shared, b"cd");
         assert_eq!(vm.sync(&memory, mapping, PAGE_SIZE, 0x10), Ok(0));
         let second_firmware = firmware.clone();
-        let mut second = Files::for_firmware(Some(&second_firmware));
+        let mut second = Files::for_firmware(Some(&second_firmware), 43);
         let second_descriptor = second
             .open(&memory, Some(&second_firmware), 0x1000, 2, 0o644)
             .unwrap();

@@ -89,7 +89,12 @@ impl Privacy {
 }
 
 impl Mach {
-    pub(crate) fn install_privacy(&mut self, executable: &[u8], image: &[u8]) -> Option<()> {
+    pub(crate) fn install_privacy(
+        &mut self,
+        executable: &[u8],
+        image: &[u8],
+        photo_client: bool,
+    ) -> Option<()> {
         // Authorize only the matching files in the original 10A403 firmware, for data in this guest.
         let resource = FIRMWARE_PROGRAMS
             .iter()
@@ -102,7 +107,8 @@ impl Mach {
             manager,
             channels: HashMap::new(),
             resource,
-            database_writer: resource == Some(Resource::Photos) && executable == ASSETSD.as_bytes(),
+            database_writer: resource == Some(Resource::Photos)
+                && (executable == ASSETSD.as_bytes() || photo_client),
         });
         Some(())
     }

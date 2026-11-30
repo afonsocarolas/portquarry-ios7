@@ -1512,6 +1512,12 @@ impl Mach {
         Some((true, body))
     }
 
+    pub(crate) fn publish_notification(&mut self, name: &[u8]) {
+        for (port, token) in self.notify.publish(name) {
+            self.post_notification(port, token);
+        }
+    }
+
     fn post_notification(&mut self, destination: u32, token: u32) {
         let Some(port) = self.replies.get(&destination) else {
             return;

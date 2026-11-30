@@ -56,6 +56,7 @@ struct LegacyVolume {
     overlay: PathBuf,
     removed: Vec<PathBuf>,
     wifi_powered: Option<bool>,
+    brightness: Option<f32>,
 }
 
 impl LegacyVolume {
@@ -93,6 +94,7 @@ impl LegacyVolume {
             overlay,
             removed,
             wifi_powered,
+            brightness: crate::brightness::Brightness::saved_level(root)?,
         }))
     }
 
@@ -113,6 +115,9 @@ impl LegacyVolume {
         copy_legacy_directory(&self.overlay, destination)?;
         if let Some(powered) = self.wifi_powered {
             crate::wifi_state::WifiState::mount(destination)?.set_power(powered)?;
+        }
+        if let Some(brightness) = self.brightness {
+            crate::brightness::Brightness::mount(destination)?.set_level(brightness)?;
         }
         Ok(())
     }
@@ -276,6 +281,7 @@ mod tests {
         fs::write(stock_notes.join("sample"), b"deleted by the user").unwrap();
         fs::write(overlay.join("notes.sqlite"), b"legacy database").unwrap();
         fs::write(overlay.join("notes.sqlite-wal"), b"legacy journal").unwrap();
+        fs::write(legacy.join(".portquarry-brightness"), b"0.37\n").unwrap();
         fs::write(
             legacy.join(".portquarry-state.json"),
             r#"{"version":1,"removed":["private/var/mobile/Library/Notes/sample"],"wifi_powered":false}"#,
@@ -295,6 +301,10 @@ mod tests {
         );
         assert!(!notes.join("sample").exists());
         assert_eq!(fs::read(data.join(".portquarry-wifi")).unwrap(), b"off\n");
+        assert_eq!(
+            crate::brightness::Brightness::saved_level(&data).unwrap(),
+            Some(0.37),
+        );
         assert!(stock_notes.join("sample").is_file());
         assert_eq!(
             fs::read(overlay.join("notes.sqlite")).unwrap(),

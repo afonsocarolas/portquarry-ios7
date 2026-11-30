@@ -40,6 +40,17 @@ impl Notify {
         self.subscriptions.retain(|_, item| item.port != port);
     }
 
+    pub(crate) fn publish(&mut self, name: &[u8]) -> Vec<(u32, u32)> {
+        let mut posts = Vec::new();
+        for item in self.subscriptions.values_mut().filter(|item| item.name == name) {
+            item.changed = true;
+            if item.port != 0 {
+                posts.push((item.port, item.token));
+            }
+        }
+        posts
+    }
+
     pub(crate) fn request(
         &mut self,
         id: u32,
@@ -137,16 +148,7 @@ impl Notify {
         reply.body.extend(0u32.to_le_bytes());
         if operation == 0 {
             if status == 0 {
-                for item in self
-                    .subscriptions
-                    .values_mut()
-                    .filter(|item| item.name == name)
-                {
-                    item.changed = true;
-                    if item.port != 0 {
-                        reply.posts.push((item.port, item.token));
-                    }
-                }
+                reply.posts = self.publish(&name);
             }
         } else {
             let client = if status == 0 {

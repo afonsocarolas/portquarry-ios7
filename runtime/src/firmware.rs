@@ -1,7 +1,9 @@
 use crate::macho::{word, Image};
+use crate::record_lock::RecordLocks;
 use crate::shared_memory::FileMappings;
 use pqcpu::mem::{Memory, PAGE_SIZE};
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::File;
@@ -24,6 +26,7 @@ pub struct Firmware {
     bundles: Vec<MountedBundle>,
     pub(crate) network_enabled: bool,
     pub(crate) wifi: Rc<crate::wifi_state::WifiState>,
+    pub(crate) brightness: Rc<crate::brightness::Brightness>,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
     pub(crate) darwin: &'static [u8],
@@ -33,6 +36,7 @@ struct MountedData {
     root: PathBuf,
     _lock: File,
     file_mappings: FileMappings,
+    record_locks: Rc<RefCell<RecordLocks>>,
 }
 
 #[derive(Clone)]
@@ -67,6 +71,7 @@ impl Firmware {
             bundles: Vec::new(),
             network_enabled: false,
             wifi: Rc::default(),
+            brightness: Rc::default(),
             commpage,
             build,
             darwin,
@@ -166,17 +171,25 @@ impl Firmware {
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        self.wifi = Rc::new(crate::wifi_state::WifiState::mount(&volume)?);
+        let wifi = crate::wifi_state::WifiState::mount(&volume)?;
+        let brightness = crate::brightness::Brightness::mount(&volume)?;
+        self.wifi = Rc::new(wifi);
+        self.brightness = Rc::new(brightness);
         self.data = Some(Rc::new(MountedData {
             root: volume,
             _lock: lock,
             file_mappings: FileMappings::default(),
+            record_locks: Rc::default(),
         }));
         Ok(())
     }
 
     pub(crate) fn file_mappings(&self) -> Option<FileMappings> {
         self.data.as_ref().map(|data| data.file_mappings.clone())
+    }
+
+    pub(crate) fn record_locks(&self) -> Option<Rc<RefCell<RecordLocks>>> {
+        self.data.as_ref().map(|data| data.record_locks.clone())
     }
 
     fn check_data_location(&self, volume: &Path) -> io::Result<()> {

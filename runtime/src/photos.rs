@@ -16,9 +16,21 @@ const SERVICES: &[&[u8]] = &[
 
 const PHOTOS: &[u8] = b"/Applications/MobileSlideShow.app/MobileSlideShow";
 const PHOTOS_SHA256: &str = "0f8ee34d952491514437b7463a9d3410f065ece26ad954a831fb7dc5fc53db2f";
+const SETTINGS: &[u8] = b"/Applications/Preferences.app/Preferences";
+const SETTINGS_SHA256: &str = "099154cdbc65d7b7f590400fe451ae5652bb5fd036329351e87d9d0370156e06";
 
-pub(crate) fn supports(program: &[u8], image: &[u8]) -> bool {
-    program == PHOTOS && format!("{:x}", Sha256::digest(image)) == PHOTOS_SHA256
+pub(crate) enum Client {
+    Photos,
+    Settings,
+}
+
+pub(crate) fn client(program: &[u8], image: &[u8]) -> Option<Client> {
+    let (client, expected) = match program {
+        PHOTOS => (Client::Photos, PHOTOS_SHA256),
+        SETTINGS => (Client::Settings, SETTINGS_SHA256),
+        _ => return None,
+    };
+    (format!("{:x}", Sha256::digest(image)) == expected).then_some(client)
 }
 
 pub fn start_photo_daemon(firmware: Firmware, trace: bool) -> io::Result<Process> {
