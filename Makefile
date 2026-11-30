@@ -25,6 +25,11 @@ cpu:
 cpu-test:
 	cd cpu && cargo test --release
 
+.PHONY: rust-runtime-smoke
+rust-runtime-smoke: $(GUEST)
+	cargo test --manifest-path runtime/Cargo.toml --release
+	cargo run --manifest-path runtime/Cargo.toml --release -- run $(GUEST)
+
 test-interpreter: cpu
 	PYTHONPATH="$(INTERPRETER_PATH)" uv run python tests/check_second_core.py
 	PYTHONPATH="$(INTERPRETER_PATH)" $(MAKE) test

@@ -1,0 +1,10 @@
+[package]
+name = "portquarry-runtime"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+libc = "0.2"
+plist = { version = "1.10", default-features = false }
+pqcpu = { path = "../cpu" }

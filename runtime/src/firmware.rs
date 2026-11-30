@@ -1,0 +1,183 @@
+use crate::macho::{word, Image};
+use pqcpu::mem::{Memory, PAGE_SIZE};
+use std::fs::File;
+use std::io;
+use std::os::fd::AsRawFd;
+use std::path::{Component, Path, PathBuf};
+use std::ptr::NonNull;
+
+const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
+const CACHE_PATH: &str = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7";
+
+pub struct Firmware {
+    root: PathBuf,
+    pub(crate) commpage: u32,
+    pub(crate) build: &'static [u8],
+    pub(crate) darwin: &'static [u8],
+}
+
+impl Firmware {
+    pub fn read(root: &Path) -> io::Result<Self> {
+        let root = root.canonicalize()?;
+        let path = resolve(&root, Path::new(SYSTEM_VERSION))?;
+        let plist = plist::Value::from_file(path).map_err(io::Error::other)?;
+        let values = plist
+            .as_dictionary()
+            .ok_or_else(|| io::Error::other("invalid firmware version dictionary"))?;
+        let value = |key| values.get(key).and_then(plist::Value::as_string);
+        let (commpage, build, darwin): (u32, &[u8], &[u8]) =
+            match (value("ProductVersion"), value("ProductBuildVersion")) {
+                (Some("5.0"), Some("9A334")) => (0x40000000, b"9A334\0", b"11.0.0\0"),
+                (Some("6.0"), Some("10A403")) => (0xffff1000, b"10A403\0", b"13.0.0\0"),
+                _ => {
+                    return Err(io::Error::other(
+                        "expected iPhone3,1 firmware 5.0 (9A334) or 6.0 (10A403)",
+                    ))
+                }
+            };
+        Ok(Self {
+            root,
+            commpage,
+            build,
+            darwin,
+        })
+    }
+
+    pub fn executable(&self, path: &Path) -> io::Result<Image> {
+        Image::read(&self.resolve(path)?)
+    }
+
+    pub(crate) fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
+        resolve(&self.root, path)
+    }
+
+    pub(crate) fn shared_cache(&self) -> io::Result<SharedCache> {
+        SharedCache::open(&self.resolve(Path::new(CACHE_PATH))?)
+    }
+}
+
+fn resolve(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    let Ok(relative) = path.strip_prefix("/") else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected an absolute guest path",
+        ));
+    };
+    if relative
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "guest parent traversal",
+        ));
+    }
+    let resolved = root.join(relative).canonicalize()?;
+    if !resolved.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "path outside the guest firmware",
+        ));
+    }
+    Ok(resolved)
+}
+
+/// A private, copy-on-write file mapping. It outlives the guest page table that points into it.
+pub(crate) struct SharedCache {
+    pointer: NonNull<u8>,
+    length: usize,
+}
+
+impl SharedCache {
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = File::open(path)?;
+        let length = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
+        if !(32..=isize::MAX as usize).contains(&length) {
+            return Err(invalid_cache());
+        }
+        // Offset zero is aligned on both 4 and 16 KiB hosts, independent of guest alignment.
+        let pointer = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                length,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if pointer == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let Some(pointer) = NonNull::new(pointer.cast()) else {
+            unsafe { libc::munmap(pointer, length) };
+            return Err(io::Error::other("shared cache mapped at the null address"));
+        };
+        Ok(Self { pointer, length })
+    }
+
+    pub(crate) fn map(&mut self, memory: &mut Memory) -> io::Result<u32> {
+        let bytes = unsafe { std::slice::from_raw_parts(self.pointer.as_ptr(), self.length) };
+        if &bytes[..16] != b"dyld_v1   armv7\0" {
+            return Err(invalid_cache());
+        }
+        let offset = word(bytes, 16) as usize;
+        let count = word(bytes, 20) as usize;
+        if !(32..PAGE_SIZE as usize).contains(&offset) || !(1..=16).contains(&count) {
+            return Err(invalid_cache());
+        }
+        let table = bytes
+            .get(offset..offset + count * 32)
+            .ok_or_else(invalid_cache)?;
+        let mut regions = Vec::with_capacity(count);
+        for mapping in table.as_chunks::<32>().0 {
+            let long = |offset| u64::from_le_bytes(mapping[offset..offset + 8].try_into().unwrap());
+            let (address, size, file_offset) = (long(0), long(8), long(16));
+            let page = u64::from(PAGE_SIZE);
+            if size == 0
+                || !address.is_multiple_of(page)
+                || !size.is_multiple_of(page)
+                || !file_offset.is_multiple_of(page)
+                || address.saturating_add(size) > 1 << 32
+                || file_offset.saturating_add(size) > self.length as u64
+            {
+                return Err(invalid_cache());
+            }
+            regions.push((
+                address as u32,
+                size,
+                file_offset as usize,
+                word(mapping, 28) & 7,
+            ));
+        }
+        if regions[0].2 != 0 {
+            return Err(invalid_cache());
+        }
+        let base = regions[0].0;
+        let mut installed = Vec::new();
+        for (address, size, file_offset, protection) in regions {
+            let pointer = unsafe { self.pointer.as_ptr().add(file_offset) };
+            if !memory.map_ptr(address, size, protection, pointer) {
+                for (address, size) in installed {
+                    memory.unmap(address, size);
+                }
+                return Err(io::Error::other("cannot map dyld shared cache"));
+            }
+            installed.push((address, size));
+        }
+        Ok(base)
+    }
+}
+
+impl Drop for SharedCache {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.pointer.as_ptr().cast(), self.length) };
+    }
+}
+
+fn invalid_cache() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid ARMv7 dyld shared cache",
+    )
+}
