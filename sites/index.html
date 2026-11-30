@@ -203,6 +203,7 @@
 
   .film { padding: 14px; text-align: center; background: #1b1c1f; border-color: #0c0d0f; }
   .film video { width: 100%; max-width: 300px; height: auto; border-radius: 8px; background: #000; display: block; margin: 0 auto; }
+  .film iframe { width: 100%; max-width: 300px; aspect-ratio: 9 / 16; border: 0; border-radius: 8px; background: #000; display: block; margin: 0 auto; }
 
   /* Figures */
   .figures { display: grid; grid-template-columns: repeat(4, 1fr); }
@@ -313,6 +314,13 @@
   <div class="wrap">
 
     <div class="group-header"><span data-lang="en">Watch it run</span><span data-lang="zh">看它运行</span></div>
+    <div class="group film">
+      <iframe src="https://www.youtube-nocookie.com/embed/G2QIQL0eIkU" title="PortQuarry 0.1.0 on an iPhone 17 Pro" loading="lazy"
+              allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+    </div>
+    <div class="group-footer" data-lang="en">Version 0.1.0 from a fresh install on an iPhone 17 Pro: downloading iOS 6 from Apple (sped up 8×), slide to unlock, Settings, Notes, BuzzBee, Calculator and more. <a href="https://youtube.com/shorts/G2QIQL0eIkU">Watch on YouTube</a></div>
+    <div class="group-footer" data-lang="zh">0.1.0 在 iPhone 17 Pro 上的一次全新安装：从 Apple 下载 iOS 6（8 倍速）、滑动解锁、「设置」、备忘录、BuzzBee、计算器等。<a href="https://youtube.com/shorts/G2QIQL0eIkU">在 YouTube 上观看</a></div>
+
     <div class="group film">
       <video controls playsinline muted preload="none" poster="assets/demo-poster.jpg" width="540" height="1096">
         <source src="assets/demo.mp4" type="video/mp4">
