@@ -3,6 +3,7 @@ mod events;
 mod file_lock;
 mod firmware;
 mod input;
+mod local_socket;
 mod mach;
 pub mod macho;
 mod notify;

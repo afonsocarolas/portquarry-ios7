@@ -1,5 +1,6 @@
 use crate::events::{self, EventWait};
 use crate::file_lock::{Key as LockKey, Locks};
+use crate::local_socket::Socket;
 use crate::mach::Mach;
 use crate::macho::word;
 use crate::shared_memory::{self, SharedMemory};
@@ -19,6 +20,7 @@ use std::time::UNIX_EPOCH;
 
 pub(crate) const EBADF: u32 = 9;
 pub(crate) const EFAULT: u32 = 14;
+pub(crate) const EPERM: u32 = 1;
 pub(crate) const EINVAL: u32 = 22;
 pub(crate) const EIO: u32 = 5;
 pub(crate) const EROFS: u32 = 30;
@@ -32,13 +34,19 @@ const FD_LIMIT: u32 = 256;
 const EMFILE: u32 = 24;
 const ENOTDIR: u32 = 20;
 const ENODEV: u32 = 19;
+const ENOTSOCK: u32 = 38;
+const ENOPROTOOPT: u32 = 42;
 const O_CLOEXEC: u32 = 0x01000000;
+const GUARD_CLOSE: u32 = 1;
+const GUARD_DUP: u32 = 2;
+const GUARD_ALL: u32 = 0xf;
 
 type BsdResult = Result<u32, u32>;
 
 #[derive(Default)]
 pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
+    local_sockets: HashMap<u32, Socket>,
     queues: HashMap<u32, events::Queue>,
     shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
     controls: HashMap<u32, DescriptorControl>,
@@ -54,6 +62,7 @@ struct Descriptor {
 struct DescriptorControl {
     access: u32,
     close_on_exec: bool,
+    guard: Option<(u64, u32)>,
 }
 
 impl DescriptorControl {
@@ -61,6 +70,7 @@ impl DescriptorControl {
         Self {
             access: flags & 0xf,
             close_on_exec: flags & O_CLOEXEC != 0,
+            guard: None,
         }
     }
 }
@@ -85,6 +95,7 @@ impl Files {
     fn has_descriptor(&self, descriptor: u32) -> bool {
         descriptor < 3
             || self.descriptors.contains_key(&descriptor)
+            || self.local_sockets.contains_key(&descriptor)
             || self.queues.contains_key(&descriptor)
             || self.shared_descriptors.contains_key(&descriptor)
     }
@@ -104,8 +115,12 @@ impl Files {
             DescriptorControl::from_flags(u32::from(matches!(descriptor, 1 | 2)))
         });
         match command {
+            0 | 67 if control.guard.is_some() => Err(EPERM), // F_DUPFD / F_DUPFD_CLOEXEC
             1 => Ok(u32::from(control.close_on_exec)),
             2 => {
+                if control.guard.is_some() && value & 1 == 0 {
+                    return Err(EPERM);
+                }
                 control.close_on_exec = value & 1 != 0;
                 Ok(0)
             }
@@ -121,6 +136,7 @@ impl Files {
 
     pub(crate) fn count(&self) -> u32 {
         3 + self.descriptors.len() as u32
+            + self.local_sockets.len() as u32
             + self.queues.len() as u32
             + self.shared_descriptors.len() as u32
     }
@@ -129,6 +145,7 @@ impl Files {
         (3..FD_LIMIT)
             .find(|fd| {
                 !self.descriptors.contains_key(fd)
+                    && !self.local_sockets.contains_key(fd)
                     && !self.queues.contains_key(fd)
                     && !self.shared_descriptors.contains_key(fd)
             })
@@ -139,6 +156,154 @@ impl Files {
         let descriptor = self.free_descriptor()?;
         self.queues.insert(descriptor, events::Queue::default());
         Ok(descriptor)
+    }
+
+    pub(crate) fn guarded_open(
+        &mut self,
+        memory: &Memory,
+        firmware: Option<&Firmware>,
+        args: [u32; 4],
+    ) -> BsdResult {
+        let [path, guard, policy, flags] = args;
+        if flags & O_CLOEXEC == 0 || policy & GUARD_DUP == 0 || policy & !GUARD_ALL != 0 {
+            return Err(EINVAL);
+        }
+        let token = guard_token(memory, guard)?;
+        if token == 0 {
+            return Err(EINVAL);
+        }
+        let descriptor = self.open(memory, firmware, path, flags)?;
+        self.controls.get_mut(&descriptor).unwrap().guard = Some((token, policy));
+        Ok(descriptor)
+    }
+
+    pub(crate) fn guarded_close(
+        &mut self,
+        memory: &Memory,
+        descriptor: u32,
+        guard: u32,
+    ) -> BsdResult {
+        let token = guard_token(memory, guard)?;
+        if !self.has_descriptor(descriptor) {
+            return Err(EBADF);
+        }
+        let control = self.controls.get_mut(&descriptor).ok_or(EINVAL)?;
+        let (required, _) = control.guard.ok_or(EINVAL)?;
+        if token != required {
+            return Err(EPERM);
+        }
+        control.guard = None;
+        self.close(descriptor)
+    }
+
+    pub(crate) fn socket(&mut self, family: u32, kind: u32, protocol: u32) -> BsdResult {
+        let descriptor = self.free_descriptor()?;
+        self.local_sockets
+            .insert(descriptor, Socket::new(family, kind, protocol)?);
+        self.controls
+            .insert(descriptor, DescriptorControl::from_flags(2));
+        Ok(descriptor)
+    }
+
+    fn local_socket(&mut self, descriptor: u32) -> Result<&mut Socket, u32> {
+        let error = if self.has_descriptor(descriptor) {
+            ENOTSOCK
+        } else {
+            EBADF
+        };
+        self.local_sockets.get_mut(&descriptor).ok_or(error)
+    }
+
+    pub(crate) fn has_local_socket(&self, descriptor: u32) -> bool {
+        self.local_sockets.contains_key(&descriptor)
+    }
+
+    pub(crate) fn connect(
+        &mut self,
+        firmware: Option<&Firmware>,
+        memory: &Memory,
+        args: [u32; 3],
+    ) -> BsdResult {
+        let [descriptor, address, size] = args;
+        let socket = self.local_socket(descriptor)?;
+        if !(3..=255).contains(&size) {
+            return Err(EINVAL);
+        }
+        let mut raw = [0; 106];
+        let bytes = &mut raw[..(size as usize).min(106)];
+        if !memory.read_raw(address, bytes) {
+            return Err(EFAULT);
+        }
+        socket.connect(bytes, firmware).map(|()| 0)
+    }
+
+    pub(crate) fn socket_option(
+        &mut self,
+        memory: &mut Memory,
+        args: [u32; 5],
+        read: bool,
+    ) -> BsdResult {
+        let [descriptor, level, option, address, size] = args;
+        let socket = self.local_socket(descriptor)?;
+        if (level, option) != (0xffff, 0x1022) {
+            // SOL_SOCKET, SO_NOSIGPIPE
+            return Err(ENOPROTOOPT);
+        }
+        let mut value = [0; 4];
+        if read {
+            if !memory.read_raw(size, &mut value) {
+                return Err(EFAULT);
+            }
+            if u32::from_le_bytes(value) < 4 {
+                return Err(EINVAL);
+            }
+            if !memory.write_raw(address, &u32::from(socket.no_sigpipe).to_le_bytes())
+                || !memory.write_raw(size, &4u32.to_le_bytes())
+            {
+                return Err(EFAULT);
+            }
+        } else {
+            if size != 4 {
+                return Err(EINVAL);
+            }
+            if !memory.read_raw(address, &mut value) {
+                return Err(EFAULT);
+            }
+            socket.no_sigpipe = u32::from_le_bytes(value) != 0;
+        }
+        Ok(0)
+    }
+
+    pub(crate) fn socket_transfer(
+        &mut self,
+        memory: &mut Memory,
+        args: [u32; 5],
+        receive: bool,
+    ) -> BsdResult {
+        let [descriptor, pointer, count, flags, peer] = args;
+        let socket = self.local_socket(descriptor)?;
+        if flags & !0x80 != 0 || peer != 0 {
+            return Err(ENOTSUP);
+        }
+        if count > MAX_IO {
+            return Err(EINVAL);
+        }
+        if receive {
+            return receive_local(socket, memory, pointer, count);
+        }
+        let mut bytes = vec![0; count as usize];
+        if !memory.read_raw(pointer, &mut bytes) {
+            return Err(EFAULT);
+        }
+        socket.write(&bytes)
+    }
+
+    pub(crate) fn write_local(&mut self, descriptor: u32, bytes: &[u8]) -> BsdResult {
+        self.local_socket(descriptor)?.write(bytes)
+    }
+
+    pub(crate) fn socket_shutdown(&mut self, descriptor: u32, how: u32) -> BsdResult {
+        self.local_socket(descriptor)?.shutdown(how)
     }
 
     pub(crate) fn kevent(
@@ -238,6 +403,9 @@ impl Files {
         if self.shared_descriptors.contains_key(&descriptor) {
             return Err(ENOTSUP); // Shared-memory objects are accessed through a mapping.
         }
+        if let Some(socket) = self.local_sockets.get_mut(&descriptor) {
+            return receive_local(socket, memory, pointer, count.min(MAX_IO));
+        }
         let descriptor = self.descriptors.get_mut(&descriptor).ok_or(EBADF)?;
         if descriptor.directory.is_some() {
             return Err(21); // EISDIR.
@@ -290,10 +458,19 @@ impl Files {
     }
 
     pub(crate) fn close(&mut self, descriptor: u32) -> BsdResult {
+        if self
+            .controls
+            .get(&descriptor)
+            .and_then(|control| control.guard)
+            .is_some_and(|(_, policy)| policy & GUARD_CLOSE != 0)
+        {
+            return Err(EPERM);
+        }
         self.controls.remove(&descriptor);
         self.locks.close(descriptor);
         if self.queues.remove(&descriptor).is_some()
             || self.shared_descriptors.remove(&descriptor).is_some()
+            || self.local_sockets.remove(&descriptor).is_some()
         {
             return Ok(0);
         }
@@ -304,6 +481,7 @@ impl Files {
         if descriptor < 3
             || self.shared_descriptors.contains_key(&descriptor)
             || self.queues.contains_key(&descriptor)
+            || self.local_sockets.contains_key(&descriptor)
         {
             return Err(29); // ESPIPE.
         }
@@ -466,6 +644,24 @@ impl Files {
     }
 }
 
+fn receive_local(socket: &mut Socket, memory: &mut Memory, address: u32, size: u32) -> BsdResult {
+    let bytes = socket.available(size as usize)?;
+    if !memory.write_raw(address, bytes) {
+        return Err(EFAULT);
+    }
+    let count = bytes.len();
+    socket.consume(count);
+    Ok(count as u32)
+}
+
+fn guard_token(memory: &Memory, address: u32) -> Result<u64, u32> {
+    let mut bytes = [0; 8];
+    if !memory.read_raw(address, &mut bytes) {
+        return Err(EFAULT);
+    }
+    Ok(u64::from_le_bytes(bytes))
+}
+
 fn copy_file_contents(
     memory: &mut Memory,
     file: &File,
@@ -596,6 +792,13 @@ pub(crate) fn errno(error: io::Error) -> u32 {
         io::ErrorKind::OutOfMemory => ENOMEM,
         _ => EIO,
     }
+}
+
+pub(crate) fn unlink(memory: &Memory, firmware: Option<&Firmware>, pointer: u32) -> BsdResult {
+    let path = guest_path(memory, pointer)?;
+    let host = firmware.ok_or(ENOENT)?.resolve_link(&path).map_err(errno)?;
+    host.symlink_metadata().map_err(errno)?;
+    Err(EROFS)
 }
 
 pub(crate) fn get_audit_address(memory: &mut Memory, address: u32, length: u32) -> BsdResult {

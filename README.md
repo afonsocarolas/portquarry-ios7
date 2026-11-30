@@ -30,7 +30,7 @@ PortQuarry 是一个早期 iOS 用户态模拟实验。在 Apple Silicon 上，�
 
 安装 JDK、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 28.1.13356709，再运行 `rustup target add aarch64-linux-android` 和 `make android-apk`。本地测试密钥签名的 ARM64 APK 输出到 `build/dist/verification/`。
 
-在应用里点 `Import firmware`，选择自行准备的 iPhone 4（iPhone3,1）iOS 6.0（10A403）根文件系统归档。例如，使用[固件打包工具](docs/ios-app.md)生成的 `ios6-root.tar.zst`。导入后点 `Open Settings`，可打开原版「设置」并进入「通用」。该流程已在 Android 16 的 16 KiB 页大小模拟器上验证。
+在应用里点 `Import firmware`，选择自行准备的 iPhone 4（iPhone3,1）iOS 6.0（10A403）根文件系统归档。例如，使用固件打包工具生成的 `ios6-root.tar.zst`。导入后点 `Open Settings`，可打开原版「设置」并进入「通用 → 关于本机」，看到版本 `6.0 (10A403)`。该流程已在 Android 16 的 16 KiB 页大小模拟器上验证。[固件打包工具](docs/ios-app.md)
 
 ## 实测
 

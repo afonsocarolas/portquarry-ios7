@@ -71,6 +71,7 @@ pub(crate) struct Thread {
     pub(crate) port: u32,
     pub(crate) signal_mask: u32,
     pub(crate) name: [u8; 63],
+    pub(crate) background: bool,
     worker_stack: Option<u32>,
 }
 
@@ -217,6 +218,7 @@ impl Scheduler {
                 port: THREAD_PORT,
                 signal_mask: 0,
                 name: [0; 63],
+                background: false,
                 worker_stack: None,
             },
             initial,
@@ -865,6 +867,7 @@ impl Scheduler {
             port,
             signal_mask: 0,
             name: [0; 63],
+            background: false,
             worker_stack,
         })
     }

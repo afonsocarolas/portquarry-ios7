@@ -22,6 +22,9 @@ const STACK_BASE: u32 = STACK_TOP - STACK_SIZE;
 const MAX_SEGMENT_SIZE: u32 = 128 * 1024 * 1024;
 pub(crate) const PID: u32 = 42;
 const THREAD_QUANTUM: u64 = 250_000;
+const PRIO_DARWIN_THREAD: u32 = 3;
+const PRIO_DARWIN_PROCESS: u32 = 4;
+const PRIO_DARWIN_BG: u32 = 0x1000;
 const UNMASKABLE_SIGNALS: u32 = (1 << (9 - 1)) | (1 << (17 - 1));
 const WINDOW_SERVER: &[u8] = b"com.apple.CARenderServer";
 
@@ -490,10 +493,10 @@ impl Process {
                 self.resume_waiters();
             }
             let remaining = limit - (self.cpu.executed - start);
-            let quantum = if deadline.is_some()
-                || self.scheduler.has_runnable()
-                || self.next_deadline().is_some()
-            {
+            let runnable = self.scheduler.has_runnable();
+            let quantum = if runnable && self.scheduler.current.background {
+                remaining.min(THREAD_QUANTUM / 2)
+            } else if deadline.is_some() || runnable || self.next_deadline().is_some() {
                 remaining.min(THREAD_QUANTUM)
             } else {
                 remaining
@@ -650,7 +653,7 @@ impl Process {
             } else {
                 (number as u32, &registers[..7])
             };
-            if trace && matches!(number, 5 | 33 | 58 | 136 | 220 | 338 | 340 | 345 | 398) {
+            if trace && matches!(number, 5 | 10 | 33 | 58 | 136 | 220 | 338 | 340 | 345 | 398) {
                 if let Ok(path) = bsd::guest_path(&self.cpu.mem, args[0]) {
                     writeln!(stderr, "[guest] BSD {number} path={}", path.display())?;
                 }
@@ -665,14 +668,20 @@ impl Process {
                     .files
                     .read(&mut self.cpu.mem, args[0], args[1], args[2]),
                 4 | 121 | 397 | 412 => {
-                    self.write_console(args, matches!(number, 121 | 412), stdout, stderr)
+                    self.write_descriptor(args, matches!(number, 121 | 412), stdout, stderr)
                 }
                 5 | 398 => self
                     .files
                     .open(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 6 | 399 => self.files.close(args[0]),
+                10 => bsd::unlink(&self.cpu.mem, self.firmware.as_ref(), args[0]),
                 20 => Ok(PID),
                 24 | 25 | 43 | 47 => Ok(501), // Guest mobile user and group.
+                29 | 403 => self.files.socket_transfer(
+                    &mut self.cpu.mem,
+                    args[..5].try_into().unwrap(),
+                    true,
+                ),
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 46 => self.sigaction(args[0], args[1], args[2]),
                 48 | 329 => self.sigprocmask(args[0], args[1], args[2]),
@@ -696,6 +705,32 @@ impl Process {
                     }
                 }
                 92 | 406 => self.files.fcntl(args[0], args[1], args[2]),
+                96 => match (args[0], args[1]) {
+                    (PRIO_DARWIN_THREAD, 0) => {
+                        self.scheduler.current.background = args[2] == PRIO_DARWIN_BG;
+                        Ok(0)
+                    }
+                    (PRIO_DARWIN_THREAD, _) => Err(EINVAL),
+                    _ => Err(ENOTSUP),
+                },
+                97 => self.files.socket(args[0], args[1], args[2]),
+                98 | 409 => self.files.connect(
+                    self.firmware.as_ref(),
+                    &self.cpu.mem,
+                    args[..3].try_into().unwrap(),
+                ),
+                100 => match (args[0], args[1]) {
+                    (PRIO_DARWIN_THREAD, 0) => Ok(u32::from(self.scheduler.current.background)),
+                    (PRIO_DARWIN_THREAD, _) => Err(EINVAL),
+                    (PRIO_DARWIN_PROCESS, 0 | PID) => Ok(0),
+                    (PRIO_DARWIN_PROCESS, _) => Err(3), // ESRCH
+                    _ => Err(ENOTSUP),
+                },
+                105 | 118 => self.files.socket_option(
+                    &mut self.cpu.mem,
+                    args[..5].try_into().unwrap(),
+                    number == 118,
+                ),
                 116 => self.gettimeofday(args[0], args[1]),
                 131 => self.files.flock(args[0], args[1]).map(|ticket| {
                     if let Some(ticket) = ticket {
@@ -703,6 +738,12 @@ impl Process {
                     }
                     0
                 }),
+                133 | 413 => self.files.socket_transfer(
+                    &mut self.cpu.mem,
+                    args[..5].try_into().unwrap(),
+                    false,
+                ),
+                134 => self.files.socket_shutdown(args[0], args[1]),
                 136 => bsd::guest_path(&self.cpu.mem, args[0]).and(Err(bsd::EROFS)),
                 153 | 414 => self
                     .files
@@ -859,6 +900,12 @@ impl Process {
                 }
                 381 => bsd::guest_path(&self.cpu.mem, args[0]).and(Err(ENOSYS)),
                 428 => Ok(0), // The guest has no audit session.
+                441 => self.files.guarded_open(
+                    &self.cpu.mem,
+                    self.firmware.as_ref(),
+                    args[..4].try_into().unwrap(),
+                ),
+                442 => self.files.guarded_close(&self.cpu.mem, args[0], args[1]),
                 _ => {
                     let pc = self.cpu.st.r[15];
                     return Err(io::Error::other(format!(
@@ -1082,15 +1129,15 @@ impl Process {
         Ok(())
     }
 
-    fn write_console(
-        &self,
+    fn write_descriptor(
+        &mut self,
         args: &[u32],
         vectored: bool,
         stdout: &mut dyn Write,
         stderr: &mut dyn Write,
     ) -> Result<u32, u32> {
         let descriptor = args[0];
-        if !matches!(descriptor, 1 | 2) {
+        if !matches!(descriptor, 1 | 2) && !self.files.has_local_socket(descriptor) {
             return Err(if self.files.is_shared(descriptor) {
                 ENOTSUP
             } else {
@@ -1127,10 +1174,10 @@ impl Process {
                 return Err(EFAULT);
             }
         }
-        let written = if descriptor == 1 {
-            stdout.write(&bytes)
-        } else {
-            stderr.write(&bytes)
+        let written = match descriptor {
+            1 => stdout.write(&bytes),
+            2 => stderr.write(&bytes),
+            _ => return self.files.write_local(descriptor, &bytes),
         };
         written.map(|written| written as u32).map_err(|_| EIO)
     }
