@@ -199,7 +199,7 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
     } = startup
     {
         guest.start_ios6_window_server(entry, 120_000_000, &mut stdout, &mut stderr, trace)?;
-        let limit = 600_000_000;
+        let limit = if uikit { 4_000_000_000 } else { 600_000_000 };
         let timeout = Duration::from_secs(45);
         let mut frame = if uikit {
             guest.run_to_uikit_frame(limit, timeout, &mut stdout, &mut stderr, trace)?

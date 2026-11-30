@@ -6,6 +6,7 @@ pub(crate) const MAKE_KEY_AND_VISIBLE: u32 = 0x34e2a194;
 pub(crate) const INSTALL_RETURN: u32 = 0x2e;
 const OBSERVER_ENTRY: u32 = 0x48;
 pub(crate) const BITMAP_READY: u32 = 0xb2;
+pub(crate) const ALL_WINDOWS_BITMAP_READY: u32 = 0xbe;
 
 pub(crate) fn install_compositor_routines(cpu: &mut Cpu) {
     let routines = [
@@ -31,7 +32,7 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu) {
     }
 }
 
-pub(crate) fn observer_code(stub: u32) -> Vec<u8> {
+pub(crate) fn observer_code(stub: u32, all_windows: bool) -> Vec<u8> {
     // CFRunLoopObserverCreate and CFRunLoopAddObserver install a callback in the main run loop.
     let installer = [
         0xb082u16, 0x4c0b, 0x9400, 0x2000, 0x9001, 0x2120, 0x2201, 0x2300, 0x4c08, 0x47a0, 0x4605,
@@ -83,7 +84,57 @@ pub(crate) fn observer_code(stub: u32) -> Vec<u8> {
     let mut code: Vec<_> = installer.into_iter().flat_map(u16::to_le_bytes).collect();
     code.extend(installer_literals.into_iter().flat_map(u32::to_le_bytes));
     debug_assert_eq!(code.len(), OBSERVER_ENTRY as usize);
-    code.extend(observer.into_iter().flat_map(u16::to_le_bytes));
-    code.extend(observer_literals.into_iter().flat_map(u32::to_le_bytes));
+    if all_windows {
+        all_windows_observer(&mut code);
+    } else {
+        code.extend(observer.into_iter().flat_map(u16::to_le_bytes));
+        code.extend(observer_literals.into_iter().flat_map(u32::to_le_bytes));
+    }
     code
+}
+
+fn all_windows_observer(code: &mut Vec<u8>) {
+    let instructions = [
+        // Require an existing application and key window.
+        0xb5f0u16, 0xb083, 0x481e, 0x491f, 0x4c1f, 0x47a0, 0xb3b0, 0x491f, 0x4c1f, 0x47a0, 0xb390,
+        // Read the visible windows, including UIKit's alert and keyboard windows.
+        0x481f, 0x491f, 0x2201, 0x2301, 0x4c1f, 0x47a0, 0x4604, 0xb354, 0x4b1e, 0x4798, 0x4605,
+        0xb335,
+        // Allocate a 640 × 960 graphics context and render each window, back to front.
+        0x481d, 0x491d, 0x2200, 0xf04f, 0x4380, 0x4f1c, 0x47b8, 0x4f1c, 0x47b8, 0x4606, 0xb1ce,
+        0x2700, 0x4620, 0x4639, 0x4b1a, 0x4798, 0xb138, 0x4919, 0x4b1a, 0x4798, 0xb118, 0x4919,
+        0x4632, 0x4b19, 0x4798, 0x3701, 0x42af, 0xd3ef,
+        // Expose the bitmap in r5 and its row stride in r7 before closing the context.
+        0x4630, 0x4b17, 0x4798, 0x4605, 0x4630, 0x4b16, 0x4798, 0x4607, 0xbf00, 0x4b15, 0x4798,
+        0xb003, 0xbdf0,
+    ];
+    let literals = [
+        0x39ee570cu32,
+        0x35202431,
+        0x34d8e605, // UIApplication sharedApplication.
+        0x352020ea,
+        0x34e363e5, // UIApplication keyWindow.
+        0x39ee589c,
+        0x352016c0,
+        0x34d9e285, // UIWindow allWindowsIncludingInternalWindows.
+        0x351fa164, // CFArrayGetCount.
+        0x43a00000,
+        0x43f00000, // Logical width and height in points.
+        0x34db4319,
+        0x34d96e39, // UIGraphicsBeginImageContextWithOptions and GetCurrentContext.
+        0x351fa184, // CFArrayGetValueAtIndex.
+        0x3520471d,
+        0x34d90c25, // UIView layer.
+        0x3520dfc4,
+        0x314415e9, // CALayer renderInContext:.
+        0x32ccc1c1,
+        0x32ccc201, // CGBitmapContextGetData and GetBytesPerRow.
+        0x34db46c5, // UIGraphicsEndImageContext.
+    ];
+    debug_assert_eq!(
+        instructions[(ALL_WINDOWS_BITMAP_READY - OBSERVER_ENTRY) as usize / 2],
+        0xbf00
+    );
+    code.extend(instructions.into_iter().flat_map(u16::to_le_bytes));
+    code.extend(literals.into_iter().flat_map(u32::to_le_bytes));
 }

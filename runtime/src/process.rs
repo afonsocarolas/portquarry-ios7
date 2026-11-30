@@ -544,7 +544,7 @@ impl Process {
         stderr: &mut dyn Write,
         trace: bool,
     ) -> io::Result<DisplayFrame> {
-        use crate::uikit::BITMAP_READY;
+        use crate::uikit::{ALL_WINDOWS_BITMAP_READY, BITMAP_READY};
         if !self.window_server_started {
             return Err(io::Error::other(
                 "UIKit capture requires the verified iOS 6 QuartzCore cache",
@@ -561,13 +561,18 @@ impl Process {
             self.uikit_observer = Some(stub);
             stub
         };
+        let bitmap_ready = if self.photo_session.is_some() {
+            ALL_WINDOWS_BITMAP_READY
+        } else {
+            BITMAP_READY
+        };
         loop {
             self.run_until(
                 limit.saturating_sub(self.cpu.executed - start),
                 stdout,
                 stderr,
                 trace,
-                Boundary::TimedAddress(stub + BITMAP_READY, deadline),
+                Boundary::TimedAddress(stub + bitmap_ready, deadline),
             )?;
             // The bitmap hook is a Thumb NOP. Resume at the following instruction to close the context.
             self.cpu.st.r[15] += 2;
@@ -607,7 +612,10 @@ impl Process {
             .vm
             .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
             .map_err(shared_error)?;
-        if !self.cpu.mem.write_raw(stub, &observer_code(stub))
+        if !self
+            .cpu
+            .mem
+            .write_raw(stub, &observer_code(stub, self.photo_session.is_some()))
             || !self.cpu.mem.protect(stub, u64::from(PAGE_SIZE), 5)
         {
             return Err(io::Error::other("cannot install the UIKit observer code"));
