@@ -10,7 +10,7 @@ use crate::threads::{Action, Scheduler};
 use crate::vm::Vm;
 use crate::workspace_snapshot::WorkspaceSnapshot;
 use crate::{checkpoint, events, photos};
-use pqcpu::cpu::{Cpu, Stop};
+use pqcpu::cpu::{Cpu, State, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
 use std::io::{self, Write};
@@ -123,7 +123,7 @@ pub struct Process {
     info: ProcessInfo,
     signals: [[u32; 4]; 32],
     window_server_started: bool,
-    uikit_observer: Option<u32>,
+    uikit_observer: Option<UIKitObserver>,
     input: Input,
     workspace_snapshot: Option<WorkspaceSnapshot>,
     workspace_launch: Option<WorkspaceLaunch>,
@@ -136,6 +136,11 @@ struct PhotoSession {
     daemon: Box<Process>,
     relay: PhotoRelay,
     next_pump: Instant,
+}
+
+struct UIKitObserver {
+    address: u32,
+    interrupted: Option<State>,
 }
 
 impl Process {
@@ -559,13 +564,7 @@ impl Process {
             .checked_add(timeout)
             .ok_or_else(|| io::Error::other("capture timeout exceeds the host clock range"))?;
         let start = self.cpu.executed;
-        let stub = if let Some(stub) = self.uikit_observer {
-            stub
-        } else {
-            let stub = self.install_uikit_observer(limit, deadline, stdout, stderr, trace)?;
-            self.uikit_observer = Some(stub);
-            stub
-        };
+        let stub = self.install_uikit_observer(limit, deadline, stdout, stderr, trace)?;
         let bitmap_ready = if self.capture_all_windows() {
             ALL_WINDOWS_BITMAP_READY
         } else {
@@ -606,53 +605,72 @@ impl Process {
     ) -> io::Result<u32> {
         use crate::uikit::{observer_code, APPLICATION_MAIN, INSTALL_RETURN, MAKE_KEY_AND_VISIBLE};
         let start = self.cpu.executed;
-        let all_windows = self.capture_all_windows();
-        let entry = if all_windows && self.photo_session.is_none() {
-            // Storyboard and nib-based apps can show their first window without calling
-            // makeKeyAndVisible themselves. Install on the main thread before UIKit starts.
-            APPLICATION_MAIN
-        } else {
-            MAKE_KEY_AND_VISIBLE
-        };
-        self.run_until(
-            limit,
-            stdout,
-            stderr,
-            trace,
-            Boundary::TimedAddress(entry, deadline),
-        )?;
-        let stub = self
-            .vm
-            .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
-            .map_err(shared_error)?;
-        if !self
-            .cpu
-            .mem
-            .write_raw(stub, &observer_code(stub, all_windows))
-            || !self.cpu.mem.protect(stub, u64::from(PAGE_SIZE), 5)
-        {
-            return Err(io::Error::other("cannot install the UIKit observer code"));
+        if self.uikit_observer.is_none() {
+            let all_windows = self.capture_all_windows();
+            let entry = if all_windows && self.photo_session.is_none() {
+                // A nib-based app can show its first window without calling makeKeyAndVisible.
+                APPLICATION_MAIN
+            } else {
+                MAKE_KEY_AND_VISIBLE
+            };
+            if !matches!(
+                self.run_until(
+                    limit,
+                    stdout,
+                    stderr,
+                    trace,
+                    Boundary::TimedAddress(entry, deadline)
+                )?,
+                Completion::Address
+            ) {
+                return Err(io::Error::other("guest exited before starting UIKit"));
+            }
+            let address = self
+                .vm
+                .allocate(&mut self.cpu.mem, PAGE_SIZE, 3)
+                .map_err(shared_error)?;
+            if !self
+                .cpu
+                .mem
+                .write_raw(address, &observer_code(address, all_windows))
+                || !self.cpu.mem.protect(address, u64::from(PAGE_SIZE), 5)
+            {
+                let _ = self.vm.deallocate(&mut self.cpu.mem, address, PAGE_SIZE);
+                return Err(io::Error::other("cannot install the UIKit observer code"));
+            }
+            self.uikit_observer = Some(UIKitObserver {
+                address,
+                interrupted: Some(self.cpu.st),
+            });
+            state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(address | 1));
         }
-        let saved = self.cpu.st;
-        state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(stub | 1));
-        self.run_until(
+        let observer = self.uikit_observer.as_ref().unwrap();
+        let address = observer.address;
+        let Some(saved) = observer.interrupted else {
+            return Ok(address);
+        };
+        // A display deadline may expire inside CFRunLoopObserverCreate or its registration.
+        // Leave the guest at its current PC and finish the installation in the next slice.
+        let outcome = self.run_until(
             limit.saturating_sub(self.cpu.executed - start),
             stdout,
             stderr,
             trace,
-            Boundary::TimedAddress(stub + INSTALL_RETURN, deadline),
+            Boundary::TimedAddress(address + INSTALL_RETURN, deadline),
         )?;
-        let installed = self.cpu.st.r[5] != 0;
+        let installed = matches!(outcome, Completion::Address) && self.cpu.st.r[5] != 0;
         self.cpu.st = saved;
         if !installed {
+            self.uikit_observer = None;
             self.vm
-                .deallocate(&mut self.cpu.mem, stub, PAGE_SIZE)
+                .deallocate(&mut self.cpu.mem, address, PAGE_SIZE)
                 .map_err(shared_error)?;
             return Err(io::Error::other(
                 "UIKit did not install its run-loop observer",
             ));
         }
-        Ok(stub)
+        self.uikit_observer.as_mut().unwrap().interrupted = None;
+        Ok(address)
     }
 
     fn capture_all_windows(&self) -> bool {
