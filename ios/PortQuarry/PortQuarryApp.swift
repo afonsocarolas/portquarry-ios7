@@ -121,30 +121,74 @@ struct SettingsButton: View {
     }
 }
 
-/// First launch: there is no iOS 6 yet.
+/// First launch: a welcome page that says what happens next. There is no iOS 6 yet.
 struct SetupView: View {
     @EnvironmentObject private var session: GuestSession
     @Binding var showsSettings: Bool
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    if session.bundledFirmware != nil {
-                        Label("Preparing iOS 6.0", systemImage: "shippingbox")
-                        Text("The bundled system is unpacked once, on first launch.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        Label("iOS 6 is not installed yet", systemImage: "arrow.down.circle")
-                        Text("PortQuarry downloads the iPhone 4 firmware from Apple (930 MB) and unpacks it on this device. About 1 GB stays installed. The Home screen opens when it is done.")
-                            .font(.footnote).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 28) {
+                    VStack(spacing: 10) {
+                        Image("Logo").resizable().frame(width: 96, height: 96)
+                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                            .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
+                            .accessibilityHidden(true)
+                        Text("Welcome to PortQuarry").font(.title2.bold())
+                        Text("The original iOS 6 of the iPhone 4, running on this device.")
+                            .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
-                    FirmwareControls()
+                    .padding(.top, 12)
+
+                    VStack(alignment: .leading, spacing: 18) {
+                        if session.bundledFirmware != nil {
+                            SetupStep(number: 1, title: "Preparing iOS 6.0",
+                                      detail: "The system that came with this copy is unpacked once. It takes about a minute.")
+                        } else {
+                            SetupStep(number: 1, title: "Download iOS 6 from Apple",
+                                      detail: "930 MB from Apple's own servers, unpacked on this device; about 1 GB stays. Use Wi-Fi, and allow wireless data if iOS asks. It takes a few minutes.")
+                        }
+                        SetupStep(number: 2, title: "Slide to unlock",
+                                  detail: "The Home screen opens by itself. Tap icons to open apps; the round button below the screen is the Home button.")
+                        SetupStep(number: 3, title: "Play BuzzBee",
+                                  detail: "Swipe left to the second Home page and tap the bee. Tap anywhere to fly through the gaps.")
+                    }
+                    .padding(20)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                    VStack(spacing: 12) {
+                        FirmwareControls(prominent: true)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 32)
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
             }
-            .navigationTitle("PortQuarry")
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton(showsSettings: $showsSettings) } }
         }
+    }
+}
+
+/// One numbered step on the welcome page.
+struct SetupStep: View {
+    let number: Int
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            Text("\(number)").font(.subheadline.bold()).foregroundStyle(.white)
+                .frame(width: 28, height: 28).background(Circle().fill(Color.accentColor))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -190,6 +234,8 @@ struct StartView: View {
 
 /// Download, key entry, progress and file choice for the firmware; used on first launch and in Settings.
 struct FirmwareControls: View {
+    /// On the welcome page: a large main button and plain secondary ones, outside a list.
+    var prominent = false
     @EnvironmentObject private var session: GuestSession
     @ObservedObject private var installer = FirmwareInstaller.shared
     @State private var showsPicker = false
@@ -245,19 +291,29 @@ struct FirmwareControls: View {
                 .font(.footnote).foregroundStyle(.secondary)
             TextField("72 hexadecimal characters", text: $installer.manualKey)
                 .font(.footnote.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .textFieldStyle(.roundedBorder)
             Button("Continue") { installer.continueWithManualKey() }
         default:
             if case .failed(let message) = installer.stage {
                 Text(message).font(.footnote).foregroundStyle(.red)
             }
             if session.firmware == nil {
-                Button("Download iOS 6.0 from Apple") { installer.download() }.disabled(busy)
+                if prominent {
+                    Button { installer.download() } label: {
+                        Label("Download iOS 6.0", systemImage: "arrow.down.circle.fill")
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(busy)
+                } else {
+                    Button("Download iOS 6.0 from Apple") { installer.download() }.disabled(busy)
+                }
                 ForEach(session.firmwarePackages, id: \.self) { package in
                     Button("Install from \(package.lastPathComponent)") { installer.install(package: package, removeWhenDone: false) }
                         .disabled(busy)
                 }
             }
-            Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware…") { showsPicker = true }
+            Button(session.firmware == nil ? (prominent ? "Already have the .ipsw file? Choose it…" : "Choose a Firmware File…") : "Replace Firmware…") { showsPicker = true }
+                .font(prominent ? .footnote : .body)
                 .disabled(busy)
         }
     }
@@ -267,6 +323,8 @@ struct ScreenView: View {
     @EnvironmentObject private var session: GuestSession
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
+    /// The first Home screen shows a line on how to use it, until the Home button is first pressed.
+    @AppStorage("homeHintDone") private var homeHintDone = false
     let title: String
     @Binding var showsSettings: Bool
     private let guestSize = CGSize(width: 320, height: 480)
@@ -299,7 +357,13 @@ struct ScreenView: View {
                     .onEnded { value in touch(value.location, scale: scale, ended: true) })
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             }
+            if session.runsHome, !homeHintDone {
+                Text("Slide to unlock. BuzzBee is on the second Home page.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
             Button {
+                homeHintDone = true
                 if session.runsHome {
                     session.button("home", down: true)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { session.button("home", down: false) }
@@ -308,9 +372,9 @@ struct ScreenView: View {
                     session.switchTo { session.runHome(network: network, sound: sound) }
                 }
             } label: {
-                Image(systemName: "square").font(.title2).frame(width: 64, height: 64)
-                    .overlay(Circle().stroke(.secondary, lineWidth: 2))
+                HomeButtonFace()
             }
+            .buttonStyle(HomeButtonStyle())
             .accessibilityLabel("Home")
             .padding(.bottom, 8)
         }
@@ -330,5 +394,30 @@ struct ScreenView: View {
             session.touch(touching ? "move" : "down", x: x, y: y)
             touching = true
         }
+    }
+}
+
+/// The iPhone 4's Home button: a dark, slightly sunken disc with a rounded square on it.
+struct HomeButtonFace: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(LinearGradient(colors: [Color(white: 0.05), Color(white: 0.16)], startPoint: .top, endPoint: .bottom))
+            Circle().strokeBorder(LinearGradient(colors: [Color(white: 0.02), Color(white: 0.32)], startPoint: .top, endPoint: .bottom), lineWidth: 1.5)
+            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                .strokeBorder(Color(white: 0.62), lineWidth: 1.6)
+                .frame(width: 17, height: 17)
+        }
+        .frame(width: 58, height: 58)
+        .frame(width: 72, height: 72)
+        .contentShape(Circle())
+    }
+}
+
+struct HomeButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .brightness(configuration.isPressed ? 0.08 : 0)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
     }
 }
