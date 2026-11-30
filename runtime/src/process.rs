@@ -2,14 +2,14 @@ use crate::bsd::{self, Files, EBADF, EFAULT, EINVAL, EIO, ENOENT, ENOTSUP, MAX_I
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
 use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
-use crate::mach::{Mach, MessageResult, WorkspaceLaunch};
+use crate::mach::{Mach, MessageResult, PhotoRelay, WorkspaceLaunch};
 use crate::macho::{word, FileType, Image};
 use crate::process_info::ProcessInfo;
 use crate::semaphore;
 use crate::threads::{Action, Scheduler};
 use crate::vm::Vm;
 use crate::workspace_snapshot::WorkspaceSnapshot;
-use crate::{checkpoint, events};
+use crate::{checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
@@ -37,6 +37,7 @@ enum Completion {
     ServiceReply(Vec<u8>),
     PhotoDeviceCache,
     ServicesReady,
+    DaemonSlice,
 }
 
 #[derive(Clone, Copy)]
@@ -58,12 +59,15 @@ enum Boundary<'a> {
         names: &'a [&'a [u8]],
         deadline: Instant,
     },
+    DaemonSlice(Instant),
 }
 
 impl Boundary<'_> {
     fn deadline(self) -> Option<Instant> {
         match self {
-            Self::Display(deadline) | Self::TimedAddress(_, deadline) => Some(deadline),
+            Self::Display(deadline)
+            | Self::TimedAddress(_, deadline)
+            | Self::DaemonSlice(deadline) => Some(deadline),
             Self::ServiceReply { deadline, .. }
             | Self::PhotoDeviceCache { deadline, .. }
             | Self::ServicesReady { deadline, .. } => Some(deadline),
@@ -124,7 +128,14 @@ pub struct Process {
     workspace_snapshot: Option<WorkspaceSnapshot>,
     workspace_launch: Option<WorkspaceLaunch>,
     next_workspace_pid: u32,
+    photo_session: Option<PhotoSession>,
     parked: bool,
+}
+
+struct PhotoSession {
+    daemon: Box<Process>,
+    relay: PhotoRelay,
+    next_pump: Instant,
 }
 
 impl Process {
@@ -138,7 +149,17 @@ impl Process {
         args: &[&[u8]],
         environment: &[&[u8]],
     ) -> io::Result<Self> {
-        Self::prepare(image, Some(firmware), args, environment, PID)
+        Self::load_firmware_task(firmware, image, args, environment, PID)
+    }
+
+    pub(crate) fn load_firmware_task(
+        firmware: Firmware,
+        image: &Image,
+        args: &[&[u8]],
+        environment: &[&[u8]],
+        pid: u32,
+    ) -> io::Result<Self> {
+        Self::prepare(image, Some(firmware), args, environment, pid)
     }
 
     fn prepare(
@@ -229,6 +250,23 @@ impl Process {
                     .map_err(shared_error)?;
             }
         }
+        let photo_session = if let Some(firmware) = firmware.as_ref().filter(|firmware| {
+            firmware.commpage == 0xffff1000
+                && firmware.file_mappings().is_some()
+                && photos::supports(args[0], image.bytes())
+        }) {
+            let trace = std::env::var_os("PQ_TRACE").is_some();
+            let daemon = photos::start_photo_daemon_as(firmware.clone(), pid + 1, trace)?;
+            mach.install_photo_proxy()
+                .ok_or_else(|| io::Error::other("cannot register the Photos peer service"))?;
+            Some(PhotoSession {
+                daemon: Box::new(daemon),
+                relay: PhotoRelay::default(),
+                next_pump: Instant::now(),
+            })
+        } else {
+            None
+        };
         Ok(Self {
             cpu,
             mach,
@@ -247,6 +285,7 @@ impl Process {
                 .then(WorkspaceSnapshot::default),
             workspace_launch: None,
             next_workspace_pid: PID + 1,
+            photo_session,
             parked: false,
         })
     }
@@ -369,7 +408,8 @@ impl Process {
             Completion::Display
             | Completion::ServiceReply(_)
             | Completion::PhotoDeviceCache
-            | Completion::ServicesReady => {
+            | Completion::ServicesReady
+            | Completion::DaemonSlice => {
                 unreachable!()
             }
         }
@@ -719,6 +759,9 @@ impl Process {
         let mut checkpoint_request = None;
         let mut checkpoint_generating = false;
         loop {
+            if matches!(boundary, Boundary::DaemonSlice(end) if Instant::now() >= end) {
+                return Ok(Completion::DaemonSlice);
+            }
             if let Boundary::ServicesReady { names, .. } = boundary {
                 if names
                     .iter()
@@ -778,12 +821,14 @@ impl Process {
                         .connect_guest_xpc(checkpoint::SERVICE, &mut self.cpu.mem, &mut self.vm)
                         .map_err(|status| {
                             io::Error::other(format!("cannot connect to checkpointd: {status:#x}"))
-                        })?;
+                        })?
+                        .map(|(requests, _)| requests);
                 }
             }
             check_deadline(deadline)?;
+            self.pump_photo_session(deadline, stderr, trace)?;
             if self.parked {
-                if !self.wait_for_thread(deadline)? {
+                if !self.wait_for_thread(deadline, stderr, trace)? {
                     return Err(io::Error::other("no runnable guest thread"));
                 }
             } else {
@@ -835,7 +880,7 @@ impl Process {
             }
             if stop == Stop::Count && quantum < remaining {
                 self.resume_waiters();
-                self.switch_thread(Action::Yield, deadline)?;
+                self.switch_thread(Action::Yield, deadline, stderr, trace)?;
                 continue;
             }
             if stop != Stop::Svc {
@@ -976,7 +1021,9 @@ impl Process {
                         self.cpu.st.r[0]
                     )?;
                 }
-                if action != Action::Continue && !self.switch_thread(action, deadline)? {
+                if action != Action::Continue
+                    && !self.switch_thread(action, deadline, stderr, trace)?
+                {
                     return Err(io::Error::other("no runnable guest thread after Mach trap"));
                 }
                 continue;
@@ -1202,6 +1249,7 @@ impl Process {
                         action = next;
                         result
                     }),
+                323 if args[..4] == [1, 10, 4, 3] => self.cpu_resource_policy(args[4], args[5]),
                 327 => Ok(0), // Credential changes are not exposed to the guest.
                 328 if args[1] == 6 => {
                     if matches!(boundary, Boundary::Exit) {
@@ -1250,6 +1298,11 @@ impl Process {
                     }),
                 345 => bsd::statfs64(&mut self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 346 => self.files.statfs64(&mut self.cpu.mem, args[0], args[1]),
+                347 => bsd::getfsstat64(
+                    &mut self.cpu.mem,
+                    self.firmware.as_ref(),
+                    args[..3].try_into().unwrap(),
+                ),
                 357 => bsd::get_audit_address(&mut self.cpu.mem, args[0], args[1]),
                 360 => self
                     .scheduler
@@ -1331,7 +1384,7 @@ impl Process {
                     self.cpu.st.r[0], self.cpu.st.c
                 )?;
             }
-            if action != Action::Continue && !self.switch_thread(action, deadline)? {
+            if action != Action::Continue && !self.switch_thread(action, deadline, stderr, trace)? {
                 if action == Action::Terminate && !self.scheduler.has_waiters() && stop_at.is_none()
                 {
                     return Ok(Completion::Exit(0));
@@ -1345,6 +1398,8 @@ impl Process {
         &mut self,
         action: Action,
         wall_deadline: Option<Instant>,
+        stderr: &mut dyn Write,
+        trace: bool,
     ) -> io::Result<bool> {
         if self
             .scheduler
@@ -1354,12 +1409,73 @@ impl Process {
             return Ok(true);
         }
         self.parked = true;
-        self.wait_for_thread(wall_deadline)
+        self.wait_for_thread(wall_deadline, stderr, trace)
     }
 
-    fn wait_for_thread(&mut self, wall_deadline: Option<Instant>) -> io::Result<bool> {
+    fn pump_photo_session(
+        &mut self,
+        wall_deadline: Option<Instant>,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<()> {
+        let Some(session) = self.photo_session.as_mut() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        if now < session.next_pump && !self.mach.has_photo_requests() {
+            return Ok(());
+        }
+        let daemon = &mut session.daemon;
+        let relay_error = |status| {
+            io::Error::other(format!(
+                "Photos Mach relay failed with status {status:#010x}"
+            ))
+        };
+        session
+            .relay
+            .exchange(
+                &mut self.mach,
+                &mut daemon.mach,
+                &mut daemon.cpu.mem,
+                &mut daemon.vm,
+            )
+            .map_err(relay_error)?;
+        let slice = now + Duration::from_millis(2);
+        let deadline = wall_deadline.map_or(slice, |end| end.min(slice));
+        match daemon.run_until(
+            20_000_000,
+            &mut io::sink(),
+            stderr,
+            trace,
+            Boundary::DaemonSlice(deadline),
+        ) {
+            Ok(Completion::DaemonSlice) => (),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+            Ok(_) => return Err(io::Error::other("assetsd exited while serving Photos")),
+            Err(error) => return Err(io::Error::other(format!("assetsd: {error}"))),
+        }
+        session
+            .relay
+            .exchange(
+                &mut self.mach,
+                &mut daemon.mach,
+                &mut daemon.cpu.mem,
+                &mut daemon.vm,
+            )
+            .map_err(relay_error)?;
+        session.next_pump = Instant::now() + Duration::from_millis(2);
+        Ok(())
+    }
+
+    fn wait_for_thread(
+        &mut self,
+        wall_deadline: Option<Instant>,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<bool> {
         loop {
             check_deadline(wall_deadline)?;
+            self.pump_photo_session(wall_deadline, stderr, trace)?;
             self.resume_waiters();
             if self
                 .scheduler
@@ -1386,6 +1502,7 @@ impl Process {
             .chain(self.mach.display_deadline())
             .chain(self.mach.status_bar_deadline())
             .chain(self.input.deadline())
+            .chain(self.photo_session.as_ref().map(|session| session.next_pump))
             .min()
     }
 
@@ -1419,6 +1536,28 @@ impl Process {
             self.mach.release_thread_send(port);
         }
         Ok(0)
+    }
+
+    fn cpu_resource_policy(&self, attributes: u32, pid: u32) -> Result<u32, u32> {
+        if pid != self.info.pid() {
+            return Err(3); // ESRCH. This kernel tracks CPU policy for its own task.
+        }
+        let mut bytes = [0; 24];
+        if attributes == 0
+            || !crate::vm::range_allows(
+                &self.cpu.mem,
+                attributes,
+                bytes.len() as u64,
+                PROT_R as u32,
+            )
+            || !self.cpu.mem.read_raw(attributes, &mut bytes)
+        {
+            return Err(EFAULT);
+        }
+        if word(&bytes, 0) > 5 {
+            return Err(EINVAL);
+        }
+        Err(ENOTSUP)
     }
 
     fn gettimeofday(&mut self, timeval: u32, timezone: u32) -> Result<u32, u32> {

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod installation;
 mod iokit;
 mod local;
+mod photos;
 mod plist15;
 mod port_notifications;
 mod status_bar;
@@ -16,6 +17,7 @@ mod tcc;
 mod wifi;
 mod workspace;
 mod xpc;
+pub(crate) use photos::PhotoRelay;
 pub(crate) use tcc::ASSETSD;
 pub(crate) use workspace::Launch as WorkspaceLaunch;
 
@@ -91,7 +93,7 @@ struct ReceivePort {
 struct QueuedMessage {
     arrival: u64,
     bytes: Vec<u8>,
-    kernel: bool,
+    sender_pid: Option<u32>,
 }
 
 impl ReceivePort {
@@ -134,6 +136,7 @@ pub(crate) struct Mach {
     installation: Option<installation::Installation>,
     privacy: Option<tcc::Privacy>,
     workspace: Option<workspace::Workspace>,
+    photo_proxy: Option<photos::PhotoProxy>,
     pub(crate) pid: u32,
 }
 
@@ -172,6 +175,7 @@ impl Mach {
             installation: None,
             privacy: None,
             workspace: None,
+            photo_proxy: None,
             pid: crate::process::PID,
         }
     }
@@ -448,6 +452,9 @@ impl Mach {
                 }
             }
         }
+        if let Some(photos) = &mut self.photo_proxy {
+            photos.remove_port(name);
+        }
         for port in self.services.values_mut().filter(|port| **port == name) {
             *port = 0;
         }
@@ -472,7 +479,7 @@ impl Mach {
             .push_back(QueuedMessage {
                 arrival,
                 bytes,
-                kernel,
+                sender_pid: (!kernel).then_some(self.pid),
             });
     }
 
@@ -542,7 +549,7 @@ impl Mach {
         name: &[u8],
         memory: &mut Memory,
         vm: &mut Vm,
-    ) -> Result<Option<u32>, u32> {
+    ) -> Result<Option<(u32, u32)>, u32> {
         let Some(&listener) = self
             .services
             .get(name)
@@ -580,7 +587,7 @@ impl Mach {
             self.destroy_port(events, false);
             return Err(error);
         }
-        Ok(Some(request))
+        Ok(Some((request, events)))
     }
 
     pub(crate) fn send_guest_xpc_plist(
@@ -915,11 +922,11 @@ impl Mach {
         let mut trailer = [0u32; 17];
         trailer[1] = trailer_size as u32; // MACH_MSG_TRAILER_FORMAT_0.
         trailer[2] = port.sequence;
-        if message.kernel {
-            trailer[4] = 1; // Kernel security token.
-        } else {
+        if let Some(pid) = message.sender_pid {
             trailer[3..10].fill(501); // Effective, real and audit identities of the mobile guest.
-            trailer[10] = self.pid;
+            trailer[10] = pid;
+        } else {
+            trailer[4] = 1; // Kernel security token.
         }
         trailer[13] = port.context as u32;
         trailer[14] = (port.context >> 32) as u32;
@@ -947,6 +954,13 @@ impl Mach {
         thread_state: impl Fn(u32) -> Option<State>,
     ) -> Result<(), u32> {
         let destination = word(request, 8);
+        if self
+            .photo_proxy
+            .as_ref()
+            .is_some_and(|proxy| proxy.owns(destination))
+        {
+            return self.photo_proxy_message(destination, request, memory, vm);
+        }
         if self
             .workspace
             .as_ref()
@@ -1660,7 +1674,7 @@ mod tests {
         assert!(mach.replies[&receiver].messages.is_empty());
         assert_eq!(mach.deallocate_send(TASK_PORT, port), 0);
         let message = &mach.replies[&receiver].messages[0];
-        assert!(message.kernel);
+        assert_eq!(message.sender_pid, None);
         assert_eq!(word(&message.bytes, 20), 70);
         assert_eq!(word(&message.bytes, 32), 1);
         mach.make_send(port);

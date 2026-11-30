@@ -706,7 +706,7 @@ fn checked_end(address: u32, size: u32) -> Result<u64, u32> {
     Ok(end)
 }
 
-fn range_allows(memory: &Memory, address: u32, length: u64, protection: u32) -> bool {
+pub(crate) fn range_allows(memory: &Memory, address: u32, length: u64, protection: u32) -> bool {
     let mut next = u64::from(address);
     let end = next + length;
     for (first, last, allowed) in memory.regions() {

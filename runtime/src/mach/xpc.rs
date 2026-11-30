@@ -164,6 +164,10 @@ impl Mach {
                         .workspace
                         .as_ref()
                         .is_some_and(|service| service.owns(port))
+                    || self
+                        .photo_proxy
+                        .as_ref()
+                        .is_some_and(|service| service.owns(port))
             })
         {
             return Err(SEND_INVALID_DATA);

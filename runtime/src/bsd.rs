@@ -1595,6 +1595,39 @@ pub(crate) fn statfs64(
     )
 }
 
+pub(crate) fn getfsstat64(
+    memory: &mut Memory,
+    firmware: Option<&Firmware>,
+    [output, capacity, flags]: [u32; 3],
+) -> BsdResult {
+    if !matches!(flags, 0 | 1 | 2 | 4) || capacity > i32::MAX as u32 {
+        return Err(EINVAL);
+    }
+    let firmware = firmware.ok_or(ENOENT)?;
+    let mounts = [Path::new("/"), Path::new("/private/var")];
+    if output == 0 {
+        return Ok(mounts.len() as u32);
+    }
+    let count = mounts.len().min(capacity as usize / STATFS64_SIZE);
+    for (index, mount) in mounts.into_iter().take(count).enumerate() {
+        let path = firmware.resolve(mount).map_err(errno)?;
+        let file = File::open(&path).map_err(errno)?;
+        let address = output
+            .checked_add((index * STATFS64_SIZE) as u32)
+            .ok_or(EFAULT)?;
+        write_statfs64(
+            memory,
+            address,
+            &file,
+            index != 0,
+            firmware.on_writable_data(&path),
+        )?;
+    }
+    Ok(count as u32)
+}
+
+const STATFS64_SIZE: usize = 2168;
+
 fn write_statfs64(
     memory: &mut Memory,
     address: u32,
@@ -1608,7 +1641,7 @@ fn write_statfs64(
         return Err(errno(io::Error::last_os_error()));
     }
     let stat = unsafe { stat.assume_init() };
-    let mut bytes = [0; 2168];
+    let mut bytes = [0; STATFS64_SIZE];
     let block_size = if stat.f_frsize == 0 {
         stat.f_bsize
     } else {
