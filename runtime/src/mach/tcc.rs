@@ -4,9 +4,6 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 const SERVICE: &[u8] = b"com.apple.tccd";
-const XPC_NULL: u32 = 0x1000;
-const XPC_BOOL: u32 = 0x2000;
-const XPC_STRING: u32 = 0x9000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Resource {
@@ -130,95 +127,44 @@ impl Mach {
         }
         let requested = preflight(data)?;
         let allowed = requested.is_some() && requested == privacy.resource;
-        let mut reply: Vec<_> = [xpc::MAGIC, xpc::VERSION, xpc::DICTIONARY, 20, 1]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        reply.extend(b"result\0\0");
-        reply.extend(XPC_BOOL.to_le_bytes());
-        reply.extend(u32::from(allowed).to_le_bytes());
+        let reply = xpc::message(&[(b"result", &xpc::boolean(allowed))]);
         self.enqueue_guest(local, xpc::packet(local, xpc::REPLY, 18, false, &reply));
         Ok(())
     }
 }
 
 fn preflight(data: &[u8]) -> Result<Option<Resource>, u32> {
-    if !(20..=512).contains(&data.len())
-        || word(data, 0) != xpc::MAGIC
-        || word(data, 4) != xpc::VERSION
-        || word(data, 8) != xpc::DICTIONARY
-        || word(data, 12) as usize != data.len() - 16
-        || word(data, 16) > 4
-    {
+    if data.len() > 512 {
         return Err(SEND_INVALID_DATA);
     }
-    let mut remaining = &data[20..];
-    let mut seen = 0;
+    let fields = xpc::Dictionary::from_message(data)?.fields();
     let mut matched = 0;
     let mut resource = None;
-    for _ in 0..word(data, 16) {
-        let end = remaining
-            .iter()
-            .position(|&byte| byte == 0)
-            .ok_or(SEND_INVALID_DATA)?;
-        let key = &remaining[..end];
-        remaining = remaining
-            .get((end + 1).next_multiple_of(4)..)
-            .ok_or(SEND_INVALID_DATA)?;
-        if remaining.len() < 4 {
-            return Err(SEND_INVALID_DATA);
-        }
-        let kind = word(remaining, 0);
-        remaining = &remaining[4..];
-        let mut contents = &[][..];
-        let mut flag = false;
-        if kind != XPC_NULL {
-            if remaining.len() < 4 {
-                return Err(SEND_INVALID_DATA);
-            }
-            let count = word(remaining, 0) as usize;
-            remaining = &remaining[4..];
-            match kind {
-                XPC_BOOL if count <= 1 => flag = count == 1,
-                XPC_STRING if (1..=512).contains(&count) => {
-                    contents = remaining
-                        .get(..count)
-                        .and_then(|bytes| bytes.strip_suffix(&[0]))
-                        .ok_or(SEND_INVALID_DATA)?;
-                    if contents.contains(&0) {
-                        return Err(SEND_INVALID_DATA);
-                    }
-                    remaining = remaining
-                        .get(count.next_multiple_of(4)..)
-                        .ok_or(SEND_INVALID_DATA)?;
-                }
-                _ => return Err(SEND_INVALID_DATA),
-            }
-        }
+    for (key, cell) in fields {
+        let kind = word(cell, 0);
+        let contents = match kind {
+            xpc::NULL => &[][..],
+            xpc::BOOL if word(cell, 4) <= 1 => &[][..],
+            xpc::STRING => xpc::text(cell)?,
+            _ => return Err(SEND_INVALID_DATA),
+        };
         let (field, valid) = match key {
-            b"function" => (1, kind == XPC_STRING && contents == b"TCCAccessRequest"),
-            b"preflight" => (2, kind == XPC_BOOL && flag),
+            b"function" => (1, contents == b"TCCAccessRequest"),
+            b"preflight" => (2, cell == xpc::boolean(true)),
             b"service" => {
                 resource = match contents {
                     b"kTCCServiceAddressBook" => Some(Resource::AddressBook),
                     b"kTCCServicePhotos" => Some(Resource::Photos),
                     _ => None,
                 };
-                (4, kind == XPC_STRING)
+                (4, kind == xpc::STRING)
             }
-            b"target_token" => (8, kind == XPC_NULL),
+            b"target_token" => (8, kind == xpc::NULL),
             _ => return Err(SEND_INVALID_DATA),
         };
-        if seen & field != 0 {
-            return Err(SEND_INVALID_DATA);
-        }
-        seen |= field;
         if valid {
             matched |= field;
         }
-    }
-    if !remaining.is_empty() {
-        return Err(SEND_INVALID_DATA);
     }
     Ok(if matched == 15 { resource } else { None })
 }
@@ -239,15 +185,15 @@ mod tests {
         ] {
             bytes.extend(key.as_bytes());
             bytes.resize((bytes.len() + 1).next_multiple_of(4), 0);
-            bytes.extend(XPC_STRING.to_le_bytes());
+            bytes.extend(xpc::STRING.to_le_bytes());
             bytes.extend((text.len() as u32 + 1).to_le_bytes());
             bytes.extend(text.as_bytes());
             bytes.resize((bytes.len() + 1).next_multiple_of(4), 0);
         }
         bytes.extend(b"target_token\0\0\0\0");
-        bytes.extend(XPC_NULL.to_le_bytes());
+        bytes.extend(xpc::NULL.to_le_bytes());
         bytes.extend(b"preflight\0\0\0");
-        bytes.extend(XPC_BOOL.to_le_bytes());
+        bytes.extend(xpc::BOOL.to_le_bytes());
         bytes.extend(1u32.to_le_bytes());
         let length = bytes.len() as u32 - 16;
         bytes[12..16].copy_from_slice(&length.to_le_bytes());

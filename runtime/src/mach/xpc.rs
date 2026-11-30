@@ -1,5 +1,6 @@
 use super::{Mach, HEADER_SIZE, SEND_INVALID_DATA};
 use crate::macho::word;
+use std::collections::BTreeMap;
 
 pub(super) const CONNECT: u32 = 0x77303074;
 pub(super) const MESSAGE: u32 = 0x10000000;
@@ -7,6 +8,112 @@ pub(super) const REPLY: u32 = 0x20000000;
 pub(super) const MAGIC: u32 = 0x58504321;
 pub(super) const VERSION: u32 = 3;
 pub(super) const DICTIONARY: u32 = 0xf000;
+pub(super) const NULL: u32 = 0x1000;
+pub(super) const BOOL: u32 = 0x2000;
+pub(super) const STRING: u32 = 0x9000;
+
+pub(super) struct Dictionary<'a>(BTreeMap<&'a [u8], &'a [u8]>);
+
+impl<'a> Dictionary<'a> {
+    pub(super) fn from_message(bytes: &'a [u8]) -> Result<Self, u32> {
+        if !(20..=65536).contains(&bytes.len())
+            || word(bytes, 0) != MAGIC
+            || word(bytes, 4) != VERSION
+        {
+            return Err(SEND_INVALID_DATA);
+        }
+        Self::from_cell(&bytes[8..])
+    }
+
+    pub(super) fn from_cell(bytes: &'a [u8]) -> Result<Self, u32> {
+        if bytes.len() < 12
+            || !bytes.len().is_multiple_of(4)
+            || word(bytes, 0) != DICTIONARY
+            || word(bytes, 4) as usize != bytes.len() - 8
+            || word(bytes, 8) > 128
+        {
+            return Err(SEND_INVALID_DATA);
+        }
+        let mut fields = BTreeMap::new();
+        let mut remaining = &bytes[12..];
+        for _ in 0..word(bytes, 8) {
+            let key_end = remaining
+                .iter()
+                .take(256)
+                .position(|&byte| byte == 0)
+                .filter(|&end| end > 0 && remaining[..end].is_ascii())
+                .ok_or(SEND_INVALID_DATA)?;
+            let key = &remaining[..key_end];
+            remaining = remaining
+                .get((key_end + 1).next_multiple_of(4)..)
+                .ok_or(SEND_INVALID_DATA)?;
+            let length = cell_length(remaining).ok_or(SEND_INVALID_DATA)?;
+            let (cell, rest) = remaining
+                .split_at_checked(length)
+                .ok_or(SEND_INVALID_DATA)?;
+            if fields.insert(key, cell).is_some() {
+                return Err(SEND_INVALID_DATA);
+            }
+            remaining = rest;
+        }
+        if !remaining.is_empty() {
+            return Err(SEND_INVALID_DATA);
+        }
+        Ok(Self(fields))
+    }
+
+    pub(super) fn fields(self) -> BTreeMap<&'a [u8], &'a [u8]> {
+        self.0
+    }
+}
+
+fn cell_length(bytes: &[u8]) -> Option<usize> {
+    let kind = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+    Some(match kind {
+        NULL => 4,
+        BOOL => 8,
+        0x3000 | 0x4000 | 0x5000 | 0x6000 => 12,
+        0xa000 => 20,
+        0x8000 | STRING | 0xe000 | DICTIONARY => {
+            let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+            length.checked_next_multiple_of(4)?.checked_add(8)?
+        }
+        _ => return None,
+    })
+}
+
+pub(super) fn text(cell: &[u8]) -> Result<&[u8], u32> {
+    if cell.len() < 12 || word(cell, 0) != STRING {
+        return Err(SEND_INVALID_DATA);
+    }
+    cell.get(8..)
+        .and_then(|bytes| bytes.get(..word(cell, 4) as usize))
+        .and_then(|bytes| bytes.strip_suffix(&[0]))
+        .filter(|bytes| !bytes.contains(&0))
+        .ok_or(SEND_INVALID_DATA)
+}
+
+pub(super) fn boolean(value: bool) -> [u8; 8] {
+    let mut cell = [0; 8];
+    cell[..4].copy_from_slice(&BOOL.to_le_bytes());
+    cell[4..].copy_from_slice(&u32::from(value).to_le_bytes());
+    cell
+}
+
+pub(super) fn message(fields: &[(&[u8], &[u8])]) -> Vec<u8> {
+    let mut body: Vec<_> = [MAGIC, VERSION, DICTIONARY, 0, fields.len() as u32]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for &(key, cell) in fields {
+        body.extend(key);
+        body.resize((body.len() + 1).next_multiple_of(4), 0);
+        body.extend(cell);
+    }
+    let dictionary_size = body.len() as u32 - 16;
+    body[12..16].copy_from_slice(&dictionary_size.to_le_bytes());
+    body
+}
 
 impl Mach {
     pub(super) fn open_xpc_channel(&mut self, data: &[u8]) -> Result<(u32, u32), u32> {
