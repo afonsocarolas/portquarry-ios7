@@ -30,7 +30,7 @@ PortQuarry 是一个早期 iOS 用户态模拟实验。在 Apple Silicon 上，�
 
 安装 JDK、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 28.1.13356709，再运行 `rustup target add aarch64-linux-android` 和 `make android-apk`。macOS 上会同时使用 Xcode 命令行工具构建内置小游戏 BuzzBee。在 Linux 上构建 APK 时，用 `PQ_BUZZBEE_IPA` 指定同一版本源码在 macOS 上生成的 `BuzzBee.ipa`。本地测试密钥签名的 ARM64 APK 输出到 `build/dist/verification/`。
 
-在应用里点 `Import`。可选择 Apple 的 `iPhone3,1_6.0_10A403_Restore.ipsw`，并输入对应的 72 位十六进制根文件系统密钥。已解包的固件也可以导入，例如通过打包工具生成的 `ios6-root.tar.zst`。安装后点 `Home` 可进入原版锁屏并向右滑动解锁。点 `Settings` 打开原版「设置」，在「通用 → 关于本机」可看到版本 `6.0 (10A403)`。[固件安装与打包](docs/ios-app.md)
+首次打开时点 `Import firmware`。可选择 Apple 的 `iPhone3,1_6.0_10A403_Restore.ipsw`，并输入对应的 72 位十六进制根文件系统密钥。也可导入打包工具生成的 `ios6-root.tar.zst`。安装后，底部的 `Home` 进入原版锁屏。向右滑动解锁后，可点原版图标打开应用。底部的 `Settings` 也可直接打开原版「设置」，在「通用 → 关于本机」可看到版本 `6.0 (10A403)`。页首的 `Import` 可以更换固件。[固件安装与打包](docs/ios-app.md)
 
 点 `BuzzBee` 打开内置游戏。`make rust-buzzbee-smoke FIRMWARE_ROOT=/path/to/10A403/mount` 用 Rust 运行时验证自动飞过十根柱子、屏幕触摸和游戏结束。
 

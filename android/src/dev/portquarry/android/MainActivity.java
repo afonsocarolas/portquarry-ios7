@@ -4,12 +4,18 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -18,6 +24,7 @@ import android.os.HandlerThread;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -25,7 +32,9 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.io.File;
@@ -43,13 +52,29 @@ public final class MainActivity extends Activity {
     private static final int PIXEL_HEIGHT = 960;
     private static final int GUEST_WIDTH = 320;
     private static final int GUEST_HEIGHT = 480;
+    private static final int BACKGROUND = 0xff0c111a;
+    private static final int SURFACE = 0xff131c29;
+    private static final int SCREEN = 0xff080c13;
+    private static final int EDGE = 0xff29394d;
+    private static final int TEXT = 0xffeff4fb;
+    private static final int MUTED = 0xffa6b5c7;
+    private static final int ACCENT = 0xffb1cbff;
+    private static final int SELECTED = 0xff223b61;
+    private static final int ERROR = 0xffffb7b0;
 
     private final HandlerThread guestThread = new HandlerThread("PortQuarry guest");
     private final Runnable tick = this::renderNext;
     private Handler worker;
     private SharedPreferences preferences;
     private ScreenView screen;
+    private FrameLayout stage;
+    private LinearLayout placeholder;
+    private TextView placeholderTitle;
+    private TextView placeholderDetails;
+    private Button placeholderAction;
+    private ProgressBar progress;
     private TextView status;
+    private View statusIndicator;
     private Button importButton;
     private Button homeButton;
     private Button settingsButton;
@@ -60,6 +85,7 @@ public final class MainActivity extends Activity {
     private boolean destroyed;
     private boolean running;
     private Guest activeGuest;
+    private Guest selectedGuest;
 
     private enum Guest {
         HOME("iOS 6", "/System/Library/CoreServices/SpringBoard.app/SpringBoard"),
@@ -82,53 +108,170 @@ public final class MainActivity extends Activity {
         guestThread.start();
         worker = new Handler(guestThread.getLooper());
         LinearLayout layout = new LinearLayout(this);
-        layout.setBackgroundColor(0xff101923);
+        layout.setBackgroundColor(BACKGROUND);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(dp(16), dp(8), dp(16), dp(8));
+        layout.setPadding(dp(14), dp(6), dp(14), dp(8));
         if (Build.VERSION.SDK_INT >= 30) {
             layout.setOnApplyWindowInsetsListener((view, windowInsets) -> {
                 android.graphics.Insets bars = windowInsets.getInsets(WindowInsets.Type.systemBars()
                     | WindowInsets.Type.displayCutout());
-                view.setPadding(dp(16) + bars.left, dp(8) + bars.top,
-                    dp(16) + bars.right, dp(8) + bars.bottom);
+                view.setPadding(dp(14) + bars.left, dp(6) + bars.top,
+                    dp(14) + bars.right, dp(8) + bars.bottom);
                 return windowInsets;
             });
         }
-        TextView title = new TextView(this);
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text(24, TEXT, true);
         title.setText("PortQuarry");
-        title.setTextColor(0xffd4ffe9);
-        title.setTextSize(28);
-        layout.addView(title);
+        if (Build.VERSION.SDK_INT >= 28) title.setAccessibilityHeading(true);
+        toolbar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        importButton = action("Import", QuarryIcon.Shape.FOLDER, false, view -> pickArchive());
+        importButton.setContentDescription("Import firmware");
+        toolbar.addView(importButton, new LinearLayout.LayoutParams(-2, dp(46)));
+        layout.addView(toolbar, new LinearLayout.LayoutParams(-1, dp(52)));
+
+        LinearLayout current = new LinearLayout(this);
+        current.setGravity(Gravity.CENTER_VERTICAL);
+        current.setPadding(dp(10), dp(4), dp(10), dp(4));
+        current.setMinimumHeight(dp(34));
+        current.setBackground(surface(SURFACE, 10, 0));
+        statusIndicator = new View(this);
+        LinearLayout.LayoutParams indicatorPosition = new LinearLayout.LayoutParams(dp(6), dp(6));
+        indicatorPosition.rightMargin = dp(8);
+        current.addView(statusIndicator, indicatorPosition);
+        status = text(12, MUTED, true);
+        status.setMaxLines(2);
+        status.setEllipsize(TextUtils.TruncateAt.END);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        current.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams statusPosition = new LinearLayout.LayoutParams(-1, -2);
+        statusPosition.topMargin = dp(3);
+        statusPosition.bottomMargin = dp(8);
+        layout.addView(current, statusPosition);
+
+        stage = new FrameLayout(this);
+        stage.setBackground(surface(SURFACE, 16, EDGE));
+        stage.setClipToOutline(true);
+        stage.setPadding(dp(4), dp(4), dp(4), dp(4));
+        screen = new ScreenView();
+        stage.addView(screen, new FrameLayout.LayoutParams(-1, -1));
+        stage.addView(makePlaceholder(), new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        layout.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
 
         LinearLayout controls = new LinearLayout(this);
         controls.setGravity(Gravity.CENTER_VERTICAL);
-        importButton = new Button(this);
-        importButton.setText("Import");
-        importButton.setOnClickListener(view -> pickArchive());
-        homeButton = new Button(this);
-        homeButton.setText("Home");
-        homeButton.setOnClickListener(view -> returnHome());
-        settingsButton = new Button(this);
-        settingsButton.setText("Settings");
-        settingsButton.setOnClickListener(view -> openGuest(Guest.SETTINGS));
-        buzzbeeButton = new Button(this);
-        buzzbeeButton.setText("BuzzBee");
-        buzzbeeButton.setOnClickListener(view -> openGuest(Guest.BUZZBEE));
-        for (Button button : new Button[] {importButton, homeButton, settingsButton, buzzbeeButton}) {
-            button.setPadding(dp(2), 0, dp(2), 0);
-            controls.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        controls.setPadding(dp(4), dp(4), dp(4), dp(4));
+        controls.setBackground(surface(SURFACE, 15, EDGE));
+        homeButton = action("Home", QuarryIcon.Shape.HOME, true, view -> returnHome());
+        settingsButton = action("Settings", QuarryIcon.Shape.SETTINGS, true, view -> openGuest(Guest.SETTINGS));
+        buzzbeeButton = action("BuzzBee", QuarryIcon.Shape.GAME, true, view -> openGuest(Guest.BUZZBEE));
+        for (Button button : new Button[] {homeButton, settingsButton, buzzbeeButton}) {
+            LinearLayout.LayoutParams position = new LinearLayout.LayoutParams(0, dp(50), 1);
+            position.leftMargin = dp(2);
+            position.rightMargin = dp(2);
+            controls.addView(button, position);
         }
-        layout.addView(controls);
+        LinearLayout.LayoutParams controlsPosition = new LinearLayout.LayoutParams(-1, -2);
+        controlsPosition.topMargin = dp(9);
+        layout.addView(controls, controlsPosition);
 
-        status = new TextView(this);
-        status.setTextColor(0xffc8d5e2);
-        status.setPadding(0, dp(4), 0, dp(8));
-        layout.addView(status);
-        screen = new ScreenView();
-        layout.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
-        updateControls(firmwareRoot() == null ? "Import iPhone 4 iOS 6.0 firmware (.ipsw or archive)."
-            : "iOS 6 firmware ready.");
+        updateControls(firmwareRoot() == null ? "Firmware required" : "iPhone 4 · iOS 6.0");
         setContentView(layout);
+        worker.post(this::pruneUnusedFirmware);
+    }
+
+    private LinearLayout makePlaceholder() {
+        placeholder = new LinearLayout(this);
+        placeholder.setOrientation(LinearLayout.VERTICAL);
+        placeholder.setGravity(Gravity.CENTER_HORIZONTAL);
+        placeholder.setPadding(dp(24), dp(10), dp(24), dp(10));
+        View device = new View(this);
+        device.setBackground(icon(QuarryIcon.Shape.DEVICE, ACCENT, 36));
+        placeholder.addView(device, new LinearLayout.LayoutParams(dp(36), dp(36)));
+
+        placeholderTitle = text(22, TEXT, true);
+        placeholderTitle.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titlePosition = new LinearLayout.LayoutParams(-1, -2);
+        titlePosition.topMargin = dp(12);
+        placeholder.addView(placeholderTitle, titlePosition);
+
+        placeholderDetails = text(14, MUTED, false);
+        placeholderDetails.setGravity(Gravity.CENTER);
+        placeholderDetails.setLineSpacing(dp(3), 1f);
+        LinearLayout.LayoutParams detailsPosition = new LinearLayout.LayoutParams(-1, -2);
+        detailsPosition.topMargin = dp(6);
+        placeholder.addView(placeholderDetails, detailsPosition);
+
+        placeholderAction = action("Import firmware", null, false, view -> {
+            if (firmwareRoot() == null) pickArchive();
+            else openGuest(Guest.HOME);
+        });
+        placeholderAction.setSelected(true);
+        placeholderAction.setPadding(dp(20), 0, dp(20), 0);
+        LinearLayout.LayoutParams buttonPosition = new LinearLayout.LayoutParams(-2, dp(48));
+        buttonPosition.topMargin = dp(18);
+        placeholder.addView(placeholderAction, buttonPosition);
+
+        progress = new ProgressBar(this);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        LinearLayout.LayoutParams progressPosition = new LinearLayout.LayoutParams(dp(30), dp(30));
+        progressPosition.topMargin = dp(15);
+        placeholder.addView(progress, progressPosition);
+        return placeholder;
+    }
+
+    private TextView text(float size, int color, boolean medium) {
+        TextView view = new TextView(this);
+        view.setTextSize(size);
+        view.setTextColor(color);
+        view.setFontFeatureSettings("kern");
+        if (medium) view.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        return view;
+    }
+
+    private Button action(String title, QuarryIcon.Shape shape, boolean stacked, View.OnClickListener click) {
+        Button button = new Button(this);
+        button.setText(title);
+        button.setAllCaps(false);
+        button.setTextSize(stacked ? 12 : 13);
+        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setGravity(Gravity.CENTER);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setPadding(dp(stacked ? 3 : 10), dp(stacked ? 5 : 0), dp(stacked ? 3 : 10), dp(stacked ? 4 : 0));
+        button.setStateListAnimator(null);
+        button.setTextColor(new ColorStateList(new int[][] {
+            {-android.R.attr.state_enabled}, {android.R.attr.state_selected}, {}
+        }, new int[] {0xff718095, ACCENT, TEXT}));
+        StateListDrawable panel = new StateListDrawable();
+        panel.addState(new int[] {android.R.attr.state_selected}, surface(SELECTED, 10, 0));
+        panel.addState(new int[] {}, surface(stacked ? Color.TRANSPARENT : SURFACE, 10, stacked ? 0 : EDGE));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3f9fc2ff), panel, surface(Color.WHITE, 10, 0)));
+        if (shape != null) {
+            Drawable glyph = icon(shape, ACCENT, stacked ? 19 : 16);
+            button.setCompoundDrawablePadding(dp(stacked ? 3 : 6));
+            if (stacked) button.setCompoundDrawables(null, glyph, null, null);
+            else button.setCompoundDrawablesRelative(glyph, null, null, null);
+        }
+        button.setOnClickListener(click);
+        return button;
+    }
+
+    private QuarryIcon icon(QuarryIcon.Shape shape, int color, int size) {
+        QuarryIcon icon = new QuarryIcon(shape, color);
+        icon.setBounds(0, 0, dp(size), dp(size));
+        return icon;
+    }
+
+    private GradientDrawable surface(int fill, int radius, int stroke) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(fill);
+        drawable.setCornerRadius(dp(radius));
+        if (stroke != 0) drawable.setStroke(dp(1), stroke);
+        return drawable;
     }
 
     @Override
@@ -238,9 +381,11 @@ public final class MainActivity extends Activity {
                     screen.clear();
                     running = false;
                     busy = false;
-                    updateControls("iOS 6 firmware ready.");
+                    selectedGuest = null;
+                    updateControls("iPhone 4 · iOS 6.0");
                 });
             } catch (IOException | SecurityException error) {
+                if (!generation.equals(preferences.getString(FIRMWARE_KEY, ""))) deleteTree(destination);
                 fail("Firmware import", false, error);
             }
         });
@@ -251,6 +396,21 @@ public final class MainActivity extends Activity {
         if (!name.matches("firmware-[0-9a-f-]{36}")) return null;
         File root = new File(getFilesDir(), name);
         return root.isDirectory() ? root : null;
+    }
+
+    private void pruneUnusedFirmware() {
+        File selected = firmwareRoot();
+        File[] obsolete = getFilesDir().listFiles(file -> selected != null
+            && file.getName().matches("firmware-[0-9a-f-]{36}") && !file.getName().equals(selected.getName()));
+        if (obsolete != null) for (File generation : obsolete) deleteTree(generation);
+        long staleSince = System.currentTimeMillis() - 24 * 60 * 60 * 1000;
+        pruneStaging(getFilesDir(), staleSince, "\\.firmware-[A-Za-z0-9]+|\\.portquarry-ipsw-[A-Za-z0-9]+");
+        pruneStaging(getCacheDir(), staleSince, "portquarry-app-[A-Za-z0-9]+");
+    }
+
+    private static void pruneStaging(File root, long staleSince, String names) {
+        File[] abandoned = root.listFiles(file -> file.getName().matches(names) && file.lastModified() < staleSince);
+        if (abandoned != null) for (File staging : abandoned) deleteTree(staging);
     }
 
     private static void deleteTree(File root) {
@@ -286,6 +446,7 @@ public final class MainActivity extends Activity {
         File root = firmwareRoot();
         if (root == null) return;
         String name = guest.title;
+        selectedGuest = guest;
         busy = true;
         screen.clear();
         updateControls("Starting " + name + "…");
@@ -354,8 +515,11 @@ public final class MainActivity extends Activity {
         Log.e(TAG, operation, error);
         onUi(() -> {
             busy = false;
-            if (guest) running = false;
-            updateControls(operation + " failed. " + error.getMessage());
+            if (guest) {
+                running = false;
+                selectedGuest = null;
+            }
+            updateControls(operation + " failed. " + error.getMessage(), true);
         });
     }
 
@@ -364,11 +528,30 @@ public final class MainActivity extends Activity {
     }
 
     private void updateControls(String message) {
+        updateControls(message, false);
+    }
+
+    private void updateControls(String message, boolean failed) {
+        boolean ready = firmwareRoot() != null;
         status.setText(message);
+        status.setTextColor(failed ? ERROR : MUTED);
+        statusIndicator.setBackground(surface(failed ? ERROR : busy ? ACCENT : ready ? 0xff89d8bd : MUTED, 8, 0));
+        importButton.setVisibility(ready ? View.VISIBLE : View.GONE);
         importButton.setEnabled(!busy);
-        settingsButton.setEnabled(!busy && firmwareRoot() != null);
-        homeButton.setEnabled(settingsButton.isEnabled());
-        buzzbeeButton.setEnabled(settingsButton.isEnabled());
+        for (Button button : new Button[] {homeButton, settingsButton, buzzbeeButton}) {
+            button.setEnabled(!busy && ready);
+            button.setAlpha(ready ? 1f : 0.6f);
+        }
+        homeButton.setSelected(selectedGuest == Guest.HOME);
+        settingsButton.setSelected(selectedGuest == Guest.SETTINGS);
+        buzzbeeButton.setSelected(selectedGuest == Guest.BUZZBEE);
+        placeholderTitle.setText(busy ? (selectedGuest == null ? "Installing firmware" : "Starting " + selectedGuest.title)
+            : ready ? "iOS 6 is ready" : "Set up iOS 6");
+        placeholderDetails.setText("Import an iPhone 4 IPSW or a PortQuarry firmware archive.");
+        placeholderDetails.setVisibility(!busy && !ready ? View.VISIBLE : View.GONE);
+        placeholderAction.setText(ready ? "Open iOS 6" : "Import firmware");
+        placeholderAction.setVisibility(busy ? View.GONE : View.VISIBLE);
+        progress.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
     private int dp(int value) {
@@ -385,12 +568,17 @@ public final class MainActivity extends Activity {
 
         ScreenView() {
             super(MainActivity.this);
-            setBackgroundColor(Color.BLACK);
             setContentDescription("iOS guest display");
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
         void show(int[] pixels) {
-            if (frame == null) frame = Bitmap.createBitmap(PIXEL_WIDTH, PIXEL_HEIGHT, Bitmap.Config.ARGB_8888);
+            if (frame == null) {
+                frame = Bitmap.createBitmap(PIXEL_WIDTH, PIXEL_HEIGHT, Bitmap.Config.ARGB_8888);
+                placeholder.setVisibility(View.GONE);
+                stage.setBackground(surface(SCREEN, 16, EDGE));
+                setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            }
             frame.setPixels(pixels, 0, PIXEL_WIDTH, 0, 0, PIXEL_WIDTH, PIXEL_HEIGHT);
             invalidate();
         }
@@ -398,6 +586,9 @@ public final class MainActivity extends Activity {
         void clear() {
             cancelTouch();
             frame = null;
+            placeholder.setVisibility(View.VISIBLE);
+            stage.setBackground(surface(SURFACE, 16, EDGE));
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             invalidate();
         }
 
