@@ -180,7 +180,7 @@ impl Vm {
             return Err(EINVAL);
         }
         let length = end - u64::from(address);
-        if !is_mapped(memory, address, length) {
+        if !range_allows(memory, address, length, 0) {
             return Err(ENOMEM);
         }
         self.deallocate(memory, address, size)?;
@@ -331,6 +331,63 @@ impl Vm {
         0
     }
 
+    pub(crate) fn copy(&self, memory: &mut Memory, source: u32, target: u32, length: u32) -> u32 {
+        if length == 0 {
+            return 0;
+        }
+        let extent = u64::from(length);
+        if !range_allows(memory, source, extent, 0) || !range_allows(memory, target, extent, 0) {
+            return 1; // KERN_INVALID_ADDRESS.
+        }
+        if !range_allows(memory, source, extent, 1) || !range_allows(memory, target, extent, 2) {
+            return 2; // KERN_PROTECTION_FAILURE.
+        }
+        let overlaps = |view: &SharedView, address: u32| {
+            let start = u64::from(address);
+            view.range.start < start + extent && start < view.range.end
+        };
+        if self
+            .shared
+            .iter()
+            .filter(|view| overlaps(view, source))
+            .any(|read| {
+                self.shared.iter().any(|write| {
+                    overlaps(write, target) && Rc::ptr_eq(&read.backing, &write.backing)
+                })
+            })
+        {
+            // Two addresses can overlap in backing storage even when their virtual ranges differ.
+            if length > MEMORY_SIZE {
+                return 6; // KERN_RESOURCE_SHORTAGE.
+            }
+            let mut bytes = vec![0; length as usize];
+            return if memory.read_raw(source, &mut bytes) && memory.write_raw(target, &bytes) {
+                0
+            } else {
+                1
+            };
+        }
+        let buffer_size = crate::bsd::MAX_IO.min(length);
+        let mut bytes = vec![0; buffer_size as usize];
+        let backward = source < target && target - source < length;
+        let mut copied = 0;
+        while copied < length {
+            let count = buffer_size.min(length - copied);
+            let offset = if backward {
+                length - copied - count
+            } else {
+                copied
+            };
+            let chunk = &mut bytes[..count as usize];
+            if !memory.read_raw(source + offset, chunk) || !memory.write_raw(target + offset, chunk)
+            {
+                return 1;
+            }
+            copied += count;
+        }
+        0
+    }
+
     pub(crate) fn mach_deallocate(
         &mut self,
         memory: &mut Memory,
@@ -364,7 +421,7 @@ impl Vm {
         if length == 0 {
             return 0;
         }
-        if !is_mapped(memory, start, end - u64::from(start)) {
+        if !range_allows(memory, start, end - u64::from(start), 0) {
             return 1;
         }
         if self
@@ -414,14 +471,14 @@ fn checked_end(address: u32, size: u32) -> Result<u64, u32> {
     Ok(end)
 }
 
-fn is_mapped(memory: &Memory, address: u32, length: u64) -> bool {
+fn range_allows(memory: &Memory, address: u32, length: u64, protection: u32) -> bool {
     let mut next = u64::from(address);
     let end = next + length;
-    for (first, last, _) in memory.regions() {
+    for (first, last, allowed) in memory.regions() {
         if u64::from(last) < next {
             continue;
         }
-        if u64::from(first) > next {
+        if u64::from(first) > next || protection & !allowed != 0 {
             break;
         }
         next = u64::from(last) + 1;
@@ -430,4 +487,30 @@ fn is_mapped(memory: &Memory, address: u32, length: u64) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_checks_permissions_and_preserves_overlapping_shared_bytes() {
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        let length = crate::bsd::MAX_IO + PAGE_SIZE;
+        let contents: Vec<_> = (0..length).map(|index| index as u8).collect();
+        let backing = Backing::new_with_contents(&contents).unwrap();
+        let source = vm
+            .map_shared(&mut memory, Rc::clone(&backing), 0, length, 1, 1)
+            .unwrap();
+        let dest = vm
+            .map_shared(&mut memory, backing, 0, length, 3, 3)
+            .unwrap();
+        assert_eq!(vm.copy(&mut memory, dest, source, 2), 2);
+        assert_eq!(vm.copy(&mut memory, 0, dest, 2), 1);
+        assert_eq!(vm.copy(&mut memory, source, dest + 1, length - 1), 0);
+        let mut result = vec![0; length as usize - 1];
+        assert!(memory.read_raw(dest + 1, &mut result));
+        assert_eq!(result, contents[..contents.len() - 1]);
+    }
 }

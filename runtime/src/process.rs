@@ -306,6 +306,19 @@ impl Process {
                     registers[12] as i32,
                     &registers[..7]
                 )?;
+                if registers[12] as i32 == -31 && registers[1] & 1 != 0 && registers[2] >= 24 {
+                    let mut header = [0; 24];
+                    if self.cpu.mem.read_raw(registers[0], &mut header) {
+                        writeln!(
+                            stderr,
+                            "[guest] Mach send id={} remote={:#x} local={:#x} bits={:#x}",
+                            word(&header, 20),
+                            word(&header, 8),
+                            word(&header, 12),
+                            word(&header, 0)
+                        )?;
+                    }
+                }
             }
             if registers[12] == 0x80000000 {
                 match registers[3] {

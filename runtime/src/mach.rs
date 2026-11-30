@@ -16,6 +16,7 @@ const CALENDAR_CLOCK_PORT: u32 = 0x11b;
 const IO_MASTER_PORT: u32 = 0x11f;
 const NOTIFY_PORT: u32 = 0x123;
 const HOST_INFO: u32 = 200;
+const HOST_GET_IO_MASTER: u32 = 205;
 const HOST_GET_CLOCK_SERVICE: u32 = 206;
 const MACH_PORTS_LOOKUP: u32 = 3404;
 const TASK_GET_SPECIAL_PORT: u32 = 3409;
@@ -101,6 +102,7 @@ pub(crate) struct Mach {
     next_message: u64,
     send_rights: HashMap<u32, u32>,
     send_once: HashMap<u32, u32>,
+    dead_names: HashMap<u32, u32>,
     semaphores: HashMap<u32, u32>,
     wide_context: bool,
     notify: Notify,
@@ -129,6 +131,7 @@ impl Mach {
             .map(|port| (port, 1))
             .collect(),
             send_once: HashMap::new(),
+            dead_names: HashMap::new(),
             semaphores: HashMap::new(),
             wide_context,
             notify: Notify::new(),
@@ -204,10 +207,10 @@ impl Mach {
                     KERN_RESOURCE_SHORTAGE
                 }
             }
-            -17 if registers[0] == TASK_PORT => self.destroy_port(registers[1]),
+            -17 if registers[0] == TASK_PORT => self.destroy_port(registers[1], false),
             -17 => KERN_INVALID_ARGUMENT,
             -18 => self.deallocate_send(registers[0], registers[1]),
-            -19 => self.change_send_refs(
+            -19 => self.change_port_refs(
                 registers[0],
                 registers[1],
                 registers[2],
@@ -305,7 +308,7 @@ impl Mach {
             };
         };
         match trap {
-            -92 => self.destroy_port(name),
+            -92 => self.destroy_port(name, false),
             -93 => {
                 let deadline = wide_word(low, high);
                 if self
@@ -370,8 +373,8 @@ impl Mach {
         } // KERN_NOT_IN_SET.
     }
 
-    fn destroy_port(&mut self, name: u32) -> u32 {
-        if self.port_sets.remove(&name).is_some() {
+    fn destroy_port(&mut self, name: u32, keep_refs: bool) -> u32 {
+        if self.port_sets.remove(&name).is_some() || self.dead_names.remove(&name).is_some() {
             return 0;
         }
         if self.replies.remove(&name).is_none() {
@@ -381,7 +384,9 @@ impl Mach {
                 KERN_INVALID_NAME
             };
         }
-        self.send_rights.remove(&name);
+        if let Some(rights) = self.send_rights.remove(&name).filter(|_| keep_refs) {
+            self.dead_names.insert(name, rights);
+        }
         self.send_once.retain(|_, receiver| *receiver != name);
         self.timers.remove(&name);
         for group in self.port_sets.values_mut() {
@@ -472,24 +477,46 @@ impl Mach {
         if task == TASK_PORT && self.send_once.remove(&port).is_some() {
             return 0;
         }
-        self.change_send_refs(task, port, 0, -1)
+        let right = if self.dead_names.contains_key(&port) {
+            4
+        } else {
+            0
+        };
+        self.change_port_refs(task, port, right, -1)
     }
 
-    fn change_send_refs(&mut self, task: u32, port: u32, right: u32, delta: i32) -> u32 {
+    fn change_port_refs(&mut self, task: u32, port: u32, right: u32, delta: i32) -> u32 {
         if task != TASK_PORT {
             return KERN_INVALID_ARGUMENT;
         }
-        if right != 0 {
-            return KERN_INVALID_ARGUMENT;
-        }
-        let Some(rights) = self.send_rights.get_mut(&port) else {
+        let table = match right {
+            0 => &mut self.send_rights,
+            4 => &mut self.dead_names,
+            1 | 3 if matches!(delta, 0 | -1) => {
+                let exists = if right == 1 {
+                    self.replies.contains_key(&port)
+                } else {
+                    self.port_sets.contains_key(&port)
+                };
+                if !exists {
+                    return KERN_INVALID_NAME;
+                }
+                return if delta == 0 {
+                    0
+                } else {
+                    self.destroy_port(port, right == 1)
+                };
+            }
+            _ => return KERN_INVALID_ARGUMENT,
+        };
+        let Some(rights) = table.get_mut(&port) else {
             return KERN_INVALID_NAME;
         };
         let Some(remaining) = rights.checked_add_signed(delta) else {
             return KERN_INVALID_NAME;
         };
         if remaining == 0 {
-            self.send_rights.remove(&port);
+            table.remove(&port);
         } else {
             *rights = remaining;
         }
@@ -709,6 +736,13 @@ impl Mach {
                     reply.extend(word.to_le_bytes());
                 }
             }
+        } else if route == (HOST_PORT, HOST_GET_IO_MASTER) {
+            if !body.is_empty() {
+                return Err(SEND_INVALID_DATA);
+            }
+            self.issue_send(IO_MASTER_PORT);
+            reply_bits |= 0x80000000;
+            append_port(&mut reply, IO_MASTER_PORT, 17);
         } else if message_id == 1000
             && matches!(destination, SYSTEM_CLOCK_PORT | CALENDAR_CLOCK_PORT)
         {
@@ -800,6 +834,17 @@ impl Mach {
             }
             reply.extend(NDR);
             reply.extend(0u32.to_le_bytes());
+        } else if route == (TASK_PORT, 3808) {
+            if body.len() != 20 {
+                return Err(SEND_INVALID_DATA);
+            }
+            let status = if body[..8] != NDR {
+                KERN_INVALID_ARGUMENT
+            } else {
+                vm.copy(memory, word(body, 8), word(body, 16), word(body, 12))
+            };
+            reply.extend(NDR);
+            reply.extend(status.to_le_bytes());
         } else if route == (TASK_PORT, 3201) {
             if body.len() != 12 {
                 return Err(SEND_INVALID_DATA);
@@ -808,7 +853,8 @@ impl Mach {
             let rights = (u32::from(self.send_rights.contains_key(&name)) << 16)
                 | (u32::from(self.replies.contains_key(&name)) << 17)
                 | (u32::from(self.send_once.contains_key(&name)) << 18)
-                | (u32::from(self.port_sets.contains_key(&name)) << 19);
+                | (u32::from(self.port_sets.contains_key(&name)) << 19)
+                | (u32::from(self.dead_names.contains_key(&name)) << 20);
             reply.extend(NDR);
             if body[..8] != NDR {
                 reply.extend(KERN_INVALID_ARGUMENT.to_le_bytes());
@@ -1076,6 +1122,21 @@ fn vm_map(id: u32, body: &[u8], memory: &mut Memory, vm: &mut Vm) -> Option<Resu
 mod tests {
     use super::*;
     use crate::events::{Outcome, Queue};
+
+    #[test]
+    fn releasing_a_receive_right_converts_remaining_sends_to_dead_names() {
+        let mut mach = Mach::new(true);
+        let port = mach.allocate_receive().unwrap();
+        mach.issue_send(port);
+        mach.issue_send(port);
+        assert_eq!(mach.change_port_refs(TASK_PORT, port, 1, -1), 0);
+        assert!(!mach.replies.contains_key(&port));
+        assert!(!mach.send_rights.contains_key(&port));
+        assert_eq!(mach.dead_names.get(&port), Some(&2));
+        assert_eq!(mach.deallocate_send(TASK_PORT, port), 0);
+        assert_eq!(mach.change_port_refs(TASK_PORT, port, 4, -1), 0);
+        assert_eq!(mach.deallocate_send(TASK_PORT, port), KERN_INVALID_NAME);
+    }
 
     #[test]
     fn timer_fires_once_and_kevent64_can_receive_it_from_a_port_set() {
