@@ -98,11 +98,11 @@
   }
   .glossy:active { filter: brightness(.82); }
   .fine { margin-top: 14px; font-size: 13px; color: #e0e4ec; text-shadow: 0 -1px 0 rgba(0,0,0,.6); }
-  .group-header[id] { scroll-margin-top: 58px; }
+  .download[id], .group-header[id] { scroll-margin-top: 58px; }
 
   /* A period handset drawn in CSS around a real frame from the guest */
   .phone {
-    width: 268px; padding: 62px 14px 70px; position: relative; justify-self: center;
+    width: 268px; max-width: 100%; margin-inline: auto; padding: 62px 14px 70px; position: relative;
     border-radius: 44px;
     background: linear-gradient(#1b1b1d, #0a0a0b);
     border: 3px solid #9ea3aa;
@@ -279,21 +279,21 @@
     <p data-lang="en">Slide to unlock, open the original Settings or Photos app, and play BuzzBee. PortQuarry runs iPhone 4 firmware through a Rust ARMv7 interpreter.</p>
     <p data-lang="zh">滑动解锁，打开原版「设置」或「照片」，再玩一局 BuzzBee。PortQuarry 用 Rust ARMv7 解释器运行 iPhone 4 固件。</p>
     <div class="downloads">
-      <div class="download">
+      <div class="download" id="download-ios">
         <h3>iPhone <span data-lang="en">and</span><span data-lang="zh">和</span> iPad</h3>
         <span class="requirements" data-lang="en">iOS or iPadOS 17+ · Sign and sideload</span>
         <span class="requirements" data-lang="zh">iOS 或 iPadOS 17+ · 签名后侧载</span>
         <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-iOS-arm64-unsigned.ipa">
-          <span data-lang="en">Download iOS IPA</span><span data-lang="zh">下载 iOS IPA</span></a>
-        <a class="steps" href="#install-ios"><span data-lang="en">iOS installation steps</span><span data-lang="zh">iOS 安装步骤</span></a>
+          <span data-lang="en">Download IPA</span><span data-lang="zh">下载 IPA</span></a>
+        <a class="steps" href="#install-ios"><span data-lang="en">iOS setup</span><span data-lang="zh">iOS 安装步骤</span></a>
       </div>
-      <div class="download">
+      <div class="download" id="download-android">
         <h3>Android</h3>
         <span class="requirements" data-lang="en">Android 7+ · arm64</span>
         <span class="requirements" data-lang="zh">Android 7+ · arm64</span>
         <a class="glossy" href="https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-Android-arm64.apk">
-          <span data-lang="en">Download Android APK</span><span data-lang="zh">下载 Android APK</span></a>
-        <a class="steps" href="#install-android"><span data-lang="en">Android installation steps</span><span data-lang="zh">Android 安装步骤</span></a>
+          <span data-lang="en">Download APK</span><span data-lang="zh">下载 APK</span></a>
+        <a class="steps" href="#install-android"><span data-lang="en">Android setup</span><span data-lang="zh">Android 安装步骤</span></a>
       </div>
     </div>
     <div class="fine">
@@ -397,8 +397,8 @@
     <ul class="group">
       <li class="cell"><div class="icon i-blue">1</div>
         <div class="text"><div class="title"><span data-lang="en">Download the .ipa</span><span data-lang="zh">下载 .ipa</span></div>
-          <div class="sub" data-lang="en">Use the iOS download above and sign the IPA with your Apple ID. A free account works.</div>
-          <div class="sub" data-lang="zh">下载页面上方的 iOS IPA，用自己的 Apple ID 签名。免费账号也可以。</div></div></li>
+          <div class="sub" data-lang="en"><a href="#download-ios">Get the iOS IPA</a> and sign it with your Apple ID. A free account works.</div>
+          <div class="sub" data-lang="zh"><a href="#download-ios">获取 iOS IPA</a>，用自己的 Apple ID 签名。免费账号也可以。</div></div></li>
       <li class="cell"><div class="icon i-green">2</div>
         <div class="text"><div class="title"><span data-lang="en">Sideload it</span><span data-lang="zh">侧载安装</span></div>
           <div class="sub" data-lang="en">Drag it into <a href="https://sideloadly.io">Sideloadly</a> on a Mac or PC, or open it in <a href="https://altstore.io">AltStore</a> or <a href="https://sidestore.io">SideStore</a>. Developers can build and run from Xcode.</div>
@@ -427,8 +427,8 @@
     <ul class="group">
       <li class="cell"><div class="icon i-blue">1</div>
         <div class="text"><div class="title"><span data-lang="en">Open the APK</span><span data-lang="zh">打开 APK 安装</span></div>
-          <div class="sub" data-lang="en">Download the signed APK above. If prompted, allow the browser or file manager to install it.</div>
-          <div class="sub" data-lang="zh">下载上方已签名的 APK。若系统提示授权，请允许浏览器或文件管理器安装。</div></div></li>
+          <div class="sub" data-lang="en"><a href="#download-android">Get the signed APK</a>. If prompted, allow the browser or file manager to install it.</div>
+          <div class="sub" data-lang="zh"><a href="#download-android">获取已签名的 APK</a>。若系统提示授权，请允许浏览器或文件管理器安装。</div></div></li>
       <li class="cell"><div class="icon i-green">2</div>
         <div class="text"><div class="title"><span data-lang="en">Import iOS 6.0 firmware</span><span data-lang="zh">导入 iOS 6.0 固件</span></div>
           <div class="sub" data-lang="en">Tap Download iOS 6.0 to get the firmware from Apple. Copy Link and Open in Browser use the same download. To import a file already on your phone, tap Choose File and select the iPhone 4 GSM (10A403) IPSW or a PortQuarry firmware archive.</div>
