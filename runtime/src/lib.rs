@@ -15,6 +15,7 @@ mod notify;
 mod photos;
 mod process;
 mod process_info;
+mod route_interfaces;
 mod semaphore;
 mod shared_memory;
 mod system_sound;

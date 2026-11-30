@@ -1719,6 +1719,7 @@ pub(crate) fn sysctl(
         (6, 25, b"hw.availcpu", &one),
     ];
     let mut oid = [0; 8];
+    let interfaces;
     let value: &[u8] =
         if count == 2 && crate::macho::word(mib, 0) == 0 && crate::macho::word(mib, 4) == 3 {
             if new == 0 || !(1..=128).contains(&new_size) {
@@ -1741,16 +1742,26 @@ pub(crate) fn sysctl(
             if new != 0 || new_size != 0 {
                 return Err(1); // EPERM
             }
-            if count != 2 {
-                return Err(ENOENT);
-            }
             let group = crate::macho::word(mib, 0);
-            let number = crate::macho::word(mib, 4);
-            values
-                .iter()
-                .find(|(a, b, _, _)| *a == group && *b == number)
-                .ok_or(ENOENT)?
-                .3
+            match (count, group) {
+                (2, group) => {
+                    values
+                        .iter()
+                        .find(|(a, b, _, _)| *a == group && *b == crate::macho::word(mib, 4))
+                        .ok_or(ENOENT)?
+                        .3
+                }
+                (6, 4)
+                    if crate::macho::word(mib, 4) == 17
+                        && crate::macho::word(mib, 8) == 0
+                        && crate::macho::word(mib, 16) == 3
+                        && crate::macho::word(mib, 20) == 0 =>
+                {
+                    interfaces = crate::route_interfaces::offline(crate::macho::word(mib, 12));
+                    &interfaces
+                }
+                _ => return Err(ENOENT),
+            }
         };
     if output != 0 {
         let mut capacity = [0; 4];
