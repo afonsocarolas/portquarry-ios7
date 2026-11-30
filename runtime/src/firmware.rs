@@ -292,7 +292,7 @@ impl Firmware {
         SharedCache::open(&self.resolve(Path::new(CACHE_PATH))?)
     }
 
-    pub(crate) fn verify_ios6_window_server_cache(&self) -> io::Result<()> {
+    pub fn validate_ios6_window_server_cache(&self) -> io::Result<()> {
         let mut cache = File::open(self.resolve(Path::new(CACHE_PATH))?)?;
         let mut hash = Sha256::new();
         io::copy(&mut cache, &mut hash)?;

@@ -325,6 +325,10 @@ build/runtime-probe-traps.o: guest/runtime-probe-traps.s | build
 network-test: build/network-probe
 	uv run --with unicorn==2.1.4 python tests/check_network.py $<
 
+.PHONY: android-apk
+android-apk:
+	bash android/build-apk.sh
+
 build/network-probe: build/network-probe.o build/network-traps.o
 	xcrun ld -arch armv7 -static -ios_version_min 5.0 -e _start $^ -o $@
 

@@ -96,6 +96,7 @@ pub struct Process {
     window_server_started: bool,
     uikit_observer: Option<u32>,
     input: Input,
+    parked: bool,
 }
 
 impl Process {
@@ -196,6 +197,7 @@ impl Process {
             window_server_started: false,
             uikit_observer: None,
             input: Input::default(),
+            parked: false,
         })
     }
 
@@ -374,7 +376,7 @@ impl Process {
             .firmware
             .as_ref()
             .ok_or_else(|| io::Error::other("the window server requires firmware"))?;
-        firmware.verify_ios6_window_server_cache()?;
+        firmware.validate_ios6_window_server_cache()?;
         self.mach.declare_service(WINDOW_SERVER.to_vec());
         self.mach.declare_service(b"PurpleSystemAppPort".to_vec());
         self.mach
@@ -480,7 +482,13 @@ impl Process {
                 return Ok(Completion::Display);
             }
             check_deadline(deadline)?;
-            self.resume_waiters();
+            if self.parked {
+                if !self.wait_for_thread(deadline)? {
+                    return Err(io::Error::other("no runnable guest thread"));
+                }
+            } else {
+                self.resume_waiters();
+            }
             let remaining = limit - (self.cpu.executed - start);
             let quantum = if deadline.is_some()
                 || self.scheduler.has_runnable()
@@ -642,7 +650,7 @@ impl Process {
             } else {
                 (number as u32, &registers[..7])
             };
-            if trace && matches!(number, 5 | 33 | 58 | 220 | 338 | 340 | 345 | 398) {
+            if trace && matches!(number, 5 | 33 | 58 | 136 | 220 | 338 | 340 | 345 | 398) {
                 if let Ok(path) = bsd::guest_path(&self.cpu.mem, args[0]) {
                     writeln!(stderr, "[guest] BSD {number} path={}", path.display())?;
                 }
@@ -695,6 +703,10 @@ impl Process {
                     }
                     0
                 }),
+                136 => bsd::guest_path(&self.cpu.mem, args[0]).and(Err(bsd::EROFS)),
+                153 | 414 => self
+                    .files
+                    .pread(&mut self.cpu.mem, args[..5].try_into().unwrap()),
                 180 => Ok(0), // The virtual kernel has no kdebug trace buffer enabled.
                 194 => bsd::getrlimit(&mut self.cpu.mem, args[0], args[1], STACK_SIZE),
                 196 | 344 => self.files.getdirentries(
@@ -878,32 +890,34 @@ impl Process {
         action: Action,
         wall_deadline: Option<Instant>,
     ) -> io::Result<bool> {
-        let error = |error| {
-            io::Error::other(format!(
-                "cannot schedule guest thread: Darwin errno {error}"
-            ))
-        };
         if self
             .scheduler
             .switch(action, &mut self.cpu, &mut self.vm, &mut self.mach)
-            .map_err(error)?
+            .map_err(schedule_error)?
         {
             return Ok(true);
         }
+        self.parked = true;
+        self.wait_for_thread(wall_deadline)
+    }
+
+    fn wait_for_thread(&mut self, wall_deadline: Option<Instant>) -> io::Result<bool> {
         loop {
             check_deadline(wall_deadline)?;
             self.resume_waiters();
             if self
                 .scheduler
                 .dispatch(&mut self.cpu, &mut self.vm, &mut self.mach)
-                .map_err(error)?
+                .map_err(schedule_error)?
             {
+                self.parked = false;
                 return Ok(true);
             }
-            let Some(deadline) = self.next_deadline() else {
-                return Ok(false);
+            let wake = match (self.next_deadline(), wall_deadline) {
+                (Some(guest), Some(wall)) => guest.min(wall),
+                (Some(deadline), None) | (None, Some(deadline)) => deadline,
+                (None, None) => return Ok(false),
             };
-            let wake = wall_deadline.map_or(deadline, |wall| wall.min(deadline));
             std::thread::sleep(wake.saturating_duration_since(Instant::now()));
         }
     }
@@ -1120,6 +1134,12 @@ impl Process {
         };
         written.map(|written| written as u32).map_err(|_| EIO)
     }
+}
+
+fn schedule_error(error: u32) -> io::Error {
+    io::Error::other(format!(
+        "cannot schedule guest thread: Darwin errno {error}"
+    ))
 }
 
 fn check_deadline(deadline: Option<Instant>) -> io::Result<()> {

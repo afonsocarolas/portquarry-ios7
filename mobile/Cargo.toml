@@ -1,0 +1,20 @@
+[package]
+name = "portquarry-mobile"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+[dependencies]
+flate2 = "1.1.10"
+lzma-rust2 = { version = "0.25.0", default-features = false, features = ["std", "xz"] }
+portquarry-runtime = { path = "../runtime" }
+ruzstd = "0.9.1"
+tar = { version = "0.4.46", default-features = false }
+tempfile = "3.27.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+libc = "0.2"

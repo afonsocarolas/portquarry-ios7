@@ -21,6 +21,7 @@ pub(crate) const EBADF: u32 = 9;
 pub(crate) const EFAULT: u32 = 14;
 pub(crate) const EINVAL: u32 = 22;
 pub(crate) const EIO: u32 = 5;
+pub(crate) const EROFS: u32 = 30;
 pub(crate) const ENOENT: u32 = 2;
 pub(crate) const ENOMEM: u32 = 12;
 pub(crate) const ENOTSUP: u32 = 45;
@@ -183,7 +184,7 @@ impl Files {
             _ => firmware.ok_or(ENOENT)?.resolve(&name).map_err(errno)?,
         };
         if flags & 0xe0b != 0 {
-            return Err(30); // EROFS, until a guest writable data volume is attached.
+            return Err(EROFS);
         }
         let file = File::open(&path).map_err(errno)?;
         let info = file.metadata().map_err(errno)?;
@@ -247,6 +248,45 @@ impl Files {
             return Err(EFAULT);
         }
         Ok(count as u32)
+    }
+
+    pub(crate) fn pread(&self, memory: &mut Memory, args: [u32; 5]) -> BsdResult {
+        let [descriptor, pointer, size, low, high] = args;
+        let file = self.descriptors.get(&descriptor).ok_or(EBADF)?;
+        if file.directory.is_some() {
+            return Err(21); // EISDIR
+        }
+        let offset = u64::from(low) | (u64::from(high) << 32);
+        if offset > i64::MAX as u64 - u64::from(size)
+            || u64::from(pointer) + u64::from(size) > 1 << 32
+        {
+            return Err(EINVAL);
+        }
+        let mut buffer = vec![0; size.min(MAX_IO) as usize];
+        let mut total = 0;
+        while total < size {
+            let wanted = (size - total).min(MAX_IO) as usize;
+            let part = file
+                .file
+                .read_at(&mut buffer[..wanted], offset + u64::from(total))
+                .map_err(errno)
+                .and_then(|length| {
+                    memory
+                        .write_raw(pointer + total, &buffer[..length])
+                        .then_some(length)
+                        .ok_or(EFAULT)
+                });
+            let length = match part {
+                Ok(length) => length,
+                Err(_) if total != 0 => break,
+                Err(error) => return Err(error),
+            };
+            total += length as u32;
+            if length < wanted {
+                break;
+            }
+        }
+        Ok(total)
     }
 
     pub(crate) fn close(&mut self, descriptor: u32) -> BsdResult {

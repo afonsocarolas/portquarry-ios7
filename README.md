@@ -6,7 +6,7 @@ PortQuarry 是一个早期 iOS 用户态模拟实验。在 Apple Silicon 上，�
 
 ## 新用户：在 iPhone 或 iPad 上运行起来
 
-PortQuarry 只有 iPhone 和 iPad 版（iOS 17 或更新），不在 App Store 上架。发布包里没有 Apple 的文件，iOS 6 由应用在手机上自己从 Apple 下载。整个过程需要一台 Mac 或 Windows 电脑（只用来签名安装）、一根数据线、一个免费的 Apple ID，手机上约 3.2 GB 可用空间。
+当前正式发布的 PortQuarry 支持 iPhone 和 iPad（iOS 17 或更新），通过侧载安装。发布包里没有 Apple 的文件，iOS 6 由应用在手机上自己从 Apple 下载。整个过程需要一台 Mac 或 Windows 电脑（只用来签名安装）、一根数据线、一个免费的 Apple ID，手机上约 3.2 GB 可用空间。
 
 1. **下载安装包**：在 [发布页](https://github.com/atomsprout/portquarry/releases/latest) 下载 `PortQuarry-<版本>-iOS-arm64-unsigned.ipa`，约 12 MB。
 2. **装到手机**：在电脑上装 [Sideloadly](https://sideloadly.io)，用数据线连上手机并点「信任此电脑」，把 IPA 拖进 Sideloadly，填 Apple ID，点 `Start`。用 AltStore 或 SideStore 的，添加安装源 `https://atomsprout.com/portquarry/altstore.json`。
@@ -25,6 +25,12 @@ PortQuarry 只有 iPhone 和 iPad 版（iOS 17 或更新），不在 App Store �
 免费 Apple ID 的签名 7 天后过期，重新签名安装即可，固件和数据都会保留。更多细节和常见问题见 [在 iPhone 上安装](docs/ios-sideload.md)。
 
 没有 Mac 版。在 Mac 上只能从源码做开发和测试，见下文「在 Mac 上开发和测试」。
+
+## 构建 Android 开发版
+
+安装 JDK、Android SDK Platform 36、Build Tools 36.0.0 和 NDK 28.1.13356709，再运行 `rustup target add aarch64-linux-android` 和 `make android-apk`。本地测试密钥签名的 ARM64 APK 输出到 `build/dist/verification/`。
+
+在应用里点 `Import firmware`，选择自行准备的 iPhone 4（iPhone3,1）iOS 6.0（10A403）根文件系统归档。例如，使用[固件打包工具](docs/ios-app.md)生成的 `ios6-root.tar.zst`。导入后点 `Open Settings`，可打开原版「设置」并进入「通用」。该流程已在 Android 16 的 16 KiB 页大小模拟器上验证。
 
 ## 实测
 
