@@ -176,6 +176,9 @@ impl GuestSession {
                     ()
                 }
                 Err(error) => {
+                    #[cfg(target_os = "android")]
+                    crate::jni::log_guest_error(&format!("workspace application: {error}"));
+                    #[cfg(not(target_os = "android"))]
                     eprintln!("workspace application: {error}");
                     self.return_home()?;
                     return Ok(None);

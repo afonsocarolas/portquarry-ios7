@@ -4,6 +4,7 @@ use jni::sys::{jfloat, jint, jintArray};
 use jni::JNIEnv;
 use portquarry_runtime::TouchPhase;
 use std::cell::RefCell;
+use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -13,6 +14,18 @@ use std::time::{Duration, Instant};
 
 thread_local! {
     static SESSION: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
+}
+
+#[link(name = "log")]
+extern "C" {
+    fn __android_log_write(priority: c_int, tag: *const c_char, message: *const c_char) -> c_int;
+}
+
+pub(super) fn log_guest_error(message: &str) {
+    if let Ok(message) = CString::new(message) {
+        const ANDROID_LOG_ERROR: c_int = 6;
+        unsafe { __android_log_write(ANDROID_LOG_ERROR, c"PortQuarry".as_ptr(), message.as_ptr()) };
+    }
 }
 
 #[no_mangle]
