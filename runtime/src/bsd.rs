@@ -3,6 +3,7 @@ use crate::file_lock::{Key as LockKey, Locks};
 use crate::local_socket::Socket;
 use crate::mach::Mach;
 use crate::macho::word;
+use crate::network::{NetworkSocket, AF_INET, AF_INET6};
 use crate::shared_memory::{self, FileMappings, SharedMemory};
 use crate::vm::Vm;
 use crate::xattr::Attributes;
@@ -58,6 +59,7 @@ type BsdResult = Result<u32, u32>;
 pub(crate) struct Files {
     descriptors: HashMap<u32, Descriptor>,
     local_sockets: HashMap<u32, Socket>,
+    network_sockets: HashMap<u32, NetworkSocket>,
     queues: HashMap<u32, events::Queue>,
     shared_descriptors: HashMap<u32, shared_memory::Descriptor>,
     controls: HashMap<u32, DescriptorControl>,
@@ -73,6 +75,7 @@ impl Default for Files {
         Self {
             descriptors: HashMap::new(),
             local_sockets: HashMap::new(),
+            network_sockets: HashMap::new(),
             queues: HashMap::new(),
             shared_descriptors: HashMap::new(),
             controls: HashMap::new(),
@@ -188,6 +191,7 @@ impl Files {
         descriptor < 3
             || self.descriptors.contains_key(&descriptor)
             || self.local_sockets.contains_key(&descriptor)
+            || self.network_sockets.contains_key(&descriptor)
             || self.queues.contains_key(&descriptor)
             || self.shared_descriptors.contains_key(&descriptor)
     }
@@ -302,18 +306,14 @@ impl Files {
     pub(crate) fn count(&self) -> u32 {
         3 + self.descriptors.len() as u32
             + self.local_sockets.len() as u32
+            + self.network_sockets.len() as u32
             + self.queues.len() as u32
             + self.shared_descriptors.len() as u32
     }
 
     fn free_descriptor(&self) -> BsdResult {
         (3..FD_LIMIT)
-            .find(|fd| {
-                !self.descriptors.contains_key(fd)
-                    && !self.local_sockets.contains_key(fd)
-                    && !self.queues.contains_key(fd)
-                    && !self.shared_descriptors.contains_key(fd)
-            })
+            .find(|&fd| !self.has_descriptor(fd))
             .ok_or(EMFILE)
     }
 
@@ -361,10 +361,21 @@ impl Files {
         self.close(descriptor)
     }
 
-    pub(crate) fn socket(&mut self, family: u32, kind: u32, protocol: u32) -> BsdResult {
+    pub(crate) fn socket(
+        &mut self,
+        family: u32,
+        kind: u32,
+        protocol: u32,
+        online: bool,
+    ) -> BsdResult {
         let descriptor = self.free_descriptor()?;
-        self.local_sockets
-            .insert(descriptor, Socket::new(family, kind, protocol)?);
+        if online && matches!(family, AF_INET | AF_INET6) {
+            self.network_sockets
+                .insert(descriptor, NetworkSocket::new(family, kind, protocol)?);
+        } else {
+            self.local_sockets
+                .insert(descriptor, Socket::new(family, kind, protocol)?);
+        }
         self.controls
             .insert(descriptor, DescriptorControl::from_flags(2));
         Ok(descriptor)
@@ -379,6 +390,16 @@ impl Files {
         self.local_sockets.get_mut(&descriptor).ok_or(error)
     }
 
+    fn network_socket(&self, descriptor: u32) -> Result<&NetworkSocket, u32> {
+        self.network_sockets.get(&descriptor).ok_or_else(|| {
+            if self.has_descriptor(descriptor) {
+                ENOTSOCK
+            } else {
+                EBADF
+            }
+        })
+    }
+
     pub(crate) fn connect(
         &mut self,
         firmware: Option<&Firmware>,
@@ -386,16 +407,33 @@ impl Files {
         args: [u32; 3],
     ) -> BsdResult {
         let [descriptor, address, size] = args;
-        let socket = self.local_socket(descriptor)?;
-        if !(3..=255).contains(&size) {
-            return Err(EINVAL);
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            return socket.connect(&socket_address(memory, address, size)?);
         }
-        let mut raw = [0; 106];
-        let bytes = &mut raw[..(size as usize).min(106)];
-        if !memory.read_raw(address, bytes) {
-            return Err(EFAULT);
-        }
-        socket.connect(bytes, firmware).map(|()| 0)
+        self.local_socket(descriptor)?
+            .connect(&socket_address(memory, address, size)?, firmware)
+            .map(|()| 0)
+    }
+
+    pub(crate) fn bind(&self, memory: &Memory, [descriptor, address, size]: [u32; 3]) -> BsdResult {
+        self.network_socket(descriptor)?
+            .bind(&socket_address(memory, address, size)?)
+    }
+
+    pub(crate) fn socket_name(
+        &self,
+        memory: &mut Memory,
+        [descriptor, address, size]: [u32; 3],
+        peer: bool,
+    ) -> BsdResult {
+        let socket = self.network_socket(descriptor)?;
+        let bytes = if peer {
+            socket.peer_address()?
+        } else {
+            socket.local_address()?
+        };
+        write_socket_address(memory, address, size, &bytes)?;
+        Ok(0)
     }
 
     pub(crate) fn socket_option(
@@ -405,32 +443,36 @@ impl Files {
         read: bool,
     ) -> BsdResult {
         let [descriptor, level, option, address, size] = args;
-        let socket = self.local_socket(descriptor)?;
-        if (level, option) != (0xffff, 0x1022) {
-            // SOL_SOCKET, SO_NOSIGPIPE
-            return Err(ENOPROTOOPT);
-        }
-        let mut value = [0; 4];
-        if read {
-            if !memory.read_raw(size, &mut value) {
-                return Err(EFAULT);
-            }
-            if u32::from_le_bytes(value) < 4 {
+        let option_input = || -> Result<Option<i32>, u32> {
+            let mut bytes = [0; 4];
+            if !read && size != 4 {
                 return Err(EINVAL);
             }
-            if !memory.write_raw(address, &u32::from(socket.no_sigpipe).to_le_bytes())
-                || !memory.write_raw(size, &4u32.to_le_bytes())
-            {
+            if !memory.read_raw(if read { size } else { address }, &mut bytes) {
                 return Err(EFAULT);
             }
+            if read && u32::from_le_bytes(bytes) < 4 {
+                return Err(EINVAL);
+            }
+            Ok((!read).then(|| i32::from_le_bytes(bytes)))
+        };
+        let result = if let Some(socket) = self.network_sockets.get_mut(&descriptor) {
+            socket.option(level, option, option_input()?)?
         } else {
-            if size != 4 {
-                return Err(EINVAL);
+            let socket = self.local_socket(descriptor)?;
+            if (level, option) != (0xffff, 0x1022) {
+                return Err(ENOPROTOOPT); // SOL_SOCKET, SO_NOSIGPIPE.
             }
-            if !memory.read_raw(address, &mut value) {
-                return Err(EFAULT);
+            if let Some(value) = option_input()? {
+                socket.no_sigpipe = value != 0;
             }
-            socket.no_sigpipe = u32::from_le_bytes(value) != 0;
+            i32::from(socket.no_sigpipe)
+        };
+        if read
+            && (!memory.write_raw(address, &result.to_le_bytes())
+                || !memory.write_raw(size, &4u32.to_le_bytes()))
+        {
+            return Err(EFAULT);
         }
         Ok(0)
     }
@@ -438,16 +480,29 @@ impl Files {
     pub(crate) fn socket_transfer(
         &mut self,
         memory: &mut Memory,
-        args: [u32; 5],
+        args: [u32; 6],
         receive: bool,
     ) -> BsdResult {
-        let [descriptor, pointer, count, flags, peer] = args;
+        let [descriptor, pointer, count, flags, peer, peer_size] = args;
+        if count > MAX_IO {
+            return Err(EINVAL);
+        }
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            if receive {
+                return receive_network(socket, memory, [pointer, count, flags, peer, peer_size]);
+            }
+            let address = (peer != 0)
+                .then(|| socket_address(memory, peer, peer_size))
+                .transpose()?;
+            let mut bytes = vec![0; count as usize];
+            if !memory.read_raw(pointer, &mut bytes) {
+                return Err(EFAULT);
+            }
+            return socket.send(&bytes, flags, address.as_deref());
+        }
         let socket = self.local_socket(descriptor)?;
         if flags & !0x80 != 0 || peer != 0 {
             return Err(ENOTSUP);
-        }
-        if count > MAX_IO {
-            return Err(EINVAL);
         }
         if receive {
             return receive_local(socket, memory, pointer, count);
@@ -460,6 +515,9 @@ impl Files {
     }
 
     pub(crate) fn socket_shutdown(&mut self, descriptor: u32, how: u32) -> BsdResult {
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            return socket.shutdown(how);
+        }
         self.local_socket(descriptor)?.shutdown(how)
     }
 
@@ -606,6 +664,9 @@ impl Files {
         if let Some(socket) = self.local_sockets.get_mut(&descriptor) {
             return receive_local(socket, memory, pointer, count.min(MAX_IO));
         }
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            return receive_network(socket, memory, [pointer, count.min(MAX_IO), 0, 0, 0]);
+        }
         if self
             .controls
             .get(&descriptor)
@@ -634,6 +695,9 @@ impl Files {
     pub(crate) fn write(&mut self, descriptor: u32, bytes: &[u8]) -> BsdResult {
         if let Some(socket) = self.local_sockets.get_mut(&descriptor) {
             return socket.write(bytes);
+        }
+        if let Some(socket) = self.network_sockets.get(&descriptor) {
+            return socket.send(bytes, 0, None);
         }
         let control = self
             .controls
@@ -719,6 +783,7 @@ impl Files {
         if self.queues.remove(&descriptor).is_some()
             || self.shared_descriptors.remove(&descriptor).is_some()
             || self.local_sockets.remove(&descriptor).is_some()
+            || self.network_sockets.remove(&descriptor).is_some()
         {
             return Ok(0);
         }
@@ -730,6 +795,7 @@ impl Files {
             || self.shared_descriptors.contains_key(&descriptor)
             || self.queues.contains_key(&descriptor)
             || self.local_sockets.contains_key(&descriptor)
+            || self.network_sockets.contains_key(&descriptor)
         {
             return Err(29); // ESPIPE.
         }
@@ -936,6 +1002,57 @@ impl Files {
         let directory = file.directory.as_mut().ok_or(ENOTDIR)?;
         directory.read(memory, address, capacity.min(MAX_IO) as usize, offset, wide)
     }
+}
+
+fn socket_address(memory: &Memory, address: u32, size: u32) -> Result<Vec<u8>, u32> {
+    if !(3..=255).contains(&size) {
+        return Err(EINVAL);
+    }
+    let mut bytes = vec![0; (size as usize).min(106)];
+    if !memory.read_raw(address, &mut bytes) {
+        return Err(EFAULT);
+    }
+    Ok(bytes)
+}
+
+fn write_socket_address(
+    memory: &mut Memory,
+    address: u32,
+    size: u32,
+    bytes: &[u8],
+) -> Result<(), u32> {
+    if address == 0 {
+        return Ok(());
+    }
+    let mut capacity = [0; 4];
+    if !memory.read_raw(size, &mut capacity) {
+        return Err(EFAULT);
+    }
+    let capacity = u32::from_le_bytes(capacity) as usize;
+    if !memory.write_raw(address, &bytes[..bytes.len().min(capacity)])
+        || !memory.write_raw(size, &(bytes.len() as u32).to_le_bytes())
+    {
+        return Err(EFAULT);
+    }
+    Ok(())
+}
+
+fn receive_network(
+    socket: &NetworkSocket,
+    memory: &mut Memory,
+    [address, size, flags, peer, peer_size]: [u32; 5],
+) -> BsdResult {
+    let mut buffer = vec![MaybeUninit::<u8>::uninit(); size as usize];
+    let (count, source) = socket.receive(&mut buffer, flags, peer != 0)?;
+    // recvfrom may report the datagram's full size. Only the part in our buffer was initialized.
+    let bytes = unsafe {
+        std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), count.min(buffer.len()))
+    };
+    if !memory.write_raw(address, bytes) {
+        return Err(EFAULT);
+    }
+    write_socket_address(memory, peer, peer_size, &source)?;
+    Ok(count as u32)
 }
 
 fn receive_local(socket: &mut Socket, memory: &mut Memory, address: u32, size: u32) -> BsdResult {
@@ -1757,7 +1874,8 @@ pub(crate) fn sysctl(
                         && crate::macho::word(mib, 16) == 3
                         && crate::macho::word(mib, 20) == 0 =>
                 {
-                    interfaces = crate::route_interfaces::offline(crate::macho::word(mib, 12));
+                    let online = firmware.is_some_and(|firmware| firmware.network_enabled);
+                    interfaces = crate::route_interfaces::interface_list(online, word(mib, 12));
                     &interfaces
                 }
                 _ => return Err(ENOENT),

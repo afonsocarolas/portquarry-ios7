@@ -1119,8 +1119,13 @@ impl Process {
                 24 | 25 | 43 | 47 => Ok(bsd::MOBILE_ID),
                 29 | 403 => self.files.socket_transfer(
                     &mut self.cpu.mem,
-                    args[..5].try_into().unwrap(),
+                    args[..6].try_into().unwrap(),
                     true,
+                ),
+                31 | 32 => self.files.socket_name(
+                    &mut self.cpu.mem,
+                    args[..3].try_into().unwrap(),
+                    number == 31,
                 ),
                 33 => bsd::access(&self.cpu.mem, self.firmware.as_ref(), args[0], args[1]),
                 46 => self.sigaction(args[0], args[1], args[2]),
@@ -1158,7 +1163,14 @@ impl Process {
                     (PRIO_DARWIN_THREAD, _) => Err(EINVAL),
                     _ => Err(ENOTSUP),
                 },
-                97 => self.files.socket(args[0], args[1], args[2]),
+                97 => self.files.socket(
+                    args[0],
+                    args[1],
+                    args[2],
+                    self.firmware
+                        .as_ref()
+                        .is_some_and(|firmware| firmware.network_enabled),
+                ),
                 98 | 409 => self.files.connect(
                     self.firmware.as_ref(),
                     &self.cpu.mem,
@@ -1173,6 +1185,9 @@ impl Process {
                     (PRIO_DARWIN_PROCESS, _) => Err(3), // ESRCH
                     _ => Err(ENOTSUP),
                 },
+                104 => self
+                    .files
+                    .bind(&self.cpu.mem, args[..3].try_into().unwrap()),
                 105 | 118 => self.files.socket_option(
                     &mut self.cpu.mem,
                     args[..5].try_into().unwrap(),
@@ -1190,7 +1205,7 @@ impl Process {
                 }),
                 133 | 413 => self.files.socket_transfer(
                     &mut self.cpu.mem,
-                    args[..5].try_into().unwrap(),
+                    args[..6].try_into().unwrap(),
                     false,
                 ),
                 134 => self.files.socket_shutdown(args[0], args[1]),

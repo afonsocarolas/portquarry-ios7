@@ -38,6 +38,10 @@ fn command() -> io::Result<u8> {
         return Err(usage());
     };
     if command == "run-firmware" {
+        let (network, args) = match args {
+            [flag, rest @ ..] if flag == "--network" => (true, rest),
+            _ => (false, args),
+        };
         let (capture, args) = match args {
             [flag, path, rest @ ..]
                 if flag == "--capture-frame" || flag == "--capture-uikit-frame" =>
@@ -91,6 +95,9 @@ fn command() -> io::Result<u8> {
             return Err(usage());
         };
         let mut firmware = Firmware::read(Path::new(path))?;
+        if network {
+            firmware.enable_network();
+        }
         if let Some(data) = data {
             firmware.mount_user_data(data)?;
         }
@@ -243,6 +250,6 @@ fn run(mut guest: Process, startup: Startup<'_>) -> io::Result<u8> {
 fn usage() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidInput,
-        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y ...]] [--data DIRECTORY] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [STARTUP OPTION] [--data DIRECTORY] --bundle APP ROOT [ARG ...]",
+        "usage: portquarry-runtime inspect MACH-O | run MACH-O [ARG ...] | run-firmware [--network] [--stop-at-entry | --window-server | --stop-at-window-server | --capture-frame OUTPUT.ppm | --capture-uikit-frame OUTPUT.ppm [--tap X Y ...]] [--data DIRECTORY] [--image MACH-O] ROOT /EXECUTABLE [ARG ...] | run-firmware [--network] [STARTUP OPTION] [--data DIRECTORY] --bundle APP ROOT [ARG ...]",
     )
 }

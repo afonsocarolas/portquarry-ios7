@@ -22,6 +22,7 @@ pub struct Firmware {
     root: PathBuf,
     data: Option<Rc<MountedData>>,
     bundles: Vec<MountedBundle>,
+    pub(crate) network_enabled: bool,
     pub(crate) commpage: u32,
     pub(crate) build: &'static [u8],
     pub(crate) darwin: &'static [u8],
@@ -63,6 +64,7 @@ impl Firmware {
             root,
             data: None,
             bundles: Vec::new(),
+            network_enabled: false,
             commpage,
             build,
             darwin,
@@ -71,6 +73,11 @@ impl Firmware {
 
     pub fn executable(&self, path: &Path) -> io::Result<Image> {
         Image::read(&self.resolve(path)?)
+    }
+
+    /// Allows the guest to use the host's TCP and UDP stack for this session.
+    pub fn enable_network(&mut self) {
+        self.network_enabled = true;
     }
 
     /// Seeds a new device data directory from the firmware, or reopens a previously created one.

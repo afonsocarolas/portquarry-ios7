@@ -12,8 +12,8 @@ const IFF_RUNNING: u32 = 0x40;
 const IFF_SIMPLEX: u32 = 0x800;
 const IFF_MULTICAST: u32 = 0x8000;
 
-/// Darwin's 32-bit routing-socket records for `getifaddrs()` on the offline guest.
-pub(crate) fn offline(family: u32) -> Vec<u8> {
+/// Darwin's 32-bit routing-socket records for `getifaddrs()` inside the guest.
+pub(crate) fn interface_list(online: bool, family: u32) -> Vec<u8> {
     let mut list = Vec::new();
     let loopback = IFF_UP | IFF_LOOPBACK | IFF_RUNNING | IFF_MULTICAST;
     append_interface(&mut list, 1, b"lo0", 0x18, loopback, 16_384, &[]);
@@ -22,6 +22,11 @@ pub(crate) fn offline(family: u32) -> Vec<u8> {
         append_addresses(&mut list, 1, loopback, [[255, 0, 0, 0], local, local]);
     }
     let ethernet = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
+    let ethernet = if online {
+        ethernet | IFF_UP | IFF_RUNNING
+    } else {
+        ethernet
+    };
     append_interface(
         &mut list,
         2,
@@ -31,6 +36,14 @@ pub(crate) fn offline(family: u32) -> Vec<u8> {
         1_500,
         &[0x02, 0x50, 0x4f, 0x52, 0x54, 0x51],
     );
+    if online && matches!(family, 0 | AF_INET) {
+        append_addresses(
+            &mut list,
+            2,
+            ethernet,
+            [[255, 255, 255, 0], [192, 0, 2, 2], [192, 0, 2, 255]],
+        );
+    }
     list
 }
 

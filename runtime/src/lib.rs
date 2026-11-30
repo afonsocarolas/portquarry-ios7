@@ -11,6 +11,7 @@ mod launch_services;
 mod local_socket;
 mod mach;
 pub mod macho;
+mod network;
 mod notify;
 mod photos;
 mod process;
