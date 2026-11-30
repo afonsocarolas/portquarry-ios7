@@ -318,7 +318,7 @@ unsafe extern "C" fn pq_guest_render(
 }
 
 #[no_mangle]
-extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32) -> bool {
+extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32, age_millis: u64) -> bool {
     let phase = match phase {
         1 => TouchPhase::Down,
         2 => TouchPhase::Move,
@@ -330,7 +330,7 @@ extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32) -> bool {
         session
             .borrow_mut()
             .as_mut()
-            .is_some_and(|guest| guest.touch(phase, x, y))
+            .is_some_and(|guest| guest.touch_with_age(phase, x, y, Duration::from_millis(age_millis)))
     })
 }
 

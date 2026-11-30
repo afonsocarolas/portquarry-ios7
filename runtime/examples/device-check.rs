@@ -124,8 +124,8 @@ const SCENARIOS: &[Scenario] = &[
         autorun: "home",
         phase: "iOS 6",
         steps: concat!(
-            "wait:4;capture:lock;swipe:50,430,245,430;wait:17;capture:home;",
-            "tap:274,327,800;wait:18;capture:app;home;wait:13;capture:return"
+            "wait:4;capture:lock;swipe:50,430,245,430,350;wait:9;capture:home;",
+            "tap:274,327,100;wait:15;capture:app;home;wait:10;capture:return"
         ),
         evidence: Evidence::Home,
     },

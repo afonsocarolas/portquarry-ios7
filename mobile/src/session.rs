@@ -69,7 +69,7 @@ impl GuestSession {
             firmware,
             Path::new(SPRINGBOARD),
             bundles,
-            FrameSource::UIKit,
+            FrameSource::Display,
             false,
         )
     }
@@ -193,7 +193,7 @@ impl GuestSession {
             .queue_touch(phase, x, y)
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     pub(crate) fn touch_with_age(
         &mut self,
         phase: TouchPhase,
@@ -277,7 +277,7 @@ impl GuestSession {
         let output = if let Some(deadline) = self.returning_home {
             let frame = self
                 .process
-                .run_to_uikit_frame(budget, timeout, stdout, stderr, false);
+                .run_to_display_frame(budget, timeout, stdout, stderr, false);
             if !self.process.workspace_application_active() {
                 self.foreground = None;
                 self.returning_home = None;
@@ -289,7 +289,7 @@ impl GuestSession {
             frame
         } else if let Some(app) = self.foreground.as_mut() {
             if app.startup_remaining.is_none() {
-                match self.process.run_to_uikit_frame(
+                match self.process.run_to_display_frame(
                     HOME_BUDGET,
                     timeout.min(Duration::from_millis(2)),
                     stdout,

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @main
@@ -406,10 +407,14 @@ struct ScreenView: View {
                     }
                 }
                 .frame(width: size.width, height: size.height)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                    .onChanged { value in touch(value.location, scale: scale, ended: false) }
-                    .onEnded { value in touch(value.location, scale: scale, ended: true) })
+                .overlay {
+                    if session.image != nil {
+                        GuestTouchSurface { phase, location, time in
+                            touch(phase, at: location, scale: scale, time: time)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                }
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             }
             // Only over SpringBoard itself: an app in front has its own title.
@@ -438,22 +443,60 @@ struct ScreenView: View {
         .preferredColorScheme(.dark)
     }
 
-    @State private var touching = false
     @State private var touchStart: (x: Int, y: Int)?
 
-    private func touch(_ location: CGPoint, scale: CGFloat, ended: Bool) {
+    private func touch(_ phase: String, at location: CGPoint, scale: CGFloat, time: TimeInterval) {
         let x = Int(min(319, max(0, location.x / scale)))
         let y = Int(min(479, max(0, location.y / scale)))
-        if ended {
-            session.touch("up", x: x, y: y)
-            touching = false
-            // A long drag to the right along the bottom, where the slider is, unlocks: the hint has done its job.
-            if session.image != nil, let start = touchStart, start.y >= 380, x - start.x >= 150 { homeHintDone = true }
+        session.touch(phase, x: x, y: y, at: time)
+        switch phase {
+        case "down":
+            touchStart = (x, y)
+        case "up":
+            if let start = touchStart, start.y >= 380, x - start.x >= 150 { homeHintDone = true }
             touchStart = nil
-        } else {
-            if !touching { touchStart = (x, y) }
-            session.touch(touching ? "move" : "down", x: x, y: y)
-            touching = true
+        case "cancel":
+            touchStart = nil
+        default: break
+        }
+    }
+}
+
+private struct GuestTouchSurface: UIViewRepresentable {
+    let send: (String, CGPoint, TimeInterval) -> Void
+
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.isMultipleTouchEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Surface, context: Context) {
+        view.send = send
+    }
+
+    final class Surface: UIView {
+        var send: ((String, CGPoint, TimeInterval) -> Void)?
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            forward("down", touches)
+        }
+
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+            forward("move", touches)
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+            forward("up", touches)
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+            forward("cancel", touches)
+        }
+
+        private func forward(_ phase: String, _ touches: Set<UITouch>) {
+            guard let touch = touches.first else { return }
+            send?(phase, touch.location(in: self), touch.timestamp)
         }
     }
 }

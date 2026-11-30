@@ -37,26 +37,44 @@ fn main() -> io::Result<()> {
         false,
     )?;
 
-    let lock = capture(&mut guest, Duration::from_secs(90))?;
+    let lock_deadline = Instant::now() + Duration::from_secs(90);
+    let lock = loop {
+        let remaining = lock_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::other(
+                "SpringBoard did not draw the stock clock and unlock slider",
+            ));
+        }
+        let frame = capture(&mut guest, remaining, true)?;
+        if shows_lock(&frame) {
+            break frame;
+        }
+    };
     save(&output.join("lock.ppm"), &lock)?;
-    if !shows_lock(&lock) {
-        return Err(io::Error::other(
-            "SpringBoard did not draw the stock clock and unlock slider",
-        ));
-    }
 
-    let _ = capture(&mut guest, Duration::from_secs(10))?;
     touch(&mut guest, TouchPhase::Down, 50.0)?;
-    let _ = capture(&mut guest, Duration::from_secs(10))?;
-    for point in [70.0, 95.0, 125.0, 155.0, 185.0, 215.0, 245.0] {
-        touch(&mut guest, TouchPhase::Move, point)?;
-        let _ = capture(&mut guest, Duration::from_secs(10))?;
+    let drag_start = Instant::now();
+    let duration = Duration::from_millis(350);
+    let interval = Duration::from_millis(16);
+    let mut next_move = interval;
+    while drag_start.elapsed() < duration {
+        match capture(&mut guest, interval, true) {
+            Ok(_) => (),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+            Err(error) => return Err(error),
+        }
+        let elapsed = drag_start.elapsed();
+        if elapsed >= next_move {
+            let progress = (elapsed.as_secs_f32() / duration.as_secs_f32()).min(1.0);
+            touch(&mut guest, TouchPhase::Move, 50.0 + progress * 195.0)?;
+            next_move = elapsed + interval;
+        }
     }
     touch(&mut guest, TouchPhase::Up, 245.0)?;
     let deadline = Instant::now() + Duration::from_secs(25);
     let mut last = None;
     while Instant::now() < deadline {
-        match capture(&mut guest, Duration::from_secs(3)) {
+        match capture(&mut guest, Duration::from_secs(3), true) {
             Ok(frame) if shows_home(&frame) => {
                 save(&output.join("home.ppm"), &frame)?;
                 let settled = Instant::now() + Duration::from_secs(5);
@@ -64,6 +82,7 @@ fn main() -> io::Result<()> {
                     match capture(
                         &mut guest,
                         settled.saturating_duration_since(Instant::now()),
+                        true,
                     ) {
                         Ok(_) => (),
                         Err(error) if error.kind() == io::ErrorKind::TimedOut => break,
@@ -97,13 +116,13 @@ fn open_settings(guest: &mut Process, output: &Path) -> io::Result<()> {
         ));
     }
     while Instant::now() < deadline {
-        match capture(guest, Duration::from_secs(1)) {
+        match capture(guest, Duration::from_secs(1), true) {
             Ok(_) => (),
             Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
             Err(error) => return Err(error),
         }
         if let Some(mut app) = guest.open_workspace_application(&mut io::stderr())? {
-            let settings = capture(&mut app, Duration::from_secs(20))?;
+            let settings = capture(&mut app, Duration::from_secs(20), false)?;
             save(&output.join("settings.ppm"), &settings)?;
             if pixel(&settings, 278, 86).iter().any(|&value| value < 220)
                 || pixel(&settings, 118, 193).iter().any(|&value| value > 50)
@@ -115,7 +134,11 @@ fn open_settings(guest: &mut Process, output: &Path) -> io::Result<()> {
             guest.finish_workspace_launch(&mut app, true)?;
             let settled = Instant::now() + Duration::from_secs(3);
             while Instant::now() < settled {
-                match capture(guest, settled.saturating_duration_since(Instant::now())) {
+                match capture(
+                    guest,
+                    settled.saturating_duration_since(Instant::now()),
+                    true,
+                ) {
                     Ok(_) => (),
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => break,
                     Err(error) => return Err(error),
@@ -124,7 +147,7 @@ fn open_settings(guest: &mut Process, output: &Path) -> io::Result<()> {
             guest.press_home_button(Some(settings));
             let deadline = Instant::now() + Duration::from_secs(12);
             while Instant::now() < deadline {
-                match capture(guest, Duration::from_secs(2)) {
+                match capture(guest, Duration::from_secs(2), true) {
                     Ok(home) => {
                         save(&output.join("home-after-settings.ppm"), &home)?;
                         if !guest.workspace_application_active() && shows_home(&home) {
@@ -149,8 +172,14 @@ fn pixel(frame: &DisplayFrame, x: usize, y: usize) -> &[u8] {
     &frame.rgb[offset..offset + 3]
 }
 
-fn capture(guest: &mut Process, timeout: Duration) -> io::Result<DisplayFrame> {
-    let frame = guest.run_to_uikit_frame(
+fn capture(guest: &mut Process, timeout: Duration, springboard: bool) -> io::Result<DisplayFrame> {
+    let draw = if springboard {
+        Process::run_to_display_frame
+    } else {
+        Process::run_to_uikit_frame
+    };
+    let frame = draw(
+        guest,
         FIRST_FRAME_BUDGET,
         timeout,
         &mut io::sink(),
@@ -168,7 +197,7 @@ fn capture(guest: &mut Process, timeout: Duration) -> io::Result<DisplayFrame> {
 }
 
 fn touch(guest: &mut Process, phase: TouchPhase, x: f32) -> io::Result<()> {
-    if !guest.queue_touch(phase, x, 430.0) {
+    if !guest.queue_touch_with_age(phase, x, 430.0, Duration::ZERO) {
         return Err(io::Error::other(
             "SpringBoard could not queue the unlock drag",
         ));

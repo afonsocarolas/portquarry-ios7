@@ -303,19 +303,23 @@ final class GuestSession: ObservableObject {
                     Thread.sleep(forTimeInterval: hold)
                     touch("up", point[0], point[1])
                 case "swipe":
-                    // swipe:x1,y1,x2,y2 drags in a straight line, as when sliding to unlock.
+                    // An optional fifth value sets the gesture duration in milliseconds.
                     let values = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
-                    guard values.count == 4 else { continue }
+                    guard values.count == 4 || values.count == 5 else { continue }
+                    let timed = values.count == 5
+                    let duration = timed ? Double(values[4]) / 1000 : 106.0 / 60
+                    guard (0.05...10).contains(duration) else { continue }
+                    let steps = max(1, Int((duration * 60).rounded()))
                     touch("down", values[0], values[1])
-                    Thread.sleep(forTimeInterval: 0.16)
-                    // A finger reports where it is 60 times a second; the drag takes as long as it always did.
+                    if !timed { Thread.sleep(forTimeInterval: 0.16) }
                     let began = Date()
-                    for step in 1...106 {
-                        touch("move", values[0] + (values[2] - values[0]) * step / 106,
-                              values[1] + (values[3] - values[1]) * step / 106)
-                        Thread.sleep(until: began.addingTimeInterval(Double(step) / 60))
+                    for step in 1...steps {
+                        if timed { Thread.sleep(until: began.addingTimeInterval(duration * Double(step) / Double(steps))) }
+                        touch("move", values[0] + (values[2] - values[0]) * step / steps,
+                              values[1] + (values[3] - values[1]) * step / steps)
+                        if !timed { Thread.sleep(until: began.addingTimeInterval(Double(step) / 60)) }
                     }
-                    Thread.sleep(forTimeInterval: 0.6)
+                    if !timed { Thread.sleep(forTimeInterval: 0.6) }
                     touch("up", values[2], values[3])
                 case "away":
                     // As when the app goes to the background and comes back: away, then back.
@@ -596,9 +600,9 @@ final class GuestSession: ObservableObject {
         }
     }
 
-    func touch(_ phase: String, x: Int, y: Int) {
+    func touch(_ phase: String, x: Int, y: Int, at eventTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if let rustGuest {
-            rustGuest.touch(phase, x: x, y: y)
+            rustGuest.touch(phase, x: x, y: y, at: eventTime)
             return
         }
         guard legacyStarted else { return }

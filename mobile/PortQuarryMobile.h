@@ -32,7 +32,7 @@ bool pq_guest_open_application(const char *root, const char *application, const 
 /// Returns 1 for a frame, 0 for a timeout, and -1 for an error.
 int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *context,
                         char *error, size_t capacity);
-bool pq_guest_touch(uint32_t phase, float x, float y);
+bool pq_guest_touch(uint32_t phase, float x, float y, uint64_t age_millis);
 void pq_guest_set_sound(bool enabled);
 bool pq_guest_wants_camera(void);
 /// Offers a 480 × 640 BGRA frame. A null pointer clears the last frame.

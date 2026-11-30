@@ -6,8 +6,8 @@ if [[ -n "$output" && "$output" != /* ]]; then
     output="$PWD/$output"
 fi
 cd "$(dirname "$0")/.."
-version=${2:-0.2.0-dev}
-version_code=${3:-20000}
+version=${2:-0.2.1-dev}
+version_code=${3:-20002}
 release=false
 if [[ -n "$output" ]]; then
     release=true
@@ -41,6 +41,9 @@ mkdir -p "$work" "$(dirname "$output")"
 stage=$(mktemp -d "$work/apk.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 mkdir -p "$stage/classes" "$stage/package/lib/arm64-v8a" "$stage/package/assets"
+mkdir -p "$stage/res/mipmap-nodpi"
+cp sites/assets/icon.png "$stage/res/mipmap-nodpi/ic_launcher.png"
+"$tools/aapt2" compile --dir "$stage/res" -o "$stage/resources.zip"
 
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker" cargo build --locked --release --lib \
     --target aarch64-linux-android --manifest-path mobile/Cargo.toml
@@ -65,7 +68,7 @@ set -- -I "$platform" --manifest android/AndroidManifest.xml \
 if [[ "$release" == false ]]; then
     set -- --debug-mode "$@"
 fi
-"$tools/aapt2" link "$@"
+"$tools/aapt2" link "$@" "$stage/resources.zip"
 (cd "$stage/package" && zip -q -0 "$stage/base.apk" classes.dex lib/arm64-v8a/libportquarry_mobile.so assets/BuzzBee.ipa)
 "$tools/zipalign" -f -P 16 4 "$stage/base.apk" "$stage/aligned.apk"
 

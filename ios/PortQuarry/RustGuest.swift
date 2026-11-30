@@ -13,6 +13,7 @@ final class RustGuest {
         let phase: UInt32
         let x: Float
         let y: Float
+        let time: TimeInterval
     }
 
     private let lock = NSLock()
@@ -39,7 +40,7 @@ final class RustGuest {
         thread.start()
     }
 
-    func touch(_ phase: String, x: Int, y: Int) {
+    func touch(_ phase: String, x: Int, y: Int, at time: TimeInterval) {
         let code: UInt32
         switch phase {
         case "down": code = 1
@@ -48,7 +49,7 @@ final class RustGuest {
         case "cancel": code = 8
         default: return
         }
-        let touch = Touch(phase: code, x: Float(x), y: Float(y))
+        let touch = Touch(phase: code, x: Float(x), y: Float(y), time: time)
         lock.lock()
         if code == 2, touches.last?.phase == code {
             touches[touches.count - 1] = touch
@@ -165,7 +166,8 @@ final class RustGuest {
                 cameraPixels.removeAll()
             }
             for touch in input {
-                _ = pq_guest_touch(touch.phase, touch.x, touch.y)
+                let age = max(0, ProcessInfo.processInfo.systemUptime - touch.time)
+                _ = pq_guest_touch(touch.phase, touch.x, touch.y, UInt64(age * 1000))
             }
             let started = ProcessInfo.processInfo.systemUptime
             let result = autoreleasepool { pq_guest_render(firstFrame ? 45_000 : 20, draw, context, &error, error.count) }
