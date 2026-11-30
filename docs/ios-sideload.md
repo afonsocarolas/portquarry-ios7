@@ -72,7 +72,7 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 
 解密需要这份固件的根文件系统密钥。应用会向公开的密钥索引 `api.ipsw.me` 查询；查不到时会显示输入框，可以手动粘贴 iPhone3,1 10A403 的 RootFileSystem 密钥（72 个十六进制字符）。
 
-手机不方便下载时，可以在电脑上下载 [iPhone3,1_6.0_10A403_Restore.ipsw](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw)，放进应用在「文件」App 或 Finder 文件共享里的文件夹，应用里会出现 `Install from …` 按钮；也可以点欢迎页上的 `Already have the .ipsw file? Choose it…`（设置页里是 `Choose a Firmware File…`）直接选择它。`.ipa` 放进其中的 `Apps` 文件夹。
+想自己下载固件时，欢迎页的大按钮下面有三个小按钮：`Copy Link` 复制 Apple 的下载地址，`Safari` 在 Safari 里打开它（Safari 问是否下载时点「下载」，文件存进「文件」App 的「下载」文件夹），`Choose File` 选择下载好的文件，应用就从它解包。设置页的 Firmware 里也有 `Copy Link`、`Open in Safari` 和 `Choose a Firmware File…`。在电脑上下载 [iPhone3,1_6.0_10A403_Restore.ipsw](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw) 也一样：传到手机的「文件」里再选择它，或者放进应用在「文件」App 或 Finder 文件共享里的文件夹，应用里会出现 `Install from …` 按钮。`.ipa` 放进其中的 `Apps` 文件夹。
 
 ## 设置和问题反馈
 

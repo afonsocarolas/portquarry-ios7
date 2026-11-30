@@ -12,11 +12,17 @@ PortQuarry 只有 iPhone 和 iPad 版（iOS 17 或更新），不在 App Store �
 2. **装到手机**：在电脑上装 [Sideloadly](https://sideloadly.io)，用数据线连上手机并点「信任此电脑」，把 IPA 拖进 Sideloadly，填 Apple ID，点 `Start`。用 AltStore 或 SideStore 的，添加安装源 `https://atomsprout.com/portquarry/altstore.json`。
 3. **允许运行**：手机上打开 设置 → 隐私与安全性 → 开发者模式，按提示重启；再到 设置 → 通用 → VPN 与设备管理，信任你的 Apple ID。
 4. **下载 iOS 6**：打开 PortQuarry，欢迎页上点 `Download iOS 6.0`。应用从 Apple 自己的服务器下载 iPhone 4 的 iOS 6.0 固件（930 MB，建议连 Wi-Fi），从公开的密钥索引查到解密密钥，在手机上解密、解包，完成后占用约 1 GB。系统问是否允许 PortQuarry 使用无线数据时选允许；如果已经报了「未联网」，允许后再点一次。可以暂停，下次从断点继续。
+
+   **想自己下载也可以**：欢迎页的大按钮下面有三个小按钮。`Copy Link` 复制 Apple 的下载地址，`Safari` 直接在 Safari 里打开它，Safari 会问是否下载 `iPhone3,1_6.0_10A403_Restore.ipsw`，点「下载」，文件存进「文件」App 的「下载」文件夹。下载完回到 PortQuarry，点 `Choose File`，选中这个文件，应用就从它解包。也可以把复制的地址发到电脑上下载，再把文件传到手机。地址是：
+
+   ```
+   https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw
+   ```
 5. **进入 iOS 6**：解包完成后直接进入原版锁屏。拖动滑块解锁，点图标打开应用；屏幕下方的圆形按钮是 Home 键。
 6. **玩 BuzzBee**：在主屏向左滑到第二页，点蜜蜂图标，点屏幕让蜜蜂从蜂巢柱子之间飞过去。右上角齿轮里的 `Your apps` 也能直接打开它。
 7. **加入自己的游戏（可选）**：齿轮 → `Your apps` → `Add App…`，选一个未加密、面向 iOS 6 或更早系统的 `.ipa`。
 
-免费 Apple ID 的签名 7 天后过期，重新签名安装即可，固件和数据都会保留。手机不方便下载时，也可以在电脑上下载 IPSW 再交给应用；这些细节和常见问题见 [在 iPhone 上安装](docs/ios-sideload.md)。
+免费 Apple ID 的签名 7 天后过期，重新签名安装即可，固件和数据都会保留。更多细节和常见问题见 [在 iPhone 上安装](docs/ios-sideload.md)。
 
 没有 Mac 版。在 Mac 上只能从源码做开发和测试，见下文「在 Mac 上开发和测试」。
 

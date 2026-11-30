@@ -129,19 +129,19 @@ struct SetupView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 28) {
-                    VStack(spacing: 10) {
-                        Image("Logo").resizable().frame(width: 96, height: 96)
-                            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                VStack(spacing: 22) {
+                    VStack(spacing: 8) {
+                        Image("Logo").resizable().frame(width: 84, height: 84)
+                            .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
                             .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
                             .accessibilityHidden(true)
                         Text("Welcome to PortQuarry").font(.title2.bold())
                         Text("The original iOS 6 of the iPhone 4, running on this device.")
                             .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
-                    .padding(.top, 12)
+                    .padding(.top, 4)
 
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 14) {
                         if session.bundledFirmware != nil {
                             SetupStep(number: 1, title: "Preparing iOS 6.0",
                                       detail: "The system that came with this copy is unpacked once. It takes about a minute.")
@@ -154,7 +154,7 @@ struct SetupView: View {
                         SetupStep(number: 3, title: "Play BuzzBee",
                                   detail: "Swipe left to the second Home page and tap the bee. Tap anywhere to fly through the gaps.")
                     }
-                    .padding(20)
+                    .padding(18)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                     VStack(spacing: 12) {
@@ -237,6 +237,8 @@ struct FirmwareControls: View {
     /// On the welcome page: a large main button and plain secondary ones, outside a list.
     var prominent = false
     @EnvironmentObject private var session: GuestSession
+    @Environment(\.openURL) private var openURL
+    @State private var copiedLink = false
     @ObservedObject private var installer = FirmwareInstaller.shared
     @State private var showsPicker = false
 
@@ -303,6 +305,45 @@ struct FirmwareControls: View {
         }
     }
 
+    /// The same file from Apple, for people who would rather download it themselves (in Safari, on a
+    /// computer): copy its address or open it in Safari, then choose the downloaded file here.
+    @ViewBuilder private var selfDownload: some View {
+        let copy = Button {
+            UIPasteboard.general.url = FirmwareInstaller.source
+            copiedLink = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedLink = false }
+        } label: {
+            Label(copiedLink ? "Copied" : "Copy Link", systemImage: copiedLink ? "checkmark" : "doc.on.doc")
+        }
+        let safari = Button {
+            openURL(FirmwareInstaller.source)
+        } label: {
+            Label(prominent ? "Safari" : "Open in Safari", systemImage: "safari")
+        }
+        if prominent {
+            VStack(spacing: 8) {
+                Text("Or download the .ipsw file yourself: copy the link or open it in Safari, then choose the downloaded file.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                HStack(spacing: 8) {
+                    copy
+                    safari
+                    Button {
+                        showsPicker = true
+                    } label: {
+                        Label("Choose File", systemImage: "folder")
+                    }
+                }
+                .lineLimit(1)
+                .buttonStyle(.bordered).controlSize(.small).font(.footnote)
+            }
+            .padding(.top, 6)
+            .disabled(busy)
+        } else {
+            copy.disabled(busy)
+            safari.disabled(busy)
+        }
+    }
+
     @ViewBuilder private var choices: some View {
         Group {
             if case .failed(let message) = installer.stage {
@@ -322,10 +363,13 @@ struct FirmwareControls: View {
                     Button("Install from \(package.lastPathComponent)") { installer.install(package: package, removeWhenDone: false) }
                         .disabled(busy)
                 }
+                selfDownload
             }
-            Button(session.firmware == nil ? (prominent ? "Already have the .ipsw file? Choose it…" : "Choose a Firmware File…") : "Replace Firmware…") { showsPicker = true }
-                .font(prominent ? .footnote : .body)
-                .disabled(busy)
+            // On the welcome page the file choice sits with the other do-it-yourself buttons.
+            if !(prominent && session.firmware == nil) {
+                Button(session.firmware == nil ? "Choose a Firmware File…" : "Replace Firmware…") { showsPicker = true }
+                    .disabled(busy)
+            }
         }
     }
 }
