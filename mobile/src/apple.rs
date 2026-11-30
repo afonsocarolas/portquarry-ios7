@@ -181,6 +181,25 @@ unsafe extern "C" fn pq_guest_open_ipa(
     open_session(guest, error, capacity)
 }
 
+#[no_mangle]
+unsafe extern "C" fn pq_guest_open_browser(
+    root: *const c_char,
+    data: *const c_char,
+    url: *const c_char,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let guest = (|| {
+        let url = if url.is_null() {
+            None
+        } else {
+            Some(CStr::from_ptr(url).to_str().map_err(io::Error::other)?)
+        };
+        GuestSession::open_browser(&path_from_c(root)?, &path_from_c(data)?, url)
+    })();
+    open_session(guest, error, capacity)
+}
+
 unsafe fn open_session(
     result: io::Result<GuestSession>,
     error: *mut c_char,

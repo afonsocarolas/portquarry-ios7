@@ -7,6 +7,7 @@ use tempfile::TempDir;
 const GUEST_BUDGET: u64 = 600_000_000;
 const HOME_BUDGET: u64 = 4_000_000_000;
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
+const SAFARI: &str = "/Applications/MobileSafari.app/MobileSafari";
 
 pub struct GuestSession {
     process: Process,
@@ -34,6 +35,17 @@ impl GuestSession {
         let mut firmware = Firmware::read(firmware_root)?;
         firmware.mount_user_data(data)?;
         Self::launch(firmware, executable, None, false)
+    }
+
+    pub fn open_browser(firmware_root: &Path, data: &Path, url: Option<&str>) -> io::Result<Self> {
+        let mut firmware = Firmware::read(firmware_root)?;
+        firmware.mount_user_data(data)?;
+        firmware.enable_network();
+        let mut session = Self::launch(firmware, Path::new(SAFARI), None, false)?;
+        if let Some(url) = url {
+            session.process.queue_open_url(url)?;
+        }
+        Ok(session)
     }
 
     pub fn open_ipa(

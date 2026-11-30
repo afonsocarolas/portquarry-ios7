@@ -23,6 +23,7 @@ int32_t pq_install_ipsw(const char *archive, const char *key, const char *destin
 /// for the duration of the call. On failure, the functions write a NUL-terminated UTF-8 error.
 bool pq_guest_migrate_data(const char *root, const char *data, const char *legacy, char *error, size_t capacity);
 bool pq_guest_open(const char *root, const char *executable, const char *data, char *error, size_t capacity);
+bool pq_guest_open_browser(const char *root, const char *data, const char *url, char *error, size_t capacity);
 bool pq_guest_open_ipa(const char *root, const char *archive, const char *scratch, const char *data,
                        bool autoplay, char *error, size_t capacity);
 /// Returns 1 for a frame, 0 for a timeout, and -1 for an error.

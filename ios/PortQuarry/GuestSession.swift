@@ -327,6 +327,11 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = false
+        if identifier == "com.apple.mobilesafari", network,
+           ProcessInfo.processInfo.environment["PQ_NATIVE_SAFARI"] == "1" {
+            runRustGuest(firmware, source: .browser(url), title: title)
+            return
+        }
         var command: [String: Any] = ["action": "run", "title": title, "firmware": firmware.path, "system_app": identifier,
                                       "network": network, "data_dir": dataDirectory.path]
         if let url { command["url"] = url }

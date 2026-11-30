@@ -4,6 +4,7 @@ import Foundation
 final class RustGuest {
     enum Source {
         case executable(String)
+        case browser(String?)
         case archive(URL, autoplay: Bool)
     }
 
@@ -77,6 +78,9 @@ final class RustGuest {
         switch source {
         case .executable(let executable):
             opened = pq_guest_open(firmware.path, executable, data.path, &error, error.count)
+            continuous = false
+        case .browser(let url):
+            opened = pq_guest_open_browser(firmware.path, data.path, url, &error, error.count)
             continuous = false
         case .archive(let archive, let autoplay):
             opened = pq_guest_open_ipa(firmware.path, archive.path, NSTemporaryDirectory(), data.path, autoplay, &error, error.count)
