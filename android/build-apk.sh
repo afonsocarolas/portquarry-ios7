@@ -24,7 +24,7 @@ stage=$(mktemp -d "$work/apk.XXXXXXXX")
 trap 'rm -r -- "$stage"' EXIT
 mkdir -p "$stage/classes" "$stage/package/lib/arm64-v8a"
 
-CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker" cargo build --locked --release \
+CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker" cargo build --locked --release --lib \
     --target aarch64-linux-android --manifest-path mobile/Cargo.toml
 cp mobile/target/aarch64-linux-android/release/libportquarry_mobile.so \
     "$stage/package/lib/arm64-v8a/"

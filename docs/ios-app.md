@@ -48,7 +48,8 @@ ios/scripts/install-device.sh <设备 UDID> /path/to/profile.mobileprovision
 `make ios-ipa-with-ios6` 把 `artifacts/firmware/ios6/ios6-root.tar.zst` 放进应用包，测试者只需要安装这一个 IPA。首次启动时应用自动把归档解包到 Application Support，之后直接可用；在实体 iPhone 14 上全新安装实测，解包约 50 秒，随后原版「设置」正常显示。
 
 ```sh
-uv run python tools/pack-ios-firmware.py /path/to/10A403/mount artifacts/firmware/ios6/ios6-root.tar
+cargo run --locked --release --manifest-path mobile/Cargo.toml --bin pack-ios-firmware -- \
+  /path/to/10A403/mount artifacts/firmware/ios6/ios6-root.tar
 zstd -19 -T0 artifacts/firmware/ios6/ios6-root.tar     # 1.57 GB → 约 737 MB
 make ios-ipa-with-ios6
 ```
@@ -61,7 +62,7 @@ make ios-ipa-with-ios6
 
 1. 在欢迎页点 `Download iOS 6.0`（设置页的 Firmware 里叫 `Download iOS 6.0 from Apple`）。应用下载 `iPhone3,1_6.0_10A403_Restore.ipsw`（930 MB，支持断点续传），核对大小和 SHA-1，向 `api.ipsw.me` 查询根文件系统密钥，然后在本机解密并解包。查不到密钥时可以手动输入。
 2. 解密和解包由 `firmware_image.py` 与 `firmware_setup.py` 完成，不依赖 macOS 的磁盘工具：解开 FileVault 式的加密层、UDIF 压缩块和 HFSX 卷，保留修改时间。语音、手写、非英文输入法等来宾用不到的数据不解出，装好后约 1.0 GB、46,015 项。iPhone 14 上从已有的 IPSW 安装实测约 30 秒。
-3. 已经有这份 IPSW 时，把它放进应用在「文件」App 或 Finder 文件共享里的文件夹，点 `Install from …`；或者点 `Choose File`（欢迎页）或 `Choose a Firmware File…`（设置页）选择它。欢迎页的 `Copy Link` 和 `Safari` 把 Apple 的下载地址交给用户，让用户自己在 Safari 或电脑上下载。旧版用 `tools/pack-ios-firmware.py` 打的 `.tar` 归档仍然可以导入。
+3. 已经有这份 IPSW 时，把它放进应用在「文件」App 或 Finder 文件共享里的文件夹，点 `Install from …`；或者点 `Choose File`（欢迎页）或 `Choose a Firmware File…`（设置页）选择它。欢迎页的 `Copy Link` 和 `Safari` 把 Apple 的下载地址交给用户，让用户自己在 Safari 或电脑上下载。旧版工具打的 `.tar` 固件归档仍然可以导入。
 4. 在设置页（右上角的齿轮）的 `Your apps` 里点 `Add App…` 选择未加密的 `.ipa`，或者把它放进应用文件夹里的 `Apps`，它会出现在这个列表里。
 
 在 Mac 上可以用同一套代码把 IPSW 解成目录：
@@ -95,7 +96,7 @@ make ios-device-check IOS_DEVICE=<设备 UDID>
 | --- | --- |
 | `PQ_AUTOIMPORT` | 没有固件时自动导入「文稿」里的第一个归档 |
 | `PQ_AUTORUN` | `settings`、`safari`（配合 `PQ_URL`）、`photos` 或 `app`，就绪后自动启动 |
-| `PQ_NATIVE_SETTINGS` | 设为 `1` 并配合 `PQ_AUTORUN=settings`，用 Rust 运行时验证原版「设置」。现有应用仍包含 Python，用于固件导入和其他来宾功能。 |
+| `PQ_NATIVE_SETTINGS` | 设为 `1` 并配合 `PQ_AUTORUN=settings`，用 Rust 运行时验证原版「设置」。固件归档导入也使用 Rust。IPSW 安装及其他来宾功能仍使用 Python。 |
 | `PQ_SCRIPT` | 脚本化输入，例如 `wait:30;tap:87,366;home`，坐标是来宾的点 |
 | `PQ_AUTOPLAY` | `flappy`：按每帧画面里小鸟和水管缺口的位置自动点击，用于演示和无人值守检查。模拟器里实测得 4 分 |
 | `PQ_CAPTURE` | 把最新一帧、状态和 Python 日志写到「文稿／Diagnostics」，并记录声音源是否在宿主播放 |

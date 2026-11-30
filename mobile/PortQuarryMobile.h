@@ -7,6 +7,11 @@
 
 typedef void (*pq_frame_handler)(void *context, const uint32_t *pixels,
                                  uint32_t width, uint32_t height);
+typedef void (*pq_import_progress)(void *context, double fraction);
+
+/// Unpacks and verifies a firmware archive into a new generation on the calling thread.
+bool pq_install_firmware(const char *archive, const char *destination, pq_import_progress progress,
+                         void *context, char *error, size_t capacity);
 
 /// Use these functions on a single dedicated worker thread. The callbacks borrow their data only
 /// for the duration of the call. On failure, the functions write a NUL-terminated UTF-8 error.

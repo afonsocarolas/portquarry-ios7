@@ -88,7 +88,7 @@ IOS_PACKAGE_WITH_IOS6 ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsi
 
 .PHONY: ios-ipa-with-ios6
 ios-ipa-with-ios6: ios-python
-	@test -f "$(IOS_FIRMWARE_ARCHIVE)" || { echo "Pack the firmware first: tools/pack-ios-firmware.py <mount> ios6-root.tar && zstd -19 -T0 ios6-root.tar" >&2; exit 2; }
+	@test -f "$(IOS_FIRMWARE_ARCHIVE)" || { echo "Pack the firmware first with the pack-ios-firmware Rust tool. See docs/ios-app.md." >&2; exit 2; }
 	ios/scripts/build-ipa.sh "$(IOS_PACKAGE_WITH_IOS6)" "$(IOS_FIRMWARE_ARCHIVE)"
 
 # A release is one unsigned iOS package.

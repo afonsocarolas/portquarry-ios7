@@ -1,17 +1,72 @@
-use crate::GuestSession;
+use crate::{install_firmware, GuestSession};
 use portquarry_runtime::TouchPhase;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, OsStr};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::PathBuf;
 use std::ptr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32);
+type ImportProgress = extern "C" fn(*mut c_void, f64);
 
 thread_local! {
     static SESSION: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
+}
+
+#[no_mangle]
+unsafe extern "C" fn pq_install_firmware(
+    archive: *const c_char,
+    destination: *const c_char,
+    progress: Option<ImportProgress>,
+    context: *mut c_void,
+    error: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let result = (|| {
+        let archive = path_from_c(archive)?;
+        let destination = path_from_c(destination)?;
+        let file = File::open(archive)?;
+        let size = file.metadata()?.len();
+        let mut transferred = 0u64;
+        let mut last_update = Instant::now();
+        let input = ProgressReader {
+            file,
+            progress: |read| {
+                transferred = transferred.saturating_add(read as u64);
+                if size != 0 && last_update.elapsed() >= Duration::from_millis(250) {
+                    if let Some(callback) = progress {
+                        callback(context, (transferred as f64 / size as f64).min(0.99));
+                    }
+                    last_update = Instant::now();
+                }
+            },
+        };
+        install_firmware(input, &destination)
+    })();
+    if let Err(reason) = result {
+        write_error(error, capacity, reason);
+        return false;
+    }
+    if let Some(callback) = progress {
+        callback(context, 1.0);
+    }
+    true
+}
+
+struct ProgressReader<F> {
+    file: File,
+    progress: F,
+}
+
+impl<F: FnMut(usize)> Read for ProgressReader<F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.file.read(buffer)?;
+        (self.progress)(read);
+        Ok(read)
+    }
 }
 
 #[no_mangle]
@@ -21,16 +76,7 @@ unsafe extern "C" fn pq_guest_open(
     error: *mut c_char,
     capacity: usize,
 ) -> bool {
-    let result = if root.is_null() || executable.is_null() {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "firmware and executable paths are required",
-        ))
-    } else {
-        let root = Path::new(OsStr::from_bytes(CStr::from_ptr(root).to_bytes()));
-        let program = Path::new(OsStr::from_bytes(CStr::from_ptr(executable).to_bytes()));
-        GuestSession::open(root, program)
-    };
+    let result = (|| GuestSession::open(&path_from_c(root)?, &path_from_c(executable)?))();
     match result {
         Ok(guest) => {
             SESSION.with(|session| session.replace(Some(guest)));
@@ -114,4 +160,16 @@ unsafe fn write_error(output: *mut c_char, capacity: usize, reason: io::Error) {
     }
     ptr::copy_nonoverlapping(reason.as_ptr(), output.cast(), length);
     output.add(length).write(0);
+}
+
+unsafe fn path_from_c(path: *const c_char) -> io::Result<PathBuf> {
+    if path.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path is required",
+        ));
+    }
+    Ok(PathBuf::from(OsStr::from_bytes(
+        CStr::from_ptr(path).to_bytes(),
+    )))
 }

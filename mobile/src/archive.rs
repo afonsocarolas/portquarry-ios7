@@ -1,9 +1,10 @@
 use portquarry_runtime::Firmware;
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, FileTimes, OpenOptions, Permissions};
 use std::io::{self, BufReader, Cursor, Read};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 const MAX_EXPANDED: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 150_000;
@@ -49,6 +50,7 @@ pub fn install_firmware(source: impl Read, destination: &Path) -> io::Result<()>
 fn extract(source: impl Read, root: &Path) -> io::Result<()> {
     let mut archive = tar::Archive::new(source);
     let mut directories = HashSet::new();
+    let mut directory_attributes = Vec::new();
     let mut files = HashSet::new();
     let mut hard_links: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     let mut soft_links = Vec::new();
@@ -72,6 +74,7 @@ fn extract(source: impl Read, root: &Path) -> io::Result<()> {
             }
             if directories.insert(name.clone()) {
                 fs::create_dir_all(root.join(&name))?;
+                directory_attributes.push((name, entry.header().mode()?, entry.header().mtime()?));
             }
             continue;
         }
@@ -90,6 +93,7 @@ fn extract(source: impl Read, root: &Path) -> io::Result<()> {
             let mut output = OpenOptions::new()
                 .write(true)
                 .create_new(true)
+                .mode(0o600)
                 .open(root.join(&name))?;
             if io::copy(&mut entry, &mut output)? != entry.size() {
                 return Err(io::Error::new(
@@ -97,6 +101,11 @@ fn extract(source: impl Read, root: &Path) -> io::Result<()> {
                     "truncated firmware archive entry",
                 ));
             }
+            apply_attributes(
+                &output,
+                entry.header().mode()? | 0o600,
+                entry.header().mtime()?,
+            )?;
         } else {
             let target = entry
                 .link_name()?
@@ -135,7 +144,19 @@ fn extract(source: impl Read, root: &Path) -> io::Result<()> {
     for (name, target) in soft_links {
         symlink(target, root.join(name))?;
     }
+    // Restore directory metadata last because installing a child changes the directory's mtime.
+    for (name, mode, modified) in directory_attributes {
+        apply_attributes(&File::open(root.join(name))?, mode | 0o700, modified)?;
+    }
     Ok(())
+}
+
+fn apply_attributes(file: &File, mode: u32, modified: u64) -> io::Result<()> {
+    let time = SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(modified))
+        .ok_or_else(|| invalid("firmware archive timestamp is out of range"))?;
+    file.set_permissions(Permissions::from_mode(mode & 0o777))?;
+    file.set_times(FileTimes::new().set_modified(time))
 }
 
 fn archive_path(path: &Path) -> io::Result<PathBuf> {
@@ -212,6 +233,7 @@ mod tests {
         let data = b"firmware";
         let mut file = Header::new_gnu();
         file.set_mode(0o644);
+        file.set_mtime(1_346_400_000);
         file.set_size(data.len() as u64);
         archive
             .append_data(&mut file, "private/data", &data[..])
@@ -221,6 +243,12 @@ mod tests {
         let tar = archive.into_inner().unwrap();
         extract(tar.as_slice(), root.path()).unwrap();
         assert_eq!(fs::read(root.path().join("copy")).unwrap(), data);
+        let info = fs::metadata(root.path().join("copy")).unwrap();
+        assert_eq!(info.permissions().mode() & 0o777, 0o644);
+        assert_eq!(
+            info.modified().unwrap(),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_346_400_000)
+        );
         assert_eq!(fs::read(root.path().join("var/data")).unwrap(), data);
         assert_eq!(
             fs::read_link(root.path().join("var")).unwrap(),

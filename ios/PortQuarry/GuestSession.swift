@@ -39,6 +39,18 @@ final class GuestSession: ObservableObject {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
     var firmwareDirectory: URL { support.appendingPathComponent("Firmware/ios6", isDirectory: true) }
+    private var firmwareImportBase: URL { firmwareDirectory.deletingLastPathComponent() }
+    private var firmwareSelection: URL { firmwareImportBase.appendingPathComponent("current") }
+
+    private func firmwareGeneration(_ identifier: UUID) -> URL {
+        firmwareImportBase.appendingPathComponent("ios6-\(identifier.uuidString)", isDirectory: true)
+    }
+
+    private var importedFirmware: URL? {
+        guard let value = try? String(contentsOf: firmwareSelection, encoding: .utf8),
+              let identifier = UUID(uuidString: value) else { return nil }
+        return firmwareGeneration(identifier)
+    }
     var dataDirectory: URL { support.appendingPathComponent("Devices/ios6", isDirectory: true) }
     /// Where SpringBoard is saved when the app goes to the background, so that the next launch goes
     /// on from there instead of starting it again. The system may remove it; then it starts as usual.
@@ -226,6 +238,7 @@ final class GuestSession: ObservableObject {
     func refreshFirmware() {
         let environment = ProcessInfo.processInfo.environment
         var candidates = [firmwareDirectory]
+        if let importedFirmware { candidates.insert(importedFirmware, at: 0) }
         if let path = environment["PQ_FIRMWARE_ROOT"] { candidates.insert(URL(fileURLWithPath: path), at: 0) }
         firmware = candidates.first {
             FileManager.default.fileExists(atPath: $0.appendingPathComponent("System/Library/CoreServices/SystemVersion.plist").path)
@@ -383,8 +396,41 @@ final class GuestSession: ObservableObject {
 
     func importFirmware(_ archive: URL) {
         phase = .importing(0)
-        try? FileManager.default.createDirectory(at: firmwareDirectory.deletingLastPathComponent(), withIntermediateDirectories: true)
-        send(["action": "import", "archive": archive.path, "target": firmwareDirectory.path])
+        let previous = importedFirmware
+        let identifier = UUID()
+        let destination = firmwareGeneration(identifier)
+        let base = firmwareImportBase
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let error: String?
+            do {
+                try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+                error = RustFirmwareImport.install(archive, into: destination) { [weak self] fraction in
+                    DispatchQueue.main.async { self?.phase = .importing(fraction) }
+                }
+            } catch let failure {
+                error = failure.localizedDescription
+            }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.releaseArchive()
+                if let error {
+                    self.phase = .failed(error)
+                    return
+                }
+                do {
+                    try identifier.uuidString.write(to: self.firmwareSelection, atomically: true, encoding: .utf8)
+                } catch {
+                    DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: destination) }
+                    self.phase = .failed(error.localizedDescription)
+                    return
+                }
+                self.refreshFirmware()
+                self.phase = .idle
+                if let previous {
+                    DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: previous) }
+                }
+            }
+        }
     }
 
     func stop() {
@@ -482,8 +528,6 @@ final class GuestSession: ObservableObject {
                 start?()
             case "running":
                 self.phase = .running(fields["title"] as? String ?? "Guest")
-            case "importing":
-                self.phase = .importing(fields["progress"] as? Double ?? 0)
             case "installing":
                 let labels = ["verify": "Checking the download", "decrypt": "Decrypting the system image",
                               "unpack": "Unpacking iOS 6"]
@@ -491,6 +535,15 @@ final class GuestSession: ObservableObject {
                 self.phase = .installing(labels[stage] ?? "Setting up", fields["progress"] as? Double ?? 0)
             case "imported":
                 self.releaseArchive()
+                if let previous = self.importedFirmware {
+                    do {
+                        try FileManager.default.removeItem(at: self.firmwareSelection)
+                    } catch {
+                        self.phase = .failed(error.localizedDescription)
+                        return
+                    }
+                    DispatchQueue.global(qos: .utility).async { try? FileManager.default.removeItem(at: previous) }
+                }
                 self.refreshFirmware()
                 self.phase = .idle
             case "failed":

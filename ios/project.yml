@@ -49,7 +49,7 @@ targets:
         script: |
           set -e
           export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
-          env -u MACOSX_DEPLOYMENT_TARGET cargo build --locked --release \
+          env -u MACOSX_DEPLOYMENT_TARGET cargo build --locked --release --lib \
             --manifest-path "$PROJECT_DIR/../mobile/Cargo.toml" --target "$PQ_RUST_TARGET"
         basedOnDependencyAnalysis: false
     postBuildScripts:

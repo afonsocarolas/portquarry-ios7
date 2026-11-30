@@ -13,9 +13,7 @@ A running guest is stopped by raising KeyboardInterrupt in this thread.
 import ctypes
 import json
 import os
-import shutil
 import sys
-import tarfile
 import tempfile
 import time
 import traceback
@@ -308,37 +306,6 @@ def run_guest(command, input_fd):
                            open_url=command.get('url'), data_dir=Path(data_dir) if data_dir else None)
 
 
-def firmware_member(member, destination):
-    """Keep entries inside the destination and readable; symbolic links stay as stored."""
-    member = tarfile.tar_filter(member, destination)
-    if member.isdir():
-        member = member.replace(mode=(member.mode or 0) | 0o700, deep=False)
-    elif member.isreg():
-        member = member.replace(mode=(member.mode or 0) | 0o600, deep=False)
-    return member
-
-
-def import_firmware(command):
-    """Unpack a root file system archive made by tools/pack-ios-firmware.py."""
-    archive = Path(command['archive'])
-    target = Path(command['target'])
-    partial = target.with_name(target.name + '.partial')
-    shutil.rmtree(partial, ignore_errors=True)
-    partial.mkdir(parents=True)
-    total = archive.stat().st_size
-    last = 0.0
-    with archive.open('rb') as source, tarfile.open(fileobj=source, mode='r|*') as tar:
-        for member in tar:
-            tar.extract(member, partial, filter=firmware_member)
-            now = time.monotonic()
-            if now - last > 0.25:
-                last = now
-                status('importing', progress=source.tell() / max(total, 1))
-    shutil.rmtree(target, ignore_errors=True)
-    partial.rename(target)
-    status('imported', firmware=str(target))
-
-
 def capture_output(directory):
     """Send Python and guest output to a log file, for checks on devices without a console."""
     Path(directory).mkdir(parents=True, exist_ok=True)
@@ -423,8 +390,6 @@ def main():
                                 if _CAMERA is not None:
                                     _CAMERA(None, 0)  # the camera goes off with the guest that used it
                             status('stopped', code=code)
-                        elif command['action'] == 'import':
-                            import_firmware(command)
                         elif command['action'] == 'install':
                             install_firmware(command)
                     except KeyboardInterrupt:
