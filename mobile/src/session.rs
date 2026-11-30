@@ -13,7 +13,7 @@ pub struct GuestSession {
     foreground: Option<Foreground>,
     _bundles: Vec<TempDir>,
     frames: FrameSource,
-    budget: u64,
+    home: bool,
     returning_home: Option<Instant>,
 }
 
@@ -88,16 +88,6 @@ impl GuestSession {
             session.process.queue_open_url(url)?;
         }
         Ok(session)
-    }
-
-    pub fn open_ipa(
-        firmware_root: &Path,
-        archive: &Path,
-        scratch: &Path,
-        data: &Path,
-        autoplay: bool,
-    ) -> io::Result<Self> {
-        Self::open_application(firmware_root, archive, scratch, data, false, autoplay)
     }
 
     pub fn open_application(
@@ -189,7 +179,7 @@ impl GuestSession {
             foreground: None,
             frames,
             _bundles: bundles,
-            budget: if home { HOME_BUDGET } else { GUEST_BUDGET },
+            home,
             returning_home: None,
         })
     }
@@ -204,7 +194,10 @@ impl GuestSession {
 
     pub fn return_home(&mut self) -> io::Result<bool> {
         let Some(app) = self.foreground.as_mut() else {
-            return Ok(false);
+            if self.home {
+                self.process.press_home_button(None);
+            }
+            return Ok(self.home);
         };
         if app.startup_deadline.is_some() {
             self.process
@@ -220,10 +213,11 @@ impl GuestSession {
     }
 
     pub fn render(&mut self, timeout: Duration) -> io::Result<Option<ScreenFrame>> {
+        let budget = if self.home { HOME_BUDGET } else { GUEST_BUDGET };
         let rendering_app = self.foreground.is_some() && self.returning_home.is_none();
         let output = if let Some(deadline) = self.returning_home {
             let frame = self.process.run_to_uikit_frame(
-                self.budget,
+                budget,
                 timeout,
                 &mut io::sink(),
                 &mut io::sink(),
@@ -298,7 +292,7 @@ impl GuestSession {
             };
             capture(
                 &mut self.process,
-                self.budget,
+                budget,
                 timeout,
                 &mut io::sink(),
                 &mut io::sink(),

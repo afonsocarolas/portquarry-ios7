@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::time::{Duration, Instant};
 
@@ -93,28 +93,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeImport(
 }
 
 #[no_mangle]
-extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpen(
-    mut env: JNIEnv,
-    _: JClass,
-    root: JString,
-    executable: JString,
-    data: JString,
-) {
-    let result = (|| {
-        let root = string(&mut env, &root)?;
-        let executable = string(&mut env, &executable)?;
-        let data = string(&mut env, &data)?;
-        let guest = GuestSession::open(Path::new(&root), Path::new(&executable), Path::new(&data))?;
-        SESSION.with(|session| session.replace(Some(guest)));
-        Ok(())
-    })();
-    if let Err(error) = result {
-        report(&mut env, error);
-    }
-}
-
-#[no_mangle]
-extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenIpa(
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenHome(
     mut env: JNIEnv,
     _: JClass,
     root: JString,
@@ -127,11 +106,11 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenIpa(
         let archive = string(&mut env, &archive)?;
         let scratch = string(&mut env, &scratch)?;
         let data = string(&mut env, &data)?;
-        let guest = GuestSession::open_ipa(
+        let guest = GuestSession::open_home(
             Path::new(&root),
-            Path::new(&archive),
-            Path::new(&scratch),
             Path::new(&data),
+            Path::new(&scratch),
+            &[PathBuf::from(archive)],
             false,
         )?;
         SESSION.with(|session| session.replace(Some(guest)));

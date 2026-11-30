@@ -9,7 +9,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 
 final class QuarryIcon extends Drawable {
-    enum Shape { DEVICE, FOLDER, HOME, SETTINGS, GAME }
+    enum Shape { DEVICE, FOLDER, HOME, SETTINGS }
 
     private final Shape shape;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -39,42 +39,18 @@ final class QuarryIcon extends Drawable {
                 canvas.drawLine(3, 11, 21, 11, paint);
                 break;
             case HOME:
-                line(canvas, 3, 10.5f, 12, 3.5f, 21, 10.5f);
-                line(canvas, 5, 9, 5, 20, 10, 20, 10, 15, 14, 15, 14, 20, 19, 20, 19, 9);
+                canvas.drawRoundRect(5, 5, 19, 19, 3, 3, paint);
                 break;
             case SETTINGS:
-                slider(canvas, 5.5f, 14.5f);
-                slider(canvas, 12, 9.5f);
-                slider(canvas, 18.5f, 14.5f);
-                break;
-            case GAME:
-                Path body = new Path();
-                body.moveTo(8, 7);
-                body.lineTo(16, 7);
-                body.quadTo(20, 7, 21, 11);
-                body.lineTo(22, 15.5f);
-                body.quadTo(22.3f, 19, 19, 18.5f);
-                body.lineTo(15.5f, 15.5f);
-                body.lineTo(8.5f, 15.5f);
-                body.lineTo(5, 18.5f);
-                body.quadTo(1.7f, 19, 2, 15.5f);
-                body.lineTo(3, 11);
-                body.quadTo(4, 7, 8, 7);
-                body.close();
-                canvas.drawPath(body, paint);
-                canvas.drawLine(6, 11.5f, 10, 11.5f, paint);
-                canvas.drawLine(8, 9.5f, 8, 13.5f, paint);
-                canvas.drawPoint(16, 11, paint);
-                canvas.drawPoint(18, 13, paint);
+                canvas.drawCircle(12, 12, 6.5f, paint);
+                canvas.drawCircle(12, 12, 2.5f, paint);
+                for (int tooth = 0; tooth < 8; tooth++) {
+                    canvas.drawLine(12, 2.2f, 12, 5.1f, paint);
+                    canvas.rotate(45, 12, 12);
+                }
                 break;
         }
         canvas.restoreToCount(saved);
-    }
-
-    private void slider(Canvas canvas, float y, float knob) {
-        canvas.drawLine(3, y, knob - 2.2f, y, paint);
-        canvas.drawLine(knob + 2.2f, y, 21, y, paint);
-        canvas.drawCircle(knob, y, 2.2f, paint);
     }
 
     private void line(Canvas canvas, float... points) {
