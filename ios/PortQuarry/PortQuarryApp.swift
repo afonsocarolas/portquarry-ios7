@@ -294,6 +294,17 @@ struct FirmwareControls: View {
                 .textFieldStyle(.roundedBorder)
             Button("Continue") { installer.continueWithManualKey() }
         default:
+            if prominent && busy {
+                // Unpacking: the progress below is all there is to see.
+                EmptyView()
+            } else {
+                choices
+            }
+        }
+    }
+
+    @ViewBuilder private var choices: some View {
+        Group {
             if case .failed(let message) = installer.stage {
                 Text(message).font(.footnote).foregroundStyle(.red)
             }
@@ -357,8 +368,9 @@ struct ScreenView: View {
                     .onEnded { value in touch(value.location, scale: scale, ended: true) })
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             }
-            if session.runsHome, !homeHintDone {
-                Text("Slide to unlock. BuzzBee is on the second Home page.")
+            // Only over SpringBoard itself: an app in front has its own title.
+            if session.runsHome, !homeHintDone, title == "iOS 6" {
+                Text(unlocked ? "BuzzBee is on the second Home page." : "Slide to unlock. BuzzBee is on the second Home page.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
             }
@@ -383,6 +395,9 @@ struct ScreenView: View {
     }
 
     @State private var touching = false
+    @State private var touchStart: (x: Int, y: Int)?
+    /// Set by the first long drag to the right along the bottom of the screen, where the unlock slider is.
+    @State private var unlocked = false
 
     private func touch(_ location: CGPoint, scale: CGFloat, ended: Bool) {
         let x = Int(min(319, max(0, location.x / scale)))
@@ -390,7 +405,10 @@ struct ScreenView: View {
         if ended {
             session.touch("up", x: x, y: y)
             touching = false
+            if let start = touchStart, start.y >= 380, x - start.x >= 150 { unlocked = true }
+            touchStart = nil
         } else {
+            if !touching { touchStart = (x, y) }
             session.touch(touching ? "move" : "down", x: x, y: y)
             touching = true
         }
