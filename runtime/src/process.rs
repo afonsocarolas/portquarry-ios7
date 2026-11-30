@@ -266,6 +266,10 @@ impl Process {
                 );
             }
             mach.declare_services(services, prefix);
+            if firmware.commpage == 0xffff1000 {
+                mach.install_web_bookmarks()
+                    .ok_or_else(|| io::Error::other("cannot register the WebBookmarks service"))?;
+            }
         }
         let mut files = Files::for_firmware(firmware.as_ref(), pid);
         if let Some(firmware) = &firmware {

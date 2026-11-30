@@ -8,6 +8,7 @@ pub(super) const REPLY: u32 = 0x20000000;
 pub(super) const MAGIC: u32 = 0x58504321;
 pub(super) const VERSION: u32 = 3;
 pub(super) const DICTIONARY: u32 = 0xf000;
+const ARRAY: u32 = 0xe000;
 pub(super) const NULL: u32 = 0x1000;
 pub(super) const BOOL: u32 = 0x2000;
 pub(super) const INTEGER: u32 = 0x3000;
@@ -75,7 +76,7 @@ fn cell_length(bytes: &[u8]) -> Option<usize> {
         BOOL => 8,
         INTEGER | 0x4000 | 0x5000 | 0x6000 => 12,
         0xa000 => 20,
-        0x8000 | STRING | 0xe000 | DICTIONARY => {
+        0x8000 | STRING | ARRAY | DICTIONARY => {
             let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
             length.checked_next_multiple_of(4)?.checked_add(8)?
         }
@@ -130,6 +131,18 @@ pub(super) fn integer(value: i64) -> [u8; 12] {
     cell
 }
 
+pub(super) fn array(cells: &[&[u8]]) -> Vec<u8> {
+    let size = 4 + cells.iter().map(|cell| cell.len() as u32).sum::<u32>();
+    let mut body: Vec<_> = [ARRAY, size, cells.len() as u32]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    for cell in cells {
+        body.extend_from_slice(cell);
+    }
+    body
+}
+
 pub(super) fn string(value: &[u8]) -> Vec<u8> {
     let mut cell = Vec::from(STRING.to_le_bytes());
     cell.extend((value.len() as u32 + 1).to_le_bytes());
@@ -160,6 +173,7 @@ impl Mach {
                         .privacy
                         .as_ref()
                         .is_some_and(|service| service.owns(port))
+                    || self.web_bookmarks.as_ref().is_some_and(|service| service.owns(port))
                     || self
                         .workspace
                         .as_ref()

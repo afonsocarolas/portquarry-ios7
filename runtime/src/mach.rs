@@ -15,6 +15,7 @@ mod plist15;
 mod port_notifications;
 mod status_bar;
 mod tcc;
+mod web_bookmarks;
 mod wifi;
 mod workspace;
 mod xpc;
@@ -137,6 +138,7 @@ pub(crate) struct Mach {
     port_notifications: port_notifications::Requests,
     installation: Option<installation::Installation>,
     privacy: Option<tcc::Privacy>,
+    web_bookmarks: Option<web_bookmarks::WebBookmarks>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
     pub(crate) pid: u32,
@@ -177,6 +179,7 @@ impl Mach {
             port_notifications: port_notifications::Requests::default(),
             installation: None,
             privacy: None,
+            web_bookmarks: None,
             workspace: None,
             photo_proxy: None,
             pid: crate::process::PID,
@@ -446,6 +449,9 @@ impl Mach {
         }
         if let Some(privacy) = &mut self.privacy {
             privacy.remove_port(name);
+        }
+        if let Some(bookmarks) = &mut self.web_bookmarks {
+            bookmarks.remove_port(name);
         }
         if let Some(workspace) = &mut self.workspace {
             for (alias, reply) in workspace.remove_port(name) {
@@ -958,6 +964,9 @@ impl Mach {
         thread_state: impl Fn(u32) -> Option<State>,
     ) -> Result<(), u32> {
         let destination = word(request, 8);
+        if self.web_bookmarks.as_ref().is_some_and(|service| service.owns(destination)) {
+            return self.web_bookmarks_message(destination, request);
+        }
         if self
             .photo_proxy
             .as_ref()
