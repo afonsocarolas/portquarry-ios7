@@ -10,7 +10,7 @@ SETTINGS_FRAME ?= build/ios5-settings.png
 SETTINGS_INTERACTION_OUTPUT ?= build/ios6-settings-interaction
 SETTINGS_WIFI_OUTPUT ?= build/ios6-settings-wifi
 APP_FRAME ?= build/ios5-app.png
-PACKAGE_VERSION ?= 0.1.7
+PACKAGE_VERSION ?= 0.1.0
 NETWORK_FLAG = $(if $(filter 1,$(NETWORK)),--network)
 
 # The ARMv7 interpreter in cpu/ replaces Unicorn wherever its Python front end comes first on the path.
