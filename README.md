@@ -2,73 +2,120 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-PortQuarry runs the original iPhone 4 iOS 6.0 userland on modern iPhones, iPads, and Android phones. The same Rust runtime interprets ARMv7 code and provides the Darwin calls used by the original SpringBoard, UIKit, and system apps. Both mobile builds include [BuzzBee](games/buzzbee/README.md), an original game for iOS 6.
+Run the original iPhone 4 iOS 6.0 userland on a modern iPhone, iPad, or Android device. Slide to unlock, launch apps from SpringBoard, and play [BuzzBee](games/buzzbee/README.md), a game written for iOS 6 and included in both builds. The two hosts share a Rust ARMv7 interpreter and Darwin compatibility layer.
+
+[Project website](https://atomsprout.com/portquarry/) · [YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) · [Report an issue](https://github.com/atomsprout/portquarry/issues)
 
 ## Download
 
 | iPhone and iPad | Android |
 | --- | --- |
 | **[Download iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-iOS-arm64-unsigned.ipa)** | **[Download Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-Android-arm64.apk)** |
-| iOS 17 or later on arm64. Sign the IPA before sideloading. | Android 7 or later on arm64. Open the signed APK to install. |
-| [iOS setup](#iphone-and-ipad-setup) | [Android setup](#android-setup) |
+| iOS or iPadOS 17+. Sign the IPA before sideloading. | Android 7+ on arm64. Open the signed APK to install. |
+| [iOS installation steps](#iphone-and-ipad-setup) | [Android installation steps](#android-setup) |
 
-[Release notes and checksums](https://github.com/atomsprout/portquarry/releases/tag/v0.2.5) · [All versions](https://github.com/atomsprout/portquarry/releases) · [Project website](https://atomsprout.com/portquarry/)
+[0.2.5 release notes and checksums](https://github.com/atomsprout/portquarry/releases/tag/v0.2.5) · [All releases](https://github.com/atomsprout/portquarry/releases)
 
 ### iPhone and iPad setup
 
-1. Download the IPA above and sign and sideload it using [Sideloadly](https://sideloadly.io/), [AltStore](https://altstore.io/), or [SideStore](https://sidestore.io/). Follow the tool's prompts for Developer Mode and trust settings.
-2. Open PortQuarry and tap **Download iOS 6.0** to fetch and install the iPhone 4 firmware from Apple. You can also **Copy Link**, open the link in Safari, or use **Choose File** to import firmware you copied to the device.
-3. Slide to unlock and open an app from its icon. Tap the round Home button to return. Swipe left from the first Home page to find BuzzBee.
-
-[Full iOS installation guide](docs/ios-sideload.md)
+Download the IPA and use [Sideloadly](https://sideloadly.io/), [AltStore](https://altstore.io/), or [SideStore](https://sidestore.io/) to sign and install it. Follow your tool's prompts for Developer Mode and signing trust. The [full iOS installation guide](docs/ios-sideload.md) is available in Simplified Chinese.
 
 ### Android setup
 
-1. Download the APK on your phone and open it. If Android prompts you, allow installs from the browser or file manager opening it.
-2. Open PortQuarry and tap **Download iOS 6.0** to fetch and install the iPhone 4 firmware from Apple. **Copy Link** and **Open in Browser** use the same download. Use **Choose File** to import the iPhone 4 GSM **iOS 6.0 (10A403)** IPSW or a PortQuarry firmware archive you copied to the device.
-3. Slide to unlock, tap a stock app, and use the round Home button to return. Swipe left to find BuzzBee. The top-right gear opens PortQuarry Settings.
+Download the APK to your phone and open it. If Android prompts you, allow installs from the browser or file manager that opened the APK.
 
-[Download the IPSW from Apple](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw) · [Firmware key reference](https://theapplewiki.com/wiki/Keys:Sundance_10A403_%28iPhone3,1%29) · [Firmware import and packing](docs/ios-app.md#提供固件和应用)
+### First launch
 
-Firmware is separate from the IPA and APK. Leave about 3.2 GB free for the download and extraction. [Compatibility details](docs/compatibility.md)
+1. Open PortQuarry and tap **Download iOS 6.0**. The app downloads the iPhone 4 GSM firmware, build **10A403**, from Apple and unpacks it on your device. The download is about 930 MB. Keep about 3.2 GB free for setup.
+2. If you've already downloaded the firmware, tap **Choose File** and select the IPSW or a supported PortQuarry firmware archive. **Copy Link** and **Safari** on iOS or **Open in Browser** on Android give you the same [Apple download](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw).
+3. Slide to unlock, tap an app on the Home screen, and press the round Home button to go back. Swipe left from the first page to find BuzzBee. The gear opens PortQuarry's host settings and app shortcuts.
 
-On either platform, open the gear menu and choose **Safari** to load a web address in the original browser. To browse from the Home screen icon, enable **Guest network access** and restart the guest.
+The public IPA and APK ship without Apple firmware. See the [firmware import guide](docs/ios-app.md#提供固件和应用) for archive formats.
 
-## Watch it run
+## What works
 
-The [YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) shows the original lock screen, Settings, Notes, Calculator, and BuzzBee on an iPhone 17 Pro. It was recorded with PortQuarry 0.1.0.
+<p align="center">
+  <img src="docs/ios-device-home.png" width="190" alt="Original iOS 6 Home screen running in PortQuarry on an iPhone 14">
+  <img src="docs/ios-device-settings.png" width="190" alt="Original iOS 6 Settings running in PortQuarry">
+</p>
+
+Physical-device checks cover unlocking, Home-screen navigation, Settings, and BuzzBee on iPhone 14 and Pixel 6. A separate 0.2.2 test opened 24 of 24 stock apps on both phones. Feature coverage varies by app. The [compatibility notes](docs/compatibility.md) record which actions were tested.
+
+Safari loaded `example.com` on both devices. Open **Safari** from the gear menu, or enable **Guest network access** and restart the guest to browse from the Home screen icon. Modern websites can fail in iOS 6 WebKit. Several Apple services and some audio and camera features remain limited.
+
+The [YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) shows the firmware setup, lock screen, Settings, Notes, Calculator, and BuzzBee on an iPhone 17 Pro running PortQuarry 0.1.0.
+
+## Performance
+
+Settings and Home timings on physical phones using iOS 6.0 build 10A403. All times are in seconds.
+
+| Device | Action | 0.2.4 | 0.2.5 |
+| --- | --- | ---: | ---: |
+| Pixel 6 | Tap Settings → first frame | 4.66 | 4.70 |
+| Pixel 6 | Tap Settings, then General → General visible | 10.37 | 8.94 |
+| Pixel 6 | Press Home in Settings → icons visible | 1.85 | 2.39 |
+| iPhone 14 | Tap Settings → first frame | 2.52 | 2.03 |
+| iPhone 14 | Tap Settings, then General → General visible | 5.35 | 4.36 |
+| iPhone 14 | Press Home in Settings → icons visible | 0.97 | 1.01 |
+
+0.2.5 sped up two CoreGraphics bitmap routines and skipped intermediate frames while Settings was busy. Reaching General got faster on both phones. The Pixel 6 still takes about 4.7 seconds to show the first Settings frame. Its Home icons appear about half a second later because PortQuarry waits for SpringBoard to accept input before showing them.
+
+Pixel 6 results are medians of three runs per version and include screenshot capture time. iPhone 14 results are medians of two runs per version timed from guest frames. In a separate clean-install check, the public 0.2.5 APK took about two minutes on a Pixel 6 over Wi-Fi from tapping **Download iOS 6.0** to seeing the lock screen. [Benchmark notes and earlier results](docs/compatibility.md#portquarry-025)
 
 ## Architecture
 
+The SwiftUI and Android hosts share the same Rust session. The Rust runtime loads the original Mach-O executables from the firmware, interprets their ARMv7 code, and supplies the Darwin interfaces they call. The shipped runtime uses no JIT or Python.
+
 ```mermaid
-flowchart TD
-    IOS["iOS host · SwiftUI"] --> Mobile
-    Android["Android host · Java and Android SDK"] --> Mobile
-    Mobile["Shared Rust mobile session<br/>Firmware import, frames and touch"] <--> Runtime
-    Guest["Original iOS 6 userland<br/>dyld, SpringBoard, UIKit and apps"] --> CPU
-    CPU["Rust ARMv7 interpreter · cpu/"] <--> Runtime
-    Runtime["Rust Darwin compatibility · runtime/<br/>BSD, Mach, threads and services"] --> Volume["Writable guest data volume"]
-    Firmware["Read-only iPhone 4 firmware"] --> Guest
+flowchart TB
+    ios["iOS host · SwiftUI"] --> mobile["Shared Rust session · mobile/"]
+    android["Android host · Java"] --> mobile
+    mobile --> runtime["Mach-O loader and Darwin services · runtime/"]
+    runtime <--> cpu["ARMv7 interpreter · cpu/"]
+    firmware["Read-only iPhone 4 firmware<br/>dyld, SpringBoard, UIKit, and apps"] --> runtime
+    runtime <--> data["Writable guest data volume"]
 ```
 
-The interpreter executes ARM and Thumb-2 instructions without a JIT. The firmware's own graphics code draws the guest UI. PortQuarry feeds host touch and camera data to the guest and keeps guest writes in a separate data volume. [Interpreter internals](docs/interpreter.md) · [iOS host and firmware](docs/ios-app.md)
+The foreground guest receives host touches through the Darwin runtime. The original guest frameworks draw the screen, and the host presents the frame returned by the shared session.
 
-## Compatibility and testing
+```mermaid
+sequenceDiagram
+    participant Host as Mobile host
+    participant Session as Rust session
+    participant Runtime as Darwin runtime
+    participant Guest as iOS 6 guest
+    Host->>Session: Forward touch
+    Session->>Runtime: Queue input
+    Runtime->>Guest: Deliver touch
+    Guest-->>Runtime: Update screen
+    Runtime-->>Session: Return frame
+    Session-->>Host: Present frame
+```
 
-- **iPhone 14** · Verified unlocking, opening Settings and returning Home, the original keyboard, Notes, Camera capture, and BuzzBee. A test program also verified OpenAL playback.
-- **Pixel 6** · Verified firmware import, the lock screen, horizontal Home-screen swipes, both Settings entry points, Photos launch, and BuzzBee.
-- AudioQueue, saved SpringBoard sessions, and Android Camera Roll indexing are planned for a later release. [Known compatibility gaps](docs/compatibility.md) · [iOS development tasks](docs/ios-app.md#下一版本待办)
+[Interpreter internals](docs/interpreter.md) · [Mobile host and firmware notes](docs/ios-app.md)
 
-## Build from source
+## Build and test
+
+| Command | Requirements and output |
+| --- | --- |
+| `make ios-ipa` | macOS, Xcode, XcodeGen, and Rust target `aarch64-apple-ios`. Builds an unsigned IPA. |
+| `make android-apk` | JDK, Android SDK Platform 36, Build Tools 36.0.0, NDK 28.1.13356709, and Rust target `aarch64-linux-android`. Builds a test-signed APK by default. |
+| `make test` | Run on macOS with Xcode to build the ARM guest probes and run the Rust test suites. Use `make cpu-test` for the interpreter tests alone. |
+
+Android release artifacts use the release signing key. For Linux Android builds, set `PQ_BUZZBEE_IPA` to a BuzzBee IPA built from the same checkout on macOS.
+
+With the supported firmware already unpacked, run the guest smoke tests on macOS.
 
 ```sh
-make ios-ipa
-make android-apk
-make test
-make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount
-make rust-buzzbee-smoke FIRMWARE_ROOT=/path/to/10A403/mount
+make firmware-ios6-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
-The iOS build requires Xcode, XcodeGen, and the Rust `aarch64-apple-ios` target. The Android build requires a JDK, Android SDK Platform 36, Build Tools 36.0.0, NDK 28.1.13356709, and the Rust `aarch64-linux-android` target. On Linux, set `PQ_BUZZBEE_IPA` to BuzzBee built from the same checkout on macOS. Local Android builds use a test signing key. [iOS build and device checks](docs/ios-app.md#构建) · [Report an issue](https://github.com/atomsprout/portquarry/issues)
+The [source-build and device-test guide](docs/ios-app.md#构建) covers the mobile build and device test commands.
 
-PortQuarry and BuzzBee are available under [Apache License 2.0](LICENSE). [Third-party notices](THIRD-PARTY-NOTICES.txt)
+## Contributing
+
+When [opening a GitHub issue](https://github.com/atomsprout/portquarry/issues), include the PortQuarry version, phone model, host OS version, and steps to reproduce. The gear menu's **Report a Problem** action fills in the device and version. Questions are welcome on [Discord](https://discord.gg/eGzEaP6TzR) and [Telegram](https://t.me/atomsprout).
+
+## License
+
+PortQuarry and BuzzBee are licensed under [Apache 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.txt) for bundled dependencies.
