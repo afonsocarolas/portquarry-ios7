@@ -29,8 +29,7 @@ games/buzzbee/build.sh build/BuzzBee.ipa
 
 来宾环境变量 `BUZZBEE_AUTOPLAY=1` 让蜜蜂自己飞：总是瞄准下一个空隙的下半部分。每过一根柱子，日志里出现一行 `BuzzBee: score N`。测试用它：
 
-- `make buzzbee-smoke FIRMWARE_ROOT=…`：Mac 上从源码构建，自动飞过十根柱子，最后一帧要画出草地；再开一局，由宿主点三下，蜜蜂掉下去后要显示游戏结束。
-- `make rust-buzzbee-smoke FIRMWARE_ROOT=…`：用 Rust 运行时重复同样的飞行、绘图和触摸检查，结果写入 `build/rust-buzzbee/`。
+- `make rust-buzzbee-smoke FIRMWARE_ROOT=…`：自动飞过十根柱子，再检查触摸、绘图和游戏结束画面，结果写入 `build/rust-buzzbee/`。
 - 真机检查的 `buzzbee` 场景（`PQ_AUTORUN=buzzbee PQ_AUTOPLAY=buzzbee`）：单独打开它，要求每秒至少 30 帧、得分到 5。
 
 最高分保存在游戏自己的 `NSUserDefaults` 里。

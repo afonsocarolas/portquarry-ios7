@@ -434,8 +434,7 @@ struct ScreenView: View {
             Button {
                 homeHintDone = true
                 if session.runsHome {
-                    session.button("home", down: true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { session.button("home", down: false) }
+                    session.returnHome()
                 } else {
                     // An app opened by itself has no SpringBoard to go back to: the button opens the Home screen.
                     session.switchTo { session.runHome(network: network, sound: sound) }

@@ -324,7 +324,6 @@ fn environment() -> Result<(String, Map<String, Value>)> {
         [
             ("PQ_CAPTURE".to_owned(), Value::from("1")),
             ("PQ_CAPTURE_TOKEN".to_owned(), Value::from(token)),
-            ("PQ_NATIVE_RUNTIME".to_owned(), Value::from("1")),
         ]
         .into_iter()
         .collect(),

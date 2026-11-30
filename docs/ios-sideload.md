@@ -32,7 +32,7 @@ PortQuarry 不在 App Store 上架，发布的 IPA 没有签名。安装它需�
 
 ```sh
 rustup target add aarch64-apple-ios
-cd ios && xcodegen generate --spec project-native.yml && open PortQuarryNative.xcodeproj
+cd ios && xcodegen generate && open PortQuarry.xcodeproj
 ```
 
 在目标的 `Signing & Capabilities` 里选择自己的团队，把 Bundle Identifier 改成自己的，然后运行到设备。本机已有覆盖该设备的开发描述文件时，也可以不打开 Xcode：

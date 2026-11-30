@@ -15,22 +15,14 @@ case "$FIRMWARE" in
     *) FIRMWARE="$PWD/$FIRMWARE" ;;
 esac
 cd "$REPO/ios"
-if [ "${PQ_IOS_NATIVE_ONLY:-1}" = "1" ]; then
-    SPEC=project-native.yml
-    PROJECT=PortQuarryNative.xcodeproj
-    DERIVED=../build/ios-derived-device-native
-else
-    SPEC=project.yml
-    PROJECT=PortQuarry.xcodeproj
-    DERIVED=../build/ios-derived-device
-fi
-xcodegen generate --spec "$SPEC" >/dev/null
+DERIVED=../build/ios-derived-device-native
+xcodegen generate >/dev/null
 if [ -n "$IOS_MARKETING_VERSION" ]; then
     set -- "MARKETING_VERSION=$IOS_MARKETING_VERSION"
 else
     set --
 fi
-xcodebuild -project "$PROJECT" -scheme PortQuarry -sdk iphoneos -configuration Release \
+xcodebuild -project PortQuarry.xcodeproj -scheme PortQuarry -sdk iphoneos -configuration Release \
     -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" PQ_BUNDLED_FIRMWARE="$FIRMWARE" "$@" build > ../build/ios-device-build.log 2>&1 \
     || { grep -E 'error' ../build/ios-device-build.log | head -20; exit 1; }

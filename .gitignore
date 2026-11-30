@@ -4,4 +4,3 @@ __pycache__/
 /artifacts/
 /.DS_Store
 /ios/PortQuarry.xcodeproj/
-/ios/PortQuarryNative.xcodeproj/

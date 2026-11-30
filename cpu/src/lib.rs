@@ -5,7 +5,6 @@ pub mod cpu;
 pub mod inst;
 pub mod mem;
 pub mod native;
-pub mod shadow;
 pub mod simd;
 pub mod thumb;
 

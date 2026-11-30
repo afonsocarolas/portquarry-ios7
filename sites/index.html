@@ -464,8 +464,8 @@
           <div class="sub" data-lang="zh">系统调用、Mach 端口和少数守护进程由一个小型层应答。其上的一切都是固件自己的代码。</div></div></li>
       <li class="cell"><div class="icon i-blue">≡</div>
         <div class="text"><div class="title"><span data-lang="en">Checked against a reference</span><span data-lang="zh">与参照实现对拍</span></div>
-          <div class="sub" data-lang="en">Every block Unicorn runs can be replayed by the interpreter and compared, register by register and byte by byte.</div>
-          <div class="sub" data-lang="zh">Unicorn 执行的每个代码块都可以由解释器重放，再逐寄存器、逐字节比较。</div></div></li>
+          <div class="sub" data-lang="en">In development, the interpreter replayed Unicorn’s blocks and compared every register and byte.</div>
+          <div class="sub" data-lang="zh">开发时曾用解释器重放 Unicorn 的代码块，逐个比较寄存器和内存字节。</div></div></li>
       <li class="cell"><div class="icon i-grey">◍</div>
         <div class="text"><div class="title"><span data-lang="en">The firmware stays read-only</span><span data-lang="zh">固件保持只读</span></div>
           <div class="sub" data-lang="en">Guest writes land in a separate data volume. The app downloads the firmware from Apple; the project does not distribute it.</div>

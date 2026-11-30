@@ -1,6 +1,5 @@
 //! Guest memory: a flat table of host pointers, one per 4 KiB guest page.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 pub const PAGE_SHIFT: u32 = 12;
@@ -42,7 +41,6 @@ struct Block {
 }
 
 pub type ReadHook = unsafe extern "C" fn(user: *mut core::ffi::c_void, address: u32, size: u32);
-pub type ShadowRead = unsafe fn(user: *mut core::ffi::c_void, address: u32, out: *mut u8, size: u32) -> bool;
 
 pub struct Memory {
     /// `PAGES` entries of `host page pointer | flags`.
@@ -57,10 +55,6 @@ pub struct Memory {
     epoch: *const AtomicU64,
     /// A second core's view: the same pages, owned by the memory it was made from.
     view: bool,
-    /// Shadow mode: reads come from another engine and writes stay in `shadow_writes`.
-    pub shadow_read: Option<ShadowRead>,
-    pub shadow_user: *mut core::ffi::c_void,
-    pub shadow_writes: HashMap<u32, u8>,
     /// While set, every guest write appends the address and the byte it replaced.
     pub write_log: Option<Vec<(u32, u8)>>,
     /// Mapped ranges as `(start, end, protection)`, split like the reference engine splits them.
@@ -130,9 +124,6 @@ impl Memory {
                 hook_user: core::ptr::null_mut(),
                 epoch: Box::into_raw(Box::new(AtomicU64::new(1))),
                 view: false,
-                shadow_read: None,
-                shadow_user: core::ptr::null_mut(),
-                shadow_writes: HashMap::new(),
                 write_log: None,
                 regions: Vec::new(),
                 watches: Vec::new(),
@@ -167,9 +158,6 @@ impl Memory {
             hook_user: core::ptr::null_mut(),
             epoch: self.epoch,
             view: true,
-            shadow_read: None,
-            shadow_user: core::ptr::null_mut(),
-            shadow_writes: HashMap::new(),
             write_log: None,
             regions: Vec::new(),
             watches: Vec::new(),
@@ -462,19 +450,6 @@ impl Memory {
     #[inline(never)]
     fn read_slow(&mut self, address: u32, out: &mut [u8], access: u32) -> Result<(), Fault> {
         let size = out.len() as u32;
-        if let Some(read) = self.shadow_read {
-            if !unsafe { read(self.shadow_user, address, out.as_mut_ptr(), size) } {
-                return Err(Fault { address, access, size, protection: false });
-            }
-            if !self.shadow_writes.is_empty() {
-                for (index, byte) in out.iter_mut().enumerate() {
-                    if let Some(value) = self.shadow_writes.get(&address.wrapping_add(index as u32)) {
-                        *byte = *value;
-                    }
-                }
-            }
-            return Ok(());
-        }
         let need = if access == ACCESS_FETCH { PROT_X } else { PROT_R };
         let last = address.wrapping_add(size - 1);
         let mut watched = false;
@@ -509,12 +484,6 @@ impl Memory {
     #[inline(never)]
     fn write_slow(&mut self, address: u32, data: &[u8]) -> Result<(), Fault> {
         let size = data.len() as u32;
-        if self.shadow_read.is_some() {
-            for (index, byte) in data.iter().enumerate() {
-                self.shadow_writes.insert(address.wrapping_add(index as u32), *byte);
-            }
-            return Ok(());
-        }
         let last = address.wrapping_add(size - 1);
         for page in [address >> PAGE_SHIFT, last >> PAGE_SHIFT] {
             let entry = self.entry(page as usize);

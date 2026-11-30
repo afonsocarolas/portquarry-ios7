@@ -1068,17 +1068,7 @@ impl Cpu {
             Op::Strex => {
                 let address = self.reg(i.rn).wrapping_add(i.imm);
                 let mut status = 1;
-                // A shadow run cannot see the reference monitor, so it assumes success.
-                let shadow = self.mem.shadow_read.is_some();
-                if shadow {
-                    self.st.excl_value = match i.a {
-                        LS_BYTE => self.mem.read8(address)? as u64,
-                        LS_HALF => self.mem.read16(address)? as u64,
-                        LS_DUAL => self.mem.read64(address)?,
-                        _ => self.mem.read32(address)? as u64,
-                    };
-                }
-                if shadow || (self.st.excl_valid && self.st.excl_addr == address) {
+                if self.st.excl_valid && self.st.excl_addr == address {
                     let value = self.reg(i.rm) as u64;
                     let (size, value) = match i.a {
                         LS_BYTE => (1, value & 0xff),

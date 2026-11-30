@@ -57,13 +57,14 @@ The interpreter executes ARM and Thumb-2 instructions without a JIT. The firmwar
 
 - **iPhone 14** · Verified unlocking, opening Settings and returning Home, the original keyboard, Notes, Camera capture, and BuzzBee. A test program also verified OpenAL playback.
 - **Pixel 6** · Verified firmware import, the lock screen, horizontal Home-screen swipes, both Settings entry points, Photos launch, and BuzzBee.
-- AudioQueue, saved SpringBoard sessions, and Android Camera Roll indexing are planned for a later release. Both release packages use Rust. Some desktop tools, tests, and the opt-in iOS compatibility build still use Python. [Known compatibility gaps](docs/compatibility.md) · [iOS migration tasks](docs/ios-app.md#下一版本待办)
+- AudioQueue, saved SpringBoard sessions, and Android Camera Roll indexing are planned for a later release. [Known compatibility gaps](docs/compatibility.md) · [iOS development tasks](docs/ios-app.md#下一版本待办)
 
 ## Build from source
 
 ```sh
 make ios-ipa
 make android-apk
+make test
 make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 make rust-buzzbee-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 ```

@@ -31,7 +31,7 @@ Pixel 6 上各测三次，从点主屏图标到看到原版「设置」的中位
 
 后续继续缩短 Home 切换，补齐 Android 导入自备 IPA 的入口，并改善旧 WebKit 对现代网页的兼容性。
 
-2026-11-28，固件 iPhone3,1 iOS 6.0 (10A403)。「真机」指一台 iPhone 14（iOS 17.3.1），触摸由脚本注入；同一组真机检查 2026-11-29 也在一台 iPhone 17 Pro（iOS 27.0.1）上跑过，除相机（权限提示没有人点）外都通过；「Mac」指用同一套会话代码（`home_session.py`）在 Mac 上跑解释器。清单只记录实际看到的结果，没有试过的功能不写「可用」。
+2026-11-28，固件 iPhone3,1 iOS 6.0 (10A403)。「真机」指一台 iPhone 14（iOS 17.3.1），触摸由脚本注入；同一组真机检查 2026-11-29 也在一台 iPhone 17 Pro（iOS 27.0.1）上跑过，除相机（权限提示没有人点）外都通过。下文的 Mac 和早期 iPhone 测试来自[当时的运行时](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/compatibility.md)。
 
 ## 系统自带应用
 
@@ -74,7 +74,7 @@ Pixel 6 上各测三次，从点主屏图标到看到原版「设置」的中位
 | 固件的 `libsystem_kernel` 能发出的 218 种 BSD 调用里，126 种没有实现 | 补上了应用可能用到的：`getrusage`、`poll`、`pathconf`／`fpathconf`、`fdatasync`、`futimes`、`writev_nocancel`、`getppid`、`getpgrp`、`sigaltstack`、`sigpending`、`getitimer`／`setitimer`、`getdtablesize`、`setrlimit`、`mlock` 等；`fork`、`execve`、`posix_spawn` 像沙盒里的应用一样被拒绝，`wait4` 没有子进程可等。Mach 陷阱补上 `mach_wait_until`、`clock_sleep`、`mach_msg_overwrite` 和四种信号量操作 |
 | 通讯录、照片、日历、提醒事项的隐私授权只给几个写死的应用 | 固件里的程序按自己代码签名里的 `com.apple.private.tcc.allow` 得到授权，和真机一样；导入的应用不能这样给自己授权 |
 
-`tests/check_kernel_calls.py` 和 `tests/check_guest_photo_privacy.py`（都在 `make test` 里）检查这些行为；`make notes-smoke` 检查备忘录能保存。
+当前 Rust 运行时可用 `make test` 运行测试，`make notes-smoke` 验证备忘录能保存并重开。
 
 ## 游戏
 

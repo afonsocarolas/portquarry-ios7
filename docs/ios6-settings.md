@@ -1,5 +1,7 @@
 # iOS 6 设置实测
 
+以下是[旧版运行时的测试记录](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/ios6-settings.md)。当前结果见 [兼容性清单](compatibility.md)。
+
 使用 iPhone 4 GSM 原版 iOS 6.0（10A403）的 `Preferences`。触摸由 PortQuarry 的输入管线送入原版 UIKit，截图来自客体提交的 640 × 960 帧缓冲。墙纸的重启测试使用持久化来宾数据卷，其余测试使用临时数据卷。
 
 | 页面或操作 | 实测结果 |
@@ -9,7 +11,7 @@
 | 勿扰模式 | 原版开关完成关闭、开启、恢复关闭。通知页内能打开勿扰模式的定时、来电和重复来电设置。 |
 | 通知 | 打开后可返回；手动排序和按时间排序选项可见。来宾的 BulletinBoard 服务仍缺失，通知中心列表为空。 |
 | 声音 → 响铃模式振动 | 开关完成打开、关闭、恢复打开。在来宾中观察到 SpringBoard 偏好写入以及振动设定变更通知。 |
-| Wi-Fi | 关闭来宾联网授权时置灰。用 `NETWORK=1` 启动后，实测开关完成开启、关闭、恢复开启，并控制来宾经 Mac 的网络路由。原版网络列表自动显示 `PortQuarry Host`，关 Wi-Fi 时消失、恢复后重现。点选虚拟网络建立关联、物理网络扫描和入网尚未实现。 [联网实测](ios6-network-games.md) · [列表协议与截图验证](ios6-wifi-scan-investigation.md) |
+| Wi-Fi | 关闭来宾联网授权时置灰。用 `NETWORK=1` 启动后，实测开关完成开启、关闭、恢复开启，并控制来宾经 Mac 的网络路由。原版网络列表自动显示 `PortQuarry Host`，关 Wi-Fi 时消失、恢复后重现。点选虚拟网络建立关联、物理网络扫描和入网尚未实现。 [联网实测](ios6-network-games.md) · [列表协议与截图验证](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/ios6-wifi-scan-investigation.md) |
 | 蓝牙与蜂窝数据 | 蓝牙行显示不可用。当前 iPhone 4 来宾配置未显示蜂窝数据行。 |
 | 通用 → VPN → 添加 VPN 配置 | 原版表单提供 L2TP、PPTP、IPSec；可取消并回到 VPN 页。此次未保存配置或连接隧道。 |
 | 通用 → 软件更新 | 补齐原版 JavaScriptCore 用到的 ARM 指令缓存失效调用后，能显示「正在检查更新」。此次未验证联网查询或安装。 |
@@ -24,10 +26,4 @@
 
 iOS 6 的「设置」现在默认启动原版 `checkpointd` 和 `assetsd`，用于图库权限和墙纸选择。首次进入墙纸列表需要初始化图库并读取固件自带缩略图，可能等待几十秒。
 
-在同一挂载固件复跑「勿扰模式」自动回归：
-
-```sh
-make settings-interaction-smoke FIRMWARE_ROOT=/path/to/10A403/mount
-```
-
-该回归把切换前、开启和还原后的截图保存到 `build/ios6-settings-interaction/`。完整固件检查 `make firmware-ios6-smoke` 也会运行它。
+当前 Rust 运行时的设置触摸检查为 `make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount`。

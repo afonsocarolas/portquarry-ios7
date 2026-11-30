@@ -23,18 +23,8 @@ final class GuestSession: ObservableObject {
     @Published private(set) var firmware: URL?
     @Published var shortcutError: String?
 
-    private var commandPipe = Pipe()
-    private var inputPipe = Pipe()
     private var started = false
-    private var legacyStarted = false
     private var rustGuest: RustGuest?
-    private var nativeRuntime: Bool {
-#if PORTQUARRY_NATIVE_ONLY
-        true
-#else
-        ProcessInfo.processInfo.environment["PQ_NATIVE_RUNTIME"] == "1"
-#endif
-    }
     private let frameLock = NSLock()
     private let displayColorSpace = CGColorSpaceCreateDeviceRGB()
     private var pendingFrame: CGImage?
@@ -66,50 +56,16 @@ final class GuestSession: ObservableObject {
               let identifier = UUID(uuidString: value) else { return nil }
         return firmwareGeneration(identifier)
     }
-    var dataDirectory: URL { support.appendingPathComponent("Devices/ios6", isDirectory: true) }
+    private var legacyDataDirectory: URL { support.appendingPathComponent("Devices/ios6", isDirectory: true) }
     private var rustDataDirectory: URL { support.appendingPathComponent("RustDevice-ios6", isDirectory: true) }
-    /// Where SpringBoard is saved when the app goes to the background, so that the next launch goes
-    /// on from there instead of starting it again. The system may remove it; then it starts as usual.
-    var savedHome: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Home/springboard.saved")
-    }
-    private var homeCanBeSaved = false
-    /// Whether the guest that runs or last ran is the Home screen session, rather than one app by itself.
     private(set) var runsHome = false
-    private var awayTask = UIBackgroundTaskIdentifier.invalid
 
-    private var awayWork: DispatchWorkItem?
-
-    /// The app has left the screen. If it stays away for `delay` seconds, the Home screen session
-    /// closes the guest's apps, saves SpringBoard and stands still; coming back sooner changes nothing.
-    func putAway(after delay: TimeInterval = 10) {
+    func putAway() {
         rustGuest?.setActive(false)
-        guard homeCanBeSaved, case .running = phase, awayTask == .invalid else { return }
-        awayTask = UIApplication.shared.beginBackgroundTask(withName: "Save the Home screen") { [weak self] in
-            self?.endAwayTask()
-        }
-        let work = DispatchWorkItem { [weak self] in
-            self?.inputPipe.fileHandleForWriting.write("hibernate\n".data(using: .utf8)!)
-        }
-        awayWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// The app is back: the guest runs on, and what was saved no longer describes it.
     func takeUp() {
         rustGuest?.setActive(true)
-        guard homeCanBeSaved else { return }
-        awayWork?.cancel()
-        awayWork = nil
-        inputPipe.fileHandleForWriting.write("thaw\n".data(using: .utf8)!)
-        endAwayTask()
-    }
-
-    private func endAwayTask() {
-        guard awayTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(awayTask)
-        awayTask = .invalid
     }
 
     func start() {
@@ -132,36 +88,6 @@ final class GuestSession: ObservableObject {
         }
         phase = .idle
     }
-
-#if !PORTQUARRY_NATIVE_ONLY
-    private func startLegacyRuntime() {
-        guard !legacyStarted else { return }
-        legacyStarted = true
-
-        let resources = Bundle.main.resourcePath!
-        let library = Bundle.main.privateFrameworksPath! + "/pqcpu.framework/pqcpu"
-        setenv("PQCPU_LIBRARY", library, 1)
-        setenv("PQ_COMMAND_FD", String(commandPipe.fileHandleForReading.fileDescriptor), 1)
-        setenv("PQ_INPUT_FD", String(inputPipe.fileHandleForReading.fileDescriptor), 1)
-        setenv("PQ_INPUT_WRITE_FD", String(inputPipe.fileHandleForWriting.fileDescriptor), 1)
-        setenv("PQ_FRAME_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallback, to: Int.self))), 1)
-        setenv("PQ_FRAME_GL_CALLBACK", String(UInt(bitPattern: unsafeBitCast(frameCallbackGL, to: Int.self))), 1)
-        setenv("PQ_CAMERA_CALLBACK", String(UInt(bitPattern: unsafeBitCast(cameraCallback, to: Int.self))), 1)
-        setenv("PQ_STATUS_CALLBACK", String(UInt(bitPattern: unsafeBitCast(statusCallback, to: Int.self))), 1)
-        if ProcessInfo.processInfo.environment["PQ_CAPTURE"] != nil {
-            setenv("PQ_CAPTURE", diagnosticsDirectory.path, 1)
-        }
-
-        let thread = Thread {
-            let code = pq_python_run(resources + "/python", resources + "/app", "ios_main")
-            DispatchQueue.main.async { GuestSession.shared.phase = .failed("Python exited with status \(code)") }
-        }
-        thread.name = "PortQuarry guest"
-        thread.stackSize = 64 << 20
-        thread.qualityOfService = .userInteractive
-        thread.start()
-    }
-#endif
 
     var diagnosticsDirectory: URL { documents.appendingPathComponent("Diagnostics", isDirectory: true) }
 
@@ -371,13 +297,11 @@ final class GuestSession: ObservableObject {
                     touch("up", values[2], values[3])
                 case "away":
                     // As when the app goes to the background and comes back: away, then back.
-                    DispatchQueue.main.sync { self.putAway(after: 0) }
+                    DispatchQueue.main.sync { self.putAway() }
                 case "back":
                     DispatchQueue.main.sync { self.takeUp() }
                 case "home":
-                    self.button("home", down: true)
-                    Thread.sleep(forTimeInterval: 0.09)
-                    self.button("home", down: false)
+                    self.returnHome()
                 default:
                     break
                 }
@@ -445,67 +369,26 @@ final class GuestSession: ObservableObject {
         includedGames.contains(application)
     }
 
-    private func send(_ command: [String: Any]) {
-#if PORTQUARRY_NATIVE_ONLY
-        phase = .failed("This application requires the legacy guest runtime.")
-#else
-        guard var data = try? JSONSerialization.data(withJSONObject: command) else { return }
-        data.append(0x0a)
-        startLegacyRuntime()
-        commandPipe.fileHandleForWriting.write(data)
-#endif
-    }
-
     /// The original lock screen and Home screen; apps open from their icons.
     func runHome(network: Bool, sound: Bool) {
         guard let firmware else { return }
         image = nil
         runsHome = true
-        let environment = ProcessInfo.processInfo.environment
-        if nativeRuntime || environment["PQ_NATIVE_HOME"] == "1" {
-            homeCanBeSaved = false
-            runRustGuest(firmware, source: .home(applications, network: network), title: "iOS 6", sound: sound)
-            return
-        }
-        var command: [String: Any] = ["action": "run", "home": true, "title": "iOS 6", "firmware": firmware.path,
-                                      "network": network, "sound": sound, "apps": applications.map(\.path),
-                                      "data_dir": dataDirectory.path]
-        // Automated runs start SpringBoard from the beginning unless they ask for the saved one.
-        let automated = environment["PQ_AUTORUN"] != nil || environment["PQ_SCRIPT"] != nil
-        homeCanBeSaved = !automated || environment["PQ_SAVED_HOME"] != nil
-        if homeCanBeSaved {
-            try? FileManager.default.createDirectory(at: savedHome.deletingLastPathComponent(), withIntermediateDirectories: true)
-            command["hibernation"] = savedHome.path
-        }
-        send(command)
+        runRustGuest(firmware, source: .home(applications, network: network), title: "iOS 6", sound: sound)
     }
 
     func runSettings(network: Bool) {
         guard let firmware else { return }
         image = nil
         runsHome = false
-        if nativeRuntime || ProcessInfo.processInfo.environment["PQ_NATIVE_SETTINGS"] == "1" {
-            runRustGuest(firmware, source: .executable("/Applications/Preferences.app/Preferences", network: network), title: "Settings")
-            return
-        }
-        send(["action": "run", "title": "Settings", "firmware": firmware.path, "network": network,
-              "data_dir": dataDirectory.path])
+        runRustGuest(firmware, source: .executable("/Applications/Preferences.app/Preferences", network: network), title: "Settings")
     }
 
     func runSystemApp(_ identifier: String, title: String, network: Bool, url: String? = nil) {
         guard let firmware else { return }
         image = nil
         runsHome = false
-        let nativeSafari = identifier == "com.apple.mobilesafari" && network
-            && ProcessInfo.processInfo.environment["PQ_NATIVE_SAFARI"] == "1"
-        if nativeRuntime || nativeSafari {
-            runRustGuest(firmware, source: .systemApp(identifier, network: network, url: url), title: title)
-            return
-        }
-        var command: [String: Any] = ["action": "run", "title": title, "firmware": firmware.path, "system_app": identifier,
-                                      "network": network, "data_dir": dataDirectory.path]
-        if let url { command["url"] = url }
-        send(command)
+        runRustGuest(firmware, source: .systemApp(identifier, network: network, url: url), title: title)
     }
 
     func openSystemShortcut(_ identifier: String, title: String, network: Bool, url: String? = nil) {
@@ -524,16 +407,10 @@ final class GuestSession: ObservableObject {
         guard let firmware else { return }
         image = nil
         runsHome = false
-        let environment = ProcessInfo.processInfo.environment
         let isBuzzBee = url.lastPathComponent == "BuzzBee.ipa" && isIncluded(url)
         let title = url.deletingPathExtension().lastPathComponent
-        if nativeRuntime || (isBuzzBee && environment["PQ_NATIVE_BUZZBEE"] == "1") {
-            let autoplay = isBuzzBee && environment["PQ_AUTOPLAY"] == "buzzbee"
-            runRustGuest(firmware, source: .application(url, network: network, autoplay: autoplay, continuous: isBuzzBee), title: title, sound: sound)
-            return
-        }
-        send(["action": "run", "title": title, "firmware": firmware.path,
-              "app": url.path, "network": network, "sound": sound, "data_dir": dataDirectory.path])
+        let autoplay = isBuzzBee && ProcessInfo.processInfo.environment["PQ_AUTOPLAY"] == "buzzbee"
+        runRustGuest(firmware, source: .application(url, network: network, autoplay: autoplay, continuous: isBuzzBee), title: title, sound: sound)
     }
 
     private func runRustGuest(_ firmware: URL, source: RustGuest.Source, title: String, sound: Bool = false) {
@@ -543,7 +420,7 @@ final class GuestSession: ObservableObject {
         }
         rustGuest = guest
         phase = .running(title)
-        guest.start(firmware: firmware, data: rustDataDirectory, legacyData: dataDirectory, source: source) { [weak self] error in
+        guest.start(firmware: firmware, data: rustDataDirectory, legacyData: legacyDataDirectory, source: source) { [weak self] error in
             guard let self else { return }
             self.rustGuest = nil
             let start = self.pendingStart
@@ -652,13 +529,7 @@ final class GuestSession: ObservableObject {
     }
 
     func stop() {
-        if let rustGuest {
-            rustGuest.stop()
-            return
-        }
-#if !PORTQUARRY_NATIVE_ONLY
-        if legacyStarted { pq_python_interrupt() }
-#endif
+        rustGuest?.stop()
     }
 
     private var pendingStart: (() -> Void)?
@@ -675,42 +546,11 @@ final class GuestSession: ObservableObject {
     }
 
     func touch(_ phase: String, x: Int, y: Int, at eventTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        if let rustGuest {
-            rustGuest.touch(phase, x: x, y: y, at: eventTime)
-            return
-        }
-        guard legacyStarted else { return }
-        inputPipe.fileHandleForWriting.write("touch \(phase) \(x) \(y)\n".data(using: .utf8)!)
+        rustGuest?.touch(phase, x: x, y: y, at: eventTime)
     }
 
-    func button(_ name: String, down: Bool) {
-        if let rustGuest {
-            if name == "home", down { rustGuest.returnHome() }
-            return
-        }
-        guard legacyStarted else { return }
-        inputPipe.fileHandleForWriting.write("\(name) \(down ? "down" : "up")\n".data(using: .utf8)!)
-    }
-
-    // Called on a guest thread. `redFirst` is the byte order of an OpenGL readback, which also
-    // arrives with its last row first.
-    fileprivate func receiveFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int, stride: Int,
-                                  redFirst: Bool = false, bottomUp: Bool = false) {
-        var data: Data
-        if bottomUp {
-            data = Data(count: stride * height)
-            data.withUnsafeMutableBytes { target in
-                for row in 0..<height {
-                    memcpy(target.baseAddress! + row * stride, pixels + (height - 1 - row) * stride, stride)
-                }
-            }
-        } else {
-            data = Data(bytes: pixels, count: stride * height)
-        }
-        let layout = redFirst ? CGImageAlphaInfo.noneSkipLast.rawValue
-            : CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        guard let provider = CGDataProvider(data: data as CFData) else { return }
-        submitFrame(provider, width: width, height: height, stride: stride, layout: layout)
+    func returnHome() {
+        rustGuest?.returnHome()
     }
 
     private func receiveRustFrame(_ pixels: UnsafeRawPointer, width: Int, height: Int, owner: UnsafeMutableRawPointer) {
@@ -721,10 +561,6 @@ final class GuestSession: ObservableObject {
             return
         }
         let layout = CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        submitFrame(provider, width: width, height: height, stride: stride, layout: layout)
-    }
-
-    private func submitFrame(_ provider: CGDataProvider, width: Int, height: Int, stride: Int, layout: UInt32) {
         guard let frame = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: stride,
                                   space: displayColorSpace, bitmapInfo: CGBitmapInfo(rawValue: layout),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
@@ -752,56 +588,4 @@ final class GuestSession: ObservableObject {
             }
         }
     }
-
-    // Called on the guest thread.
-    fileprivate func receiveStatus(_ json: Data) {
-        guard let fields = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
-              let state = fields["state"] as? String else { return }
-        DispatchQueue.main.async {
-            switch state {
-            case "saved":
-                self.endAwayTask()
-            case "ready", "stopped":
-                self.homeCanBeSaved = false
-                self.endAwayTask()
-                let start = self.pendingStart
-                self.pendingStart = nil
-                self.phase = .idle
-                start?()
-            case "running":
-                self.phase = .running(fields["title"] as? String ?? "Guest")
-            case "failed":
-                self.releaseArchive()
-                self.pendingStart = nil
-                self.phase = .failed(fields["message"] as? String ?? "The guest stopped.")
-            default:
-                break
-            }
-        }
-    }
-}
-
-/// Fills `target` with a new camera frame and returns 1, or returns 0. A null target stops the camera.
-private let cameraCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32 = { target, capacity in
-    guard let target else {
-        CameraFeed.shared.stop()
-        return 0
-    }
-    return CameraFeed.shared.copy(into: target, capacity: Int(capacity)) ? 1 : 0
-}
-
-private let frameCallbackGL: @convention(c) (UnsafeRawPointer?, Int32, Int32, Int32, Int32) -> Void = { pixels, width, height, stride, flags in
-    guard let pixels else { return }
-    GuestSession.shared.receiveFrame(pixels, width: Int(width), height: Int(height), stride: Int(stride),
-                                     redFirst: flags & 1 != 0, bottomUp: flags & 2 != 0)
-}
-
-private let frameCallback: @convention(c) (UnsafeRawPointer?, Int32, Int32, Int32) -> Void = { pixels, width, height, stride in
-    guard let pixels else { return }
-    GuestSession.shared.receiveFrame(pixels, width: Int(width), height: Int(height), stride: Int(stride))
-}
-
-private let statusCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { text in
-    guard let text else { return }
-    GuestSession.shared.receiveStatus(Data(bytes: text, count: strlen(text)))
 }

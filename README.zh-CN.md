@@ -57,13 +57,14 @@ flowchart TD
 
 - **iPhone 14** · 已验证解锁、打开设置并返回主屏、原版键盘、备忘录、拍照和 BuzzBee。另用 ARM 测试程序验证了 OpenAL 播放。
 - **Pixel 6** · 已验证固件导入、锁屏、主屏左右翻页、两个设置入口、打开照片和 BuzzBee。
-- 后续版本将补充 AudioQueue、主屏休眠恢复，以及 Android 相机胶卷登记。两个发布包使用 Rust。部分桌面工具、测试和可选 iOS 兼容构建仍使用 Python。 [已知兼容性缺口](docs/compatibility.md) · [iOS 迁移待办](docs/ios-app.md#下一版本待办)
+- 后续版本将补充 AudioQueue、主屏休眠恢复，以及 Android 相机胶卷登记。 [已知兼容性缺口](docs/compatibility.md) · [iOS 开发待办](docs/ios-app.md#下一版本待办)
 
 ## 从源码构建
 
 ```sh
 make ios-ipa
 make android-apk
+make test
 make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 make rust-buzzbee-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 ```
