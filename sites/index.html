@@ -316,23 +316,23 @@
   <div>
     <div class="phone">
       <div class="screen" id="screen" aria-live="polite">
-        <img src="assets/home.png" class="on" alt="Original iOS 6 Home screen"
+        <img src="assets/home.webp" class="on" alt="Original iOS 6 Home screen"
              data-en="The original Home screen, on an iPhone 14" data-zh="原版主屏，运行在 iPhone 14 上">
-        <img src="assets/lock.png" alt="Original iOS 6 lock screen"
+        <img data-src="assets/lock.webp" alt="Original iOS 6 lock screen"
              data-en="Slide to unlock" data-zh="滑动来解锁">
-        <img src="assets/settings.png" alt="Original iOS 6 Settings"
+        <img data-src="assets/settings.webp" alt="Original iOS 6 Settings"
              data-en="Settings, opened from its icon" data-zh="从图标打开的「设置」">
-        <img src="assets/general.png" alt="Settings, General page"
+        <img data-src="assets/general.webp" alt="Settings, General page"
              data-en="General, reached by a touch" data-zh="触摸进入「通用」">
-        <img src="assets/photos.png" alt="Original iOS 6 Photos"
+        <img data-src="assets/photos.webp" alt="Original iOS 6 Photos"
              data-en="Photos, with its own library service" data-zh="「照片」，由原版图库服务支持">
-        <img src="assets/home-games.png" alt="Second Home page with an imported game"
+        <img data-src="assets/home-games.webp" alt="Second Home page with an imported game"
              data-en="An imported game on the second page" data-zh="导入的游戏在第二页">
-        <img src="assets/flappy-menu.png" alt="Flappy Bird title screen"
+        <img data-src="assets/flappy-menu.webp" alt="Flappy Bird title screen"
              data-en="Flappy Bird 1.2 at 60 frames a second" data-zh="Flappy Bird 1.2，每秒 60 帧">
-        <img src="assets/flappy-ready.png" alt="Flappy Bird, Get Ready"
+        <img data-src="assets/flappy-ready.webp" alt="Flappy Bird, Get Ready"
              data-en="Get Ready" data-zh="Get Ready">
-        <img src="assets/flappy-over.png" alt="Flappy Bird, Game Over"
+        <img data-src="assets/flappy-over.webp" alt="Flappy Bird, Game Over"
              data-en="Game Over, as expected" data-zh="不出所料，Game Over">
       </div>
       <button class="home" id="home" type="button" aria-label="Next screen"></button>
@@ -525,23 +525,48 @@ make ios-ipa android-apk
   var language = document.getElementById('language');
   var images = Array.prototype.slice.call(document.querySelectorAll('#screen img'));
   var caption = document.getElementById('caption');
+  var reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   var index = 0;
+  var next = 1;
   var timer = null;
+  var pending = null;
+  var advancing = false;
 
   function describe() {
     caption.textContent = images[index].getAttribute(root.classList.contains('zh') ? 'data-zh' : 'data-en');
   }
-  function show(next) {
-    images[index].classList.remove('on');
-    index = (next + images.length) % images.length;
-    images[index].classList.add('on');
-    describe();
+  function preloadNext() {
+    if (!pending) {
+      var image = images[next];
+      if (!image.hasAttribute('src')) image.src = image.dataset.src;
+      pending = image.decode().then(function () { return true; }, function () { return false; });
+    }
+    return pending;
   }
   function schedule() {
-    clearInterval(timer);
-    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      timer = setInterval(function () { show(index + 1); }, 3200);
-    }
+    clearTimeout(timer);
+    if (advancing || reducedMotion.matches) return;
+    preloadNext();
+    timer = setTimeout(advance, 3200);
+  }
+  function advance() {
+    if (advancing) return;
+    clearTimeout(timer);
+    advancing = true;
+    preloadNext().then(function (ready) {
+      if (ready) {
+        images[index].classList.remove('on');
+        index = next;
+        images[index].classList.add('on');
+        describe();
+      } else if (images[next].dataset.src) {
+        images[next].removeAttribute('src');
+      }
+      next = (next + 1) % images.length;
+      pending = null;
+      advancing = false;
+      schedule();
+    });
   }
   function setLanguage(chinese) {
     root.classList.toggle('zh', chinese);
@@ -551,9 +576,9 @@ make ios-ipa android-apk
     describe();
   }
   language.addEventListener('click', function () { setLanguage(!root.classList.contains('zh')); });
-  document.getElementById('home').addEventListener('click', function () { show(index + 1); schedule(); });
+  document.getElementById('home').addEventListener('click', advance);
   setLanguage(false);
-  schedule();
+  images[0].decode().then(schedule, schedule);
 })();
 </script>
 </body>
