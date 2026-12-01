@@ -108,7 +108,7 @@
   }
   .star-link:active { background: #252c36; }
   .star-icon { font-size: 17px; color: #ffda82; }
-  .download[id], .group-header[id] { scroll-margin-top: 58px; }
+  .download[id], .group-header[id], .demo-card[id] { scroll-margin-top: 58px; }
 
   /* A period handset drawn in CSS around a real frame from the guest */
   .phone {
@@ -220,14 +220,33 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.4);
   }
 
-  .demo-link { margin-bottom: 12px; }
-  .demo-link .cell { text-decoration: none; }
-  .demo-link .cell:focus-visible { outline: 2px solid var(--detail); outline-offset: -3px; }
-  .demo-link .title { color: var(--detail); text-decoration: underline; }
-  .demo-link .sub { display: block; }
-
-  .film { padding: 14px; text-align: center; background: #1b1c1f; border-color: #0c0d0f; }
-  .film iframe { width: 100%; max-width: 300px; aspect-ratio: 9 / 16; border: 0; border-radius: 8px; background: #000; display: block; margin: 0 auto; }
+  .demo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 620px) { .demo-grid { grid-template-columns: minmax(0, 1fr); } }
+  .demo-card { display: flex; flex-direction: column; }
+  .demo-title { margin: 0; padding: 12px 14px; font-size: 17px; }
+  .demo-title span { margin-left: 5px; color: #515867; font-size: 14px; font-weight: normal; }
+  .demo-media { padding: 12px; background: #1b1c1f; }
+  .demo-preview, .demo-media iframe {
+    position: relative; display: block; width: 100%; max-width: 272px; aspect-ratio: 9 / 16;
+    margin: 0 auto; overflow: hidden; border: 0; border-radius: 8px; background: #000;
+  }
+  .demo-preview { text-decoration: none; }
+  .demo-preview:focus-visible { outline: 3px solid #8ab1ff; outline-offset: 3px; }
+  .demo-preview img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .demo-play {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    display: flex; align-items: center; gap: 8px; padding: 12px 14px;
+    border: 1px solid rgba(255,255,255,.44); border-radius: 8px;
+    background: rgba(13,18,29,.91); color: #fff;
+    font-size: 14px; font-weight: bold; white-space: nowrap;
+  }
+  .demo-preview:hover .demo-play { background: #253755; }
+  .demo-details { display: flex; flex-direction: column; flex: 1; padding: 10px 14px 2px; }
+  .demo-details p { margin: 0; color: #515867; font-size: 14px; line-height: 1.45; }
+  .demo-details a {
+    display: inline-flex; align-items: center; align-self: start; min-height: 44px;
+    margin-top: auto; color: var(--detail); font-size: 14px;
+  }
 
   .architecture { margin: 0 0 12px; }
   .architecture a, .architecture img { display: block; }
@@ -321,7 +340,7 @@
     </div>
     <div class="hero-links">
       <a class="star-link" href="https://github.com/atomsprout/portquarry"><span class="star-icon" aria-hidden="true">★</span><span data-lang="en">Star on GitHub</span><span data-lang="zh">去 GitHub 点 Star</span></a>
-      <a href="#demos"><span data-lang="en">Watch the Android demo</span><span data-lang="zh">观看安卓演示</span></a>
+      <a href="#android-demo"><span data-lang="en">Watch the Android demo</span><span data-lang="zh">观看安卓演示</span></a>
       <a href="https://github.com/atomsprout/portquarry/releases"><span data-lang="en">Release notes and checksums</span><span data-lang="zh">发布说明与校验值</span></a>
     </div>
   </div>
@@ -358,22 +377,38 @@
   <div class="wrap">
 
     <div class="group-header" id="demos"><span data-lang="en">Watch it run</span><span data-lang="zh">看它运行</span></div>
-    <div class="group demo-link">
-      <a class="cell" href="https://www.youtube.com/shorts/O1Oxu7FRfY8">
-        <span class="icon i-red" aria-hidden="true">▶</span>
-        <span class="text">
-          <span class="title" data-lang="en">Android demo on a Pixel 6</span><span class="title" data-lang="zh">Pixel 6 安卓演示</span>
-          <span class="sub" data-lang="en">First launch, unlocking, Notes, Settings, and BuzzBee. Watch on YouTube.</span>
-          <span class="sub" data-lang="zh">在 YouTube 上观看首次启动、滑动解锁、备忘录、设置和 BuzzBee。</span>
-        </span>
-      </a>
+    <div class="demo-grid">
+      <article class="group demo-card">
+        <h3 class="demo-title">iOS <span>iPhone 17 Pro</span></h3>
+        <div class="demo-media">
+          <a class="demo-preview" href="https://youtube.com/shorts/G2QIQL0eIkU"
+             data-video="G2QIQL0eIkU" data-title="PortQuarry on an iPhone 17 Pro">
+            <img src="assets/demo-ios.webp" width="540" height="960" loading="lazy" decoding="async" alt="">
+            <span class="demo-play"><span aria-hidden="true">▶</span><span data-lang="en">Play iOS demo</span><span data-lang="zh">播放 iOS 演示</span></span>
+          </a>
+        </div>
+        <div class="demo-details">
+          <p data-lang="en">Firmware setup, the original lock screen, Notes, Settings, Calculator, and BuzzBee. The download is shown at 8× speed.</p>
+          <p data-lang="zh">固件安装、原版锁屏、备忘录、设置、计算器和 BuzzBee。固件下载以 8 倍速播放。</p>
+          <a href="https://youtube.com/shorts/G2QIQL0eIkU"><span data-lang="en">Watch iOS demo on YouTube</span><span data-lang="zh">在 YouTube 上观看 iOS 演示</span></a>
+        </div>
+      </article>
+      <article class="group demo-card" id="android-demo">
+        <h3 class="demo-title">Android <span>Pixel 6</span></h3>
+        <div class="demo-media">
+          <a class="demo-preview" href="https://www.youtube.com/shorts/O1Oxu7FRfY8"
+             data-video="O1Oxu7FRfY8" data-title="PortQuarry on a Pixel 6">
+            <img src="assets/demo-android.webp" width="540" height="960" loading="lazy" decoding="async" alt="">
+            <span class="demo-play"><span aria-hidden="true">▶</span><span data-lang="en">Play Android demo</span><span data-lang="zh">播放安卓演示</span></span>
+          </a>
+        </div>
+        <div class="demo-details">
+          <p data-lang="en">First launch, unlocking, Notes, Settings, and BuzzBee on a Pixel 6.</p>
+          <p data-lang="zh">Pixel 6 上的首次启动、滑动解锁、备忘录、设置和 BuzzBee。</p>
+          <a href="https://www.youtube.com/shorts/O1Oxu7FRfY8"><span data-lang="en">Watch Android demo on YouTube</span><span data-lang="zh">在 YouTube 上观看安卓演示</span></a>
+        </div>
+      </article>
     </div>
-    <div class="group film">
-      <iframe src="https://www.youtube-nocookie.com/embed/G2QIQL0eIkU" title="PortQuarry demo on an iPhone 17 Pro" loading="lazy"
-              allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
-    </div>
-    <div class="group-footer" data-lang="en">An early demo on an iPhone 17 Pro. It shows a fresh install, the original lock screen, Settings, Notes, BuzzBee, and Calculator. The firmware download is sped up 8× in the video. <a href="https://youtube.com/shorts/G2QIQL0eIkU">Watch on YouTube</a></div>
-    <div class="group-footer" data-lang="zh">在 iPhone 17 Pro 上录制的早期演示，展示首次安装、原版锁屏、设置、备忘录、BuzzBee 和计算器。视频里的固件下载以 8 倍速播放。<a href="https://youtube.com/shorts/G2QIQL0eIkU">在 YouTube 上观看</a></div>
 
     <div class="group-header"><span data-lang="en">Settings benchmarks</span><span data-lang="zh">设置性能实测</span></div>
     <div class="group figures">
@@ -605,6 +640,21 @@ make ios-ipa android-apk
     language.setAttribute('aria-label', chinese ? '切换至英文' : 'Switch to Simplified Chinese');
     describe();
   }
+  document.querySelectorAll('.demo-preview').forEach(function (preview) {
+    preview.addEventListener('click', function (event) {
+      if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      event.preventDefault();
+
+      var player = document.createElement('iframe');
+      player.title = preview.dataset.title;
+      player.src = 'https://www.youtube-nocookie.com/embed/' + preview.dataset.video + '?autoplay=1&playsinline=1';
+      player.allow = 'autoplay; encrypted-media; gyroscope; picture-in-picture; fullscreen';
+      player.allowFullscreen = true;
+      player.referrerPolicy = 'strict-origin-when-cross-origin';
+      preview.replaceWith(player);
+      player.focus();
+    });
+  });
   language.addEventListener('click', function () { setLanguage(!root.classList.contains('zh')); });
   document.getElementById('home').addEventListener('click', advance);
   setLanguage(false);
