@@ -122,11 +122,13 @@ final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDel
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard task === downloadTask else { return }
         let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : Self.downloadSize
         stage = .downloading(Double(totalBytesWritten) / Double(total))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard task === downloadTask else { return }
         try? FileManager.default.removeItem(at: package)
         do {
             try FileManager.default.moveItem(at: location, to: package)
@@ -137,15 +139,21 @@ final class FirmwareInstaller: NSObject, ObservableObject, URLSessionDownloadDel
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard self.task === task else { return }
         self.task = nil
         if let error = error as NSError? {
-            if error.code == NSURLErrorCancelled { return }
+            if error.code == NSURLErrorCancelled {
+                stage = .idle
+                return
+            }
             if let resume = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data {
                 try? resume.write(to: resumeFile)
             }
             stage = .failed(error.localizedDescription)
         } else if FileManager.default.fileExists(atPath: package.path) {
             install(package: package, removeWhenDone: true)
+        } else if case .downloading = stage {
+            stage = .failed("The downloaded firmware file is unavailable. Try downloading again.")
         }
     }
 }

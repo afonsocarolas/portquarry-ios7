@@ -226,6 +226,7 @@ public final class MainActivity extends Activity {
         placeholder.addView(progress, progressPosition);
         cancelDownload = addAction(placeholder, "Cancel Download", null, view -> {
             main.removeCallbacks(checkDownload);
+            keepScreenOnForDownload(false);
             firmwareDownload.clear();
             waitingForDownload = false;
             busy = false;
@@ -432,6 +433,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         main.removeCallbacks(checkDownload);
+        keepScreenOnForDownload(false);
         screen.cancelTouch();
         worker.post(() -> {
             foreground = false;
@@ -467,7 +469,16 @@ public final class MainActivity extends Activity {
             firmwareDownload.start(this);
             checkFirmwareDownload();
         } catch (IOException | IllegalArgumentException | IllegalStateException error) {
+            keepScreenOnForDownload(false);
             fail("Firmware download", false, error);
+        }
+    }
+
+    private void keepScreenOnForDownload(boolean downloading) {
+        int flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        int desired = downloading ? flag : 0;
+        if ((getWindow().getAttributes().flags & flag) != desired) {
+            getWindow().setFlags(desired, flag);
         }
     }
 
@@ -475,6 +486,7 @@ public final class MainActivity extends Activity {
         main.removeCallbacks(checkDownload);
         try {
             FirmwareDownload.Status status = firmwareDownload.status();
+            keepScreenOnForDownload(status.code == DownloadManager.STATUS_RUNNING);
             if (status.packageUri != null) {
                 waitingForDownload = false;
                 lookUpRootKey(status.packageUri, true);
@@ -488,6 +500,7 @@ public final class MainActivity extends Activity {
             updateControls(message + " · " + status.bytes / 1_000_000 + " of 930 MB");
             main.postDelayed(checkDownload, 750);
         } catch (IOException | SecurityException error) {
+            keepScreenOnForDownload(false);
             waitingForDownload = false;
             firmwareDownload.clear();
             fail("Firmware download", false, error);

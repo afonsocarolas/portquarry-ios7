@@ -5,13 +5,22 @@ import UniformTypeIdentifiers
 @main
 struct PortQuarryApp: App {
     @StateObject private var session = GuestSession.shared
+    @ObservedObject private var installer = FirmwareInstaller.shared
     @Environment(\.scenePhase) private var scenePhase
+
+    private var keepsScreenOn: Bool {
+        guard scenePhase == .active, case .downloading = installer.stage else { return false }
+        return true
+    }
 
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(session)
                 .onAppear { session.start() }
+        }
+        .onChange(of: keepsScreenOn, initial: true) { _, keepsScreenOn in
+            UIApplication.shared.isIdleTimerDisabled = keepsScreenOn
         }
         .onChange(of: scenePhase) { phase in
             // In the background the Home screen is saved, so that a later launch can go on from it.
