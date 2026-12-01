@@ -4,6 +4,8 @@
 
 Run the original iPhone 4 iOS 6.0 userland on a modern iPhone, iPad, or Android device. Slide to unlock, launch apps from SpringBoard, and play [BuzzBee](games/buzzbee/README.md), a game written for iOS 6 and included in both builds. Both hosts share a Rust ARMv7 CPU core and Darwin compatibility layer.
 
+**PortQuarry is an experimental project** that runs iOS 6 and can open some of its original apps, with limited performance and app compatibility.
+
 [Project website](https://atomsprout.com/portquarry/) · [iOS demo](https://youtube.com/shorts/G2QIQL0eIkU) · [Android demo](https://www.youtube.com/shorts/O1Oxu7FRfY8) · [Report an issue](https://github.com/atomsprout/portquarry/issues)
 
 ## Download

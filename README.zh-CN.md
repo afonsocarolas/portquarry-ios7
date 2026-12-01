@@ -4,6 +4,8 @@
 
 在现代 iPhone、iPad 和 Android 手机上运行原版 iPhone 4 的 iOS 6.0 用户态。滑动解锁，从 SpringBoard 主屏打开应用，或玩一局随安装包附带的原创 iOS 6 游戏 [BuzzBee](games/buzzbee/README.md)。两个平台共用 Rust ARMv7 CPU 核心和 Darwin 兼容层。
 
+**PortQuarry 是一个实验项目**，目前能运行 iOS 6 并打开部分原版 App，操作流畅度和应用兼容性仍有限。
+
 [项目网站](https://atomsprout.com/portquarry/) · [iOS 演示](https://youtube.com/shorts/G2QIQL0eIkU) · [安卓演示](https://www.youtube.com/shorts/O1Oxu7FRfY8) · [报告问题](https://github.com/atomsprout/portquarry/issues)
 
 ## 下载
