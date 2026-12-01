@@ -6,7 +6,7 @@ PortQuarry 不在 App Store 上架，发布的 IPA 没有签名。安装它需�
 
 ## 下载哪个文件
 
-发布页只有一个 iOS 包：`PortQuarry-<版本>-iOS-arm64-unsigned.ipa`，约 11 MB。包里没有 Apple 的文件；装好以后，应用自己从 Apple 的服务器下载 iPhone 4 的 iOS 6.0 固件并在手机上解开。
+打开 [GitHub Releases](https://github.com/atomsprout/portquarry/releases)，选好版本后展开 **Assets**，下载 `PortQuarry-<版本>-iOS-arm64-unsigned.ipa`。安装后，应用会从 Apple 的服务器下载 iPhone 4 的 iOS 6.0 固件并在手机上解包。
 
 ## 方法一：Sideloadly
 

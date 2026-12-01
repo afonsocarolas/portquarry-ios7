@@ -8,13 +8,13 @@
 
 ## 下载
 
+在 GitHub 上选择发布版本，展开 **Assets** 即可下载安装包和 SHA-256 校验文件。
+
 | iPhone 和 iPad | Android |
 | --- | --- |
-| **[下载 iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-iOS-arm64-unsigned.ipa)** | **[下载 Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-Android-arm64.apk)** |
+| **[获取 iOS IPA](https://github.com/atomsprout/portquarry/releases)** | **[获取 Android APK](https://github.com/atomsprout/portquarry/releases)** |
 | iOS 或 iPadOS 17 及以上。IPA 需签名后侧载。 | Android 7 及以上的 arm64 设备。打开已签名的 APK 即可安装。 |
 | [iOS 安装步骤](#iphone-和-ipad-安装步骤) | [Android 安装步骤](#android-安装步骤) |
-
-[0.2.5 发布说明与校验值](https://github.com/atomsprout/portquarry/releases/tag/v0.2.5) · [所有版本](https://github.com/atomsprout/portquarry/releases)
 
 ### iPhone 和 iPad 安装步骤
 
@@ -43,11 +43,11 @@ iPhone 14 和 Pixel 6 都已实测解锁、主屏操作、设置和 BuzzBee。0.
 
 两台真机的 Safari 都打开过 `example.com`。可以从齿轮菜单打开 **Safari**，也可以启用 **Guest network access**、重启来宾后，从主屏 Safari 图标上网。iOS 6 的 WebKit 对现代网页兼容有限，部分 Apple 服务、音频和相机功能也还有缺口。
 
-[YouTube 演示](https://youtube.com/shorts/G2QIQL0eIkU) 用 iPhone 17 Pro 录制，展示了 PortQuarry 0.1.0 的固件安装、锁屏、设置、备忘录、计算器和 BuzzBee。
+[早期 YouTube 演示](https://youtube.com/shorts/G2QIQL0eIkU) 用 iPhone 17 Pro 录制，展示了固件安装、锁屏、设置、备忘录、计算器和 BuzzBee。
 
 ## 性能实测
 
-以下是真机上原版「设置」和 Home 键的耗时。两台手机均使用 10A403 固件，单位为秒。
+以下是真机上原版「设置」和 Home 键在 2026 年 11 月测得的耗时。两台手机均使用 10A403 固件，单位为秒。
 
 | 设备 | 操作 | 0.2.4 | 0.2.5 |
 | --- | --- | ---: | ---: |
@@ -58,7 +58,7 @@ iPhone 14 和 Pixel 6 都已实测解锁、主屏操作、设置和 BuzzBee。0.
 | iPhone 14 | 点「设置」，再点「通用」→ 显示「通用」 | 5.35 | 4.36 |
 | iPhone 14 | 在「设置」按 Home → 显示主屏图标 | 0.97 | 1.01 |
 
-0.2.5 加快了 CoreGraphics 的两条位图绘制路径，也跳过了「设置」忙碌时的部分中间抓帧。两台真机进入「通用」都更快了。Pixel 6 的「设置」首帧仍约需 4.7 秒。按 Home 后，PortQuarry 会等 SpringBoard 能接收点击再显示图标，Pixel 6 上约晚半秒。
+0.2.5 加快了 CoreGraphics 的两条位图绘制路径，也跳过了「设置」忙碌时的部分中间抓帧。两台真机进入「通用」都更快了。Pixel 6 的「设置」首帧测得约 4.7 秒。按 Home 后，0.2.5 等到 SpringBoard 能接收点击再显示图标，Pixel 6 上比 0.2.4 晚了约半秒。
 
 Pixel 6 每版取三次中位数，包含截图采集耗时。iPhone 14 每版取两次中位数，按来宾画面计时。另一次单独的首次安装验证中，Pixel 6 通过 Wi-Fi 使用正式 0.2.5 APK，从点 **Download iOS 6.0** 到出现锁屏约两分钟。[计时方法与历史数据](docs/compatibility.md#portquarry-025)
 

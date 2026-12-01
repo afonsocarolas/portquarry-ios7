@@ -8,13 +8,13 @@ Run the original iPhone 4 iOS 6.0 userland on a modern iPhone, iPad, or Android 
 
 ## Download
 
+Choose a release on GitHub and expand **Assets** for the installers and SHA-256 checksums.
+
 | iPhone and iPad | Android |
 | --- | --- |
-| **[Download iOS IPA](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-iOS-arm64-unsigned.ipa)** | **[Download Android APK](https://github.com/atomsprout/portquarry/releases/download/v0.2.5/PortQuarry-0.2.5-Android-arm64.apk)** |
+| **[Get iOS IPA](https://github.com/atomsprout/portquarry/releases)** | **[Get Android APK](https://github.com/atomsprout/portquarry/releases)** |
 | iOS or iPadOS 17+. Sign the IPA before sideloading. | Android 7+ on arm64. Open the signed APK to install. |
 | [iOS installation steps](#iphone-and-ipad-setup) | [Android installation steps](#android-setup) |
-
-[0.2.5 release notes and checksums](https://github.com/atomsprout/portquarry/releases/tag/v0.2.5) · [All releases](https://github.com/atomsprout/portquarry/releases)
 
 ### iPhone and iPad setup
 
@@ -43,11 +43,11 @@ Physical-device checks cover unlocking, Home-screen navigation, Settings, and Bu
 
 Safari loaded `example.com` on both devices. Open **Safari** from the gear menu, or enable **Guest network access** and restart the guest to browse from the Home screen icon. Modern websites can fail in iOS 6 WebKit. Several Apple services and some audio and camera features remain limited.
 
-The [YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) shows the firmware setup, lock screen, Settings, Notes, Calculator, and BuzzBee on an iPhone 17 Pro running PortQuarry 0.1.0.
+The [early YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) shows the firmware setup, lock screen, Settings, Notes, Calculator, and BuzzBee on an iPhone 17 Pro.
 
 ## Performance
 
-Settings and Home timings on physical phones using iOS 6.0 build 10A403. All times are in seconds.
+Settings and Home timings recorded in November 2026 on physical phones using iOS 6.0 build 10A403. All times are in seconds.
 
 | Device | Action | 0.2.4 | 0.2.5 |
 | --- | --- | ---: | ---: |
@@ -58,7 +58,7 @@ Settings and Home timings on physical phones using iOS 6.0 build 10A403. All tim
 | iPhone 14 | Tap Settings, then General → General visible | 5.35 | 4.36 |
 | iPhone 14 | Press Home in Settings → icons visible | 0.97 | 1.01 |
 
-0.2.5 sped up two CoreGraphics bitmap routines and skipped intermediate frames while Settings was busy. Reaching General got faster on both phones. The Pixel 6 still takes about 4.7 seconds to show the first Settings frame. Its Home icons appear about half a second later because PortQuarry waits for SpringBoard to accept input before showing them.
+0.2.5 sped up two CoreGraphics bitmap routines and skipped intermediate frames while Settings was busy. Reaching General got faster on both phones. On the Pixel 6, the first Settings frame took about 4.7 seconds. The Home icons appeared about half a second later than in 0.2.4 because PortQuarry waited for SpringBoard to accept input before showing them.
 
 Pixel 6 results are medians of three runs per version and include screenshot capture time. iPhone 14 results are medians of two runs per version timed from guest frames. In a separate clean-install check, the public 0.2.5 APK took about two minutes on a Pixel 6 over Wi-Fi from tapping **Download iOS 6.0** to seeing the lock screen. [Benchmark notes and earlier results](docs/compatibility.md#portquarry-025)
 
