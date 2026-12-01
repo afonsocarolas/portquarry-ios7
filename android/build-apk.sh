@@ -6,8 +6,8 @@ if [[ -n "$output" && "$output" != /* ]]; then
     output="$PWD/$output"
 fi
 cd "$(dirname "$0")/.."
-version=${2:-0.2.7-dev}
-version_code=${3:-20008}
+version=${2:-0.2.8-dev}
+version_code=${3:-20009}
 release=false
 if [[ -n "$output" ]]; then
     release=true

@@ -8,6 +8,7 @@ pub use portquarry_runtime::DisplayFrame as ScreenFrame;
 
 const GUEST_BUDGET: u64 = 600_000_000;
 const HOME_BUDGET: u64 = 4_000_000_000;
+const WORKSPACE_LAUNCH_TRANSITION: Duration = Duration::from_millis(600);
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
 
 pub struct GuestSession {
@@ -33,6 +34,7 @@ enum FrameSource {
 struct Foreground {
     process: Process,
     startup_remaining: Option<Duration>,
+    launch_transition_until: Option<Instant>,
     snapshot: Option<DisplayFrame>,
     shortcut: bool,
     keep_workspace_running: bool,
@@ -312,6 +314,7 @@ impl GuestSession {
         self.foreground = Some(Foreground {
             process,
             startup_remaining: Some(Duration::from_secs(25)),
+            launch_transition_until: None,
             snapshot: None,
             shortcut: true,
             keep_workspace_running,
@@ -344,18 +347,40 @@ impl GuestSession {
         }
         let budget = if self.home { HOME_BUDGET } else { GUEST_BUDGET };
         if let Some(deadline) = self.returning_home {
-            // The desktop may draw before it has handled the Home event. Keep the last
-            // app frame on screen until SpringBoard has accepted the workspace handoff.
-            self.process.advance_workspace(budget, timeout, stdout, stderr)?;
+            let capture_transition = cfg!(target_os = "android") && self.pending_shortcut.is_none();
+            let frame = if capture_transition {
+                Self::capture_workspace_frame(&mut self.process, timeout, stdout, stderr)?
+            } else {
+                self.process.advance_workspace(budget, timeout, stdout, stderr)?;
+                None
+            };
             if !self.process.workspace_application_active() {
                 self.foreground = None;
                 self.returning_home = None;
+                // After the handoff, present the zoom frames. Only the settled desktop is cached.
+                return Ok(frame.and_then(|frame| self.present_workspace_frame(frame)));
             } else if Instant::now() >= deadline {
                 self.process.close_workspace_application()?;
                 self.foreground = None;
                 self.returning_home = None;
             }
+            // SpringBoard can draw a desktop frame before it handles the Home event.
             return Ok(None);
+        }
+        if let Some(app) = self.foreground.as_mut() {
+            if let Some(deadline) = app.launch_transition_until {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    app.launch_transition_until = None;
+                    return Ok(app.snapshot.clone());
+                }
+                return Self::capture_workspace_frame(
+                    &mut self.process,
+                    timeout.min(remaining),
+                    stdout,
+                    stderr,
+                );
+            }
         }
         let rendering_app = self.foreground.is_some();
         let rendering_home = self.home && self.foreground.is_none();
@@ -398,10 +423,18 @@ impl GuestSession {
                 false,
             );
             match &frame {
-                Ok(_) => {
+                Ok(frame) => {
                     if app.startup_remaining.take().is_some() {
                         self.process
                             .finish_workspace_launch(&mut app.process, true)?;
+                        if cfg!(target_os = "android") && !app.shortcut {
+                            // The launch acknowledgement starts SpringBoard's zoom. Hold the
+                            // app's first frame while the original compositor draws it.
+                            app.snapshot = Some(frame.clone());
+                            app.launch_transition_until =
+                                Some(Instant::now() + WORKSPACE_LAUNCH_TRANSITION);
+                            return Ok(None);
+                        }
                     }
                 }
                 Err(error)
@@ -439,6 +472,7 @@ impl GuestSession {
                 .map(|process| Foreground {
                     process,
                     startup_remaining: Some(Duration::from_secs(25)),
+                    launch_transition_until: None,
                     snapshot: None,
                     shortcut: false,
                     keep_workspace_running: false,
@@ -456,17 +490,35 @@ impl GuestSession {
                         app.snapshot = Some(frame.clone());
                     }
                 } else if rendering_home && self.foreground.is_none() {
-                    if self.settling_home && self.process.uikit_blocks_interaction() {
-                        return Ok(None);
-                    }
-                    self.settling_home = false;
-                    self.home_frame = Some(frame.clone());
+                    return Ok(self.present_workspace_frame(frame));
                 }
                 Ok(Some(frame))
             }
             Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn capture_workspace_frame(
+        process: &mut Process,
+        timeout: Duration,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+    ) -> io::Result<Option<DisplayFrame>> {
+        match process.run_to_display_frame(HOME_BUDGET, timeout, stdout, stderr, false) {
+            Ok(frame) => Ok(Some(frame)),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn present_workspace_frame(&mut self, frame: DisplayFrame) -> Option<DisplayFrame> {
+        if self.settling_home && self.process.uikit_blocks_interaction() {
+            return cfg!(target_os = "android").then_some(frame);
+        }
+        self.settling_home = false;
+        self.home_frame = Some(frame.clone());
+        Some(frame)
     }
 
     fn log_application_error(message: &str) {
