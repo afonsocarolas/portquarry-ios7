@@ -113,11 +113,18 @@ pub enum Stop {
 const CACHE_BITS: u32 = 19;
 const CACHE_TAG_BITS: u32 = 32 - CACHE_BITS;
 const CACHE_TAG_MASK: u32 = (1 << CACHE_TAG_BITS) - 1;
+#[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+const CACHE_ENDS_BLOCK: u32 = 1 << 31;
 const PACK_JIT_CACHE_TAGS: bool = cfg!(all(
     feature = "android-jit",
     target_arch = "aarch64",
     any(target_os = "android", target_os = "macos")
 ));
+
+#[inline(always)]
+fn jit_cache_tag(pc: u32, thumb: bool) -> u32 {
+    ((pc >> CACHE_BITS) & !1) | ((pc | u32::from(thumb)) & 1)
+}
 
 #[derive(Clone, Copy)]
 struct Cached {
@@ -323,6 +330,11 @@ impl Cpu {
     #[cfg(all(test, feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
     pub(crate) fn jit_started(&self) -> bool {
         self.jit.started
+    }
+
+    #[cfg(all(test, feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    pub(crate) fn jit_restored(&self) -> u64 {
+        self.jit.restored()
     }
 
     /// Reads a register as an instruction operand; the PC reads ahead.
@@ -531,6 +543,8 @@ impl Cpu {
         let jit_allowed = self.link.is_null() && !self.side && self.check.is_none() && self.mem.write_log.is_none();
         #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
         let mut block_entry = true;
+        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        let mut reentry = false;
         // The page of the instructions being run, once it is known to hold no break address.
         let mut clear_page = u32::MAX;
         let stop = loop {
@@ -551,7 +565,7 @@ impl Cpu {
                         if self.st.thumb && self.st.it == 0 {
                             if let Some(&id) = self.natives.get(&pc) {
                                 #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
-                                { block_entry = true; }
+                                { block_entry = true; reentry = false; }
                                 if self.check.is_some() {
                                     match self.checked_native(pc, id) {
                                         Ok(true) => {
@@ -587,11 +601,10 @@ impl Cpu {
                 }
                 self.skip_break = false;
             }
-            let address_key = pc | u32::from(self.st.thumb);
             let key = if PACK_JIT_CACHE_TAGS {
-                ((pc >> CACHE_BITS) & !1) | (address_key & 1)
+                jit_cache_tag(pc, self.st.thumb)
             } else {
-                address_key
+                pc | u32::from(self.st.thumb)
             };
             let index = (pc >> 1) as usize & ((1 << CACHE_BITS) - 1);
             let code_epoch = self.mem.code_epoch();
@@ -613,29 +626,45 @@ impl Cpu {
                 // Writes to these pages now take the slow path, which bumps the epoch.
                 self.mem.set_page_flag(pc, inst.len as u64, CODE, true);
                 let inst = specialize(inst);
+                #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+                let key = key | if crate::jit::restart_after(&inst, self.st.thumb) {
+                    CACHE_ENDS_BLOCK
+                } else {
+                    0
+                };
+                #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+                let key = if jit_allowed && self.st.it == 0 {
+                    key | (self.jit.restore(pc, self.st.thumb, code_epoch).unwrap_or(0) << CACHE_TAG_BITS)
+                } else {
+                    key
+                };
                 self.cache[index] = Cached { key, epoch, inst };
                 inst
             };
             #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
-            if jit_allowed && self.st.it == 0 {
-                use crate::jit::{FIRST_BLOCK, HOT_VISITS};
-                let mut tier = self.cache[index].key >> CACHE_TAG_BITS;
-                if block_entry && tier < HOT_VISITS {
-                    tier += 1;
+            let entry_key = self.cache[index].key;
+            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            let previous_it = self.st.it;
+            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            if jit_allowed && previous_it == 0 {
+                use crate::jit::{EXTRA_DECLINED, FIRST_BLOCK, HOT_VISITS};
+                let mut tier = (entry_key & !CACHE_ENDS_BLOCK) >> CACHE_TAG_BITS;
+                if block_entry && (tier < HOT_VISITS || (tier == EXTRA_DECLINED && !reentry)) {
+                    tier = if tier == EXTRA_DECLINED { HOT_VISITS } else { tier + 1 };
                     if tier == HOT_VISITS {
                         let slot = usize::from(self.mark_slot[(pc >> PAGE_SHIFT) as usize]);
                         let marks = slot.checked_sub(1).map(|slot| &self.mark_bits[slot]);
-                        tier = self.jit.compile(&mut self.mem, pc, self.st.thumb, code_epoch, marks).unwrap_or(HOT_VISITS);
+                        tier = self.jit.compile(&mut self.mem, pc, self.st.thumb, code_epoch, marks, reentry)
+                            .unwrap_or(if reentry { EXTRA_DECLINED } else { HOT_VISITS });
                     }
-                    self.cache[index].key = key | tier << CACHE_TAG_BITS;
+                    self.cache[index].key = key | (entry_key & CACHE_ENDS_BLOCK) | tier << CACHE_TAG_BITS;
                 }
                 if tier >= FIRST_BLOCK && !self.stop_requested.load(Relaxed) {
-                    if let Some((next, retired)) = self.jit.execute(&self.mem, &mut self.st, until, left, code_epoch, tier) {
-                        self.npc = next;
-                        self.st.r[15] = next;
-                        self.in_it = false;
+                    let retired = self.run_cached_jit(tier, code_epoch, left, until);
+                    if retired != 0 {
                         left -= retired;
                         block_entry = true;
+                        reentry = false;
                         if self.stop_requested.load(Relaxed) {
                             break Stop::Requested;
                         }
@@ -652,8 +681,13 @@ impl Cpu {
             left -= 1;
             #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
             {
-                block_entry = self.st.r[15] != pc.wrapping_add(u32::from(inst.len))
+                // A failed emitter can leave a hot tail in the interpreter. Profile
+                // its first unpredicated instruction as its own block entry.
+                let regular_entry = self.st.r[15] != pc.wrapping_add(u32::from(inst.len))
                     || matches!(inst.op, Op::B | Op::Cbz | Op::Tb | Op::It | Op::Ldm | Op::Stm | Op::Simd);
+                reentry = !regular_entry
+                    && (entry_key & CACHE_ENDS_BLOCK != 0 || (previous_it != 0 && self.st.it == 0));
+                block_entry = regular_entry || reentry;
             }
             if self.stop_requested.load(Relaxed) {
                 break Stop::Requested;
@@ -663,6 +697,35 @@ impl Cpu {
         #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
         self.jit.report(self.executed);
         stop
+    }
+
+    #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    #[inline]
+    fn run_cached_jit(&mut self, mut tier: u32, mut epoch: u64, mut left: u64, until: u32) -> u64 {
+        let budget = left;
+        while let Some((next, retired)) = self.jit.execute(&self.mem, &mut self.st, until, left, epoch, tier) {
+            self.npc = next;
+            self.st.r[15] = next;
+            self.in_it = false;
+            left -= retired;
+            if left == 0 || next == until || self.stop_requested.load(Relaxed) {
+                break;
+            }
+
+            // A published block cannot contain a marked address, and a new mark changes the
+            // code epoch. A current block can therefore run without another breakpoint probe.
+            epoch = self.mem.code_epoch();
+            let index = (next >> 1) as usize & ((1 << CACHE_BITS) - 1);
+            let cached = unsafe { self.cache.get_unchecked(index) };
+            tier = (cached.key & !CACHE_ENDS_BLOCK) >> CACHE_TAG_BITS;
+            if tier < crate::jit::FIRST_BLOCK
+                || cached.epoch != epoch as u32
+                || cached.key & CACHE_TAG_MASK != jit_cache_tag(next, self.st.thumb)
+            {
+                break;
+            }
+        }
+        budget - left
     }
 
     /// Runs native routine `id` and the guest code it replaces from the same state and compares

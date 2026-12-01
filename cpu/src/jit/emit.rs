@@ -5,9 +5,9 @@
 use crate::cpu::State;
 use crate::inst::{
     Inst, Op, DP_ADD, DP_AND, DP_BIC, DP_CMN, DP_CMP, DP_EOR, DP_MOV, DP_MVN, DP_ORN, DP_ORR,
-    DP_RSB, DP_SUB, DP_TEQ, DP_TST, F_ADD, F_INDEX, F_REG, K_IMM, K_SHIFT_IMM, K_SHIFT_REG,
-    LS_BYTE, LS_HALF, LS_SBYTE, LS_SHALF, LS_WORD, SH_ASR, SH_LSL, SH_LSR, SH_ROR, S_NO,
-    S_OUTSIDE_IT,
+    DP_RSB, DP_SUB, DP_TEQ, DP_TST, EXT_SXTB, EXT_SXTH, EXT_UXTB, EXT_UXTB16, EXT_UXTH, F_ADD, F_ALIGN_PC, F_INDEX, F_REG, F_WBACK, K_IMM, K_SHIFT_IMM,
+    K_SHIFT_REG, LS_BYTE, LS_HALF, LS_SBYTE, LS_SHALF, LS_WORD, SH_ASR, SH_LSL, SH_LSR, SH_ROR,
+    S_NO, S_OUTSIDE_IT, S_YES,
 };
 use crate::mem::{FAST_R, FAST_W, PAGE_SHIFT};
 use std::mem::offset_of;
@@ -80,7 +80,15 @@ pub(super) fn supports(i: &Inst) -> bool {
     i.cond <= 14
         && match i.op {
             Op::Nop => true,
+            Op::Mul => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.s <= S_OUTSIDE_IT,
+            Op::Mla => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s <= S_YES,
+            Op::B | Op::Bl | Op::BlxImm => true,
+            Op::Bx | Op::BlxReg => i.rm < 15,
+            Op::Cbz => i.rn < 15 && i.cond == 14,
+            Op::Adr => i.rd < 15,
+            Op::Mrc => tls_offset(i).is_some(),
             Op::MovReg => i.rd < 15 && i.rm < 15,
+            Op::Extend => supports_extend(i),
             Op::MovImm | Op::MovImmFlags | Op::Movw => i.rd < 15,
             Op::Movt => i.rd < 15 && i.imm <= 0xffff,
             Op::AddReg => i.rd < 15 && i.rn < 15 && i.rm < 15,
@@ -92,10 +100,62 @@ pub(super) fn supports(i: &Inst) -> bool {
             | Op::StoreWord => i.rd < 15 && i.rn < 15,
             Op::CmpImm => i.rn < 15,
             Op::CmpReg => i.rn < 15 && i.rm < 15,
-            Op::Dp => supports_data_processing(i),
-            Op::Load | Op::Store => memory_access(i).is_some(),
+            Op::Bfi | Op::Bfc | Op::Ubfx => {
+                bitfield_register(i.rd)
+                    && (i.op == Op::Bfc || bitfield_register(i.rn))
+                    && i.b != 0
+                    && u16::from(i.a) + u16::from(i.b) <= 32
+            }
+            Op::Dp => pc_arithmetic(i) || supports_data_processing(i),
+            Op::Load | Op::Store => loads_pc(i) || memory_access(i).is_some(),
+            Op::Ldrd | Op::Strd => supports_dual(i),
+            Op::Ldm | Op::Stm => supports_multiple(i) || pops_pc(i),
+            Op::Simd => contiguous_structure(i.imm).is_some(),
             _ => false,
         }
+}
+
+pub(super) fn uniform_it_arm(mut i: Inst) -> Option<Inst> {
+    use Op::*;
+
+    if i.cond != 14 {
+        return None;
+    }
+    if i.s == S_OUTSIDE_IT {
+        i.s = S_NO;
+        i.op = match i.op {
+            MovImmFlags => MovImm,
+            AddImmFlags => AddImm,
+            SubImmFlags => SubImm,
+            _ => i.op,
+        };
+    }
+    (matches!(
+        i.op,
+        Nop | Adr | MovReg | MovImm | Movw | Movt | AddReg | AddImm | SubImm | Dp
+    ) && !writes_flags(&i)
+        && supports(&i))
+    .then_some(i)
+}
+
+pub(super) fn terminates(i: &Inst) -> bool {
+    matches!(
+        i.op,
+        Op::B | Op::Bl | Op::BlxImm | Op::Bx | Op::BlxReg | Op::Cbz
+    ) || loads_pc(i) || pops_pc(i)
+}
+
+fn loads_pc(i: &Inst) -> bool {
+    // A32 import stubs use precisely this unconditional word read.
+    i.op == Op::Load && i.rd == 15 && i.rn < 15 && i.a == LS_WORD && i.cond == 14
+        && i.f == F_INDEX | F_ADD && i.imm == 0
+}
+
+fn pops_pc(i: &Inst) -> bool {
+    // Sampled epilogues use unconditional increment-after with SP writeback.
+    // Leave lists containing SP or LR to the interpreter.
+    i.op == Op::Ldm && i.rn == 13 && i.a == 1 && i.f == F_WBACK && i.cond == 14
+        && i.imm & 0x8000 != 0 && i.imm & !0x9fff == 0
 }
 
 /// x0 receives `State`, x1 the guest page table. The return value packs the next
@@ -103,25 +163,46 @@ pub(super) fn supports(i: &Inst) -> bool {
 /// On a rejected memory access the interpreter resumes at that instruction, with all
 /// preceding work committed. The caller keeps all covered code pages executable and
 /// immutable for the duration of the block, excludes Thumb IT and Thumb predication,
-/// and handles every control-flow instruction.
-pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
+/// and ends the block after an emitted control-flow instruction.
+pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
     let mut code = Vec::with_capacity(1 + ops.len() * 6);
     let mut exits = Vec::new();
     // Every result is committed immediately for precise exits. A dependent instruction can
     // still reuse the most recent value in w4 instead of reading it back from State.
     let mut recent = None;
     let mut pending = PendingFlags::default();
+    let mut uniform_it_end = None;
     let final_flags = ops
         .iter()
-        .rposition(|(_, i)| writes_flags(i) || i.cond != 14);
+        .rposition(|(_, i)| writes_flags(i) || i.cond != 14 || i.op == Op::It);
     code.push(0xd503_245f); // bti c (a hint on earlier processors)
     for (index, &(pc, i)) in ops.iter().enumerate() {
+        if i.op == Op::It {
+            debug_assert!(thumb && uniform_it_end.is_none());
+            let condition = (i.imm >> 4) as u8;
+            let needed = condition_flags(condition);
+            let native = pending.native & needed == needed;
+            if !native {
+                pending.store(&mut code);
+                pending = PendingFlags::default();
+            }
+            let skip = skip_predicated(&mut code, condition, native);
+            let arms = 4 - (i.imm & 15).trailing_zeros() as usize;
+            uniform_it_end = Some((index + arms, skip));
+            continue;
+        }
         debug_assert!(supports(&i));
+        let pop_pc = pops_pc(&i);
+        if terminates(&i) && !loads_pc(&i) && !pop_pc {
+            debug_assert_eq!(index + 1, ops.len());
+            emit_branch(&mut code, pc, &i, thumb, recent, pending, index as u32 + 1);
+            break;
+        }
         let conditional_flag_write = i.cond != 14 && writes_flags(&i);
         let skip = if i.cond == 14 {
             None
         } else {
-            let needed = [Z, C, N, V, C | Z, N | V, N | V | Z][usize::from(i.cond >> 1)];
+            let needed = condition_flags(i.cond);
             let native = pending.native & needed == needed;
             if conditional_flag_write || !native {
                 pending.store(&mut code);
@@ -131,9 +212,48 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
         };
         match i.op {
             Op::Nop => {}
+            Op::Mul | Op::Mla => {
+                let left = operand(&mut code, LEFT, i.rn, recent);
+                let right = operand(&mut code, RIGHT, i.rm, recent);
+                let accumulator = if i.op == Op::Mla {
+                    operand(&mut code, ADDRESS, i.rs, recent)
+                } else {
+                    ZERO
+                };
+                code.push(reg3(0x1b00_0000 | accumulator << 10, RESULT, left, right));
+                store_reg(&mut code, RESULT, i.rd);
+                if multiply_writes_flags(&i) {
+                    // Host CMP supplies the guest N/Z only. Save any previous
+                    // guest C/V before overwriting the host's flag register.
+                    pending.replace_native(&mut code, NZ);
+                    arithmetic_imm(&mut code, ZERO, RESULT, 0, true, true);
+                }
+                recent = Some(i.rd);
+            }
+            Op::Adr => {
+                let base = pc.wrapping_add(if thumb { 4 } else { 8 }) & !3;
+                let address = if i.f & F_ADD != 0 {
+                    base.wrapping_add(i.imm)
+                } else {
+                    base.wrapping_sub(i.imm)
+                };
+                mov32(&mut code, RESULT, address);
+                store_reg(&mut code, RESULT, i.rd);
+                recent = Some(i.rd);
+            }
+            Op::Mrc => {
+                let offset = tls_offset(&i).expect("validated TLS access");
+                code.push(memory_word(0xb940_0000, RESULT, STATE, offset));
+                store_reg(&mut code, RESULT, i.rd);
+                recent = Some(i.rd);
+            }
             Op::MovReg => {
                 operand(&mut code, RESULT, i.rm, recent);
                 store_reg(&mut code, RESULT, i.rd);
+                recent = Some(i.rd);
+            }
+            Op::Extend => {
+                emit_extend(&mut code, &i, recent);
                 recent = Some(i.rd);
             }
             Op::MovImm | Op::MovImmFlags | Op::Movw => {
@@ -170,6 +290,14 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
                     recent = Some(i.rd);
                 }
             }
+            Op::Bfi | Op::Bfc | Op::Ubfx => {
+                emit_bitfield(&mut code, &i, recent);
+                recent = Some(i.rd);
+            }
+            Op::Dp if pc_arithmetic(&i) => {
+                emit_pc_arithmetic(&mut code, &i, visible_pc(pc, thumb), recent);
+                recent = Some(i.rd);
+            }
             Op::Dp => {
                 if data_processing(&mut code, &i, recent, &mut pending) {
                     recent = Some(i.rd);
@@ -189,11 +317,38 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
                     pending.replace_native(&mut code, NZCV);
                 }
             }
+            Op::Load if loads_pc(&i) => {
+                debug_assert_eq!(index + 1, ops.len());
+                let base = operand(&mut code, LEFT, i.rn, recent);
+                let (cross_page, slow_page) = memory_pointer(&mut code, base, 4, false);
+                code.push(memory_word(0xb940_0000, LEFT, ENTRY, 0));
+                pending.store(&mut code);
+                return_indirect(&mut code, LEFT, index as u32 + 1);
+                // Keep guest Thumb state unchanged on the unretired access.
+                exits.push((pc, index as u32, cross_page, slow_page, pending));
+            }
             Op::LoadWord | Op::StoreWord | Op::Load | Op::Store => {
                 let (kind, size) = memory_access(&i).expect("validated memory instruction");
                 let write = matches!(i.op, Op::StoreWord | Op::Store);
-                let base = operand(&mut code, LEFT, i.rn, recent);
-                let address = memory_address(&mut code, &i, base, recent);
+                let (address, moved) = if i.rn == 15 {
+                    let mut base = visible_pc(pc, thumb);
+                    if i.f & F_ALIGN_PC != 0 {
+                        base &= !3;
+                    }
+                    let address = if i.f & F_ADD != 0 {
+                        base.wrapping_add(i.imm)
+                    } else {
+                        base.wrapping_sub(i.imm)
+                    };
+                    // Bind the effective guest address only. The ordinary data guard
+                    // still checks the currently mapped page on every execution.
+                    mov32(&mut code, ADDRESS, address);
+                    (ADDRESS, ADDRESS)
+                } else {
+                    let base = operand(&mut code, LEFT, i.rn, recent);
+                    let moved = moved_address(&mut code, &i, base, recent);
+                    (if i.f & F_INDEX != 0 { moved } else { base }, moved)
+                };
                 let (cross_page, slow_page) = memory_pointer(&mut code, address, size, write);
                 if write {
                     let value = operand(&mut code, LEFT, i.rd, recent);
@@ -203,6 +358,37 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
                     store_reg(&mut code, RESULT, i.rd);
                     recent = Some(i.rd);
                 }
+                // On a fault, the guard exits before updating either guest register. An
+                // immediate of zero leaves the base unchanged.
+                if i.f & F_WBACK != 0 && i.imm != 0 {
+                    store_reg(&mut code, moved, i.rn);
+                    if recent == Some(i.rn) {
+                        recent = None;
+                    }
+                }
+                exits.push((pc, index as u32, cross_page, slow_page, pending));
+            }
+            Op::Ldrd | Op::Strd => {
+                let (cross_page, slow_page) = emit_dual(&mut code, &i, pc, thumb, recent);
+                if i.op == Op::Ldrd || i.f & F_WBACK != 0 && recent == Some(i.rn) {
+                    recent = None;
+                }
+                exits.push((pc, index as u32, cross_page, slow_page, pending));
+            }
+            Op::Ldm | Op::Stm => {
+                let (cross_page, slow_page) = emit_multiple(&mut code, &i, recent);
+                if pop_pc {
+                    debug_assert_eq!(index + 1, ops.len());
+                    // PC is the last word, still in LEFT after SP writeback.
+                    pending.store(&mut code);
+                    return_indirect(&mut code, LEFT, index as u32 + 1);
+                }
+                recent = None;
+                exits.push((pc, index as u32, cross_page, slow_page, pending));
+            }
+            Op::Simd => {
+                let (cross_page, slow_page) = emit_structure(&mut code, i.imm, recent);
+                recent = None;
                 exits.push((pc, index as u32, cross_page, slow_page, pending));
             }
             _ => unreachable!(),
@@ -217,6 +403,12 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
             // The skipped path keeps the old value in w4, and the taken path may replace it.
             recent = None;
         }
+        if let Some((_, branch)) = uniform_it_end.filter(|(last, _)| index == *last) {
+            let joined = code.len();
+            fix_forward_branch(&mut code, branch, joined);
+            recent = None;
+            uniform_it_end = None;
+        }
         // Later guards cannot observe an intermediate flag state once the final flag write
         // has run. Store it here once instead of emitting it into each subsequent exit stub.
         if final_flags == Some(index) {
@@ -224,8 +416,10 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
             pending = PendingFlags::default();
         }
     }
-    pending.store(&mut code);
-    return_to_host(&mut code, end_pc, ops.len() as u32);
+    if !ops.last().is_some_and(|(_, inst)| terminates(inst)) {
+        pending.store(&mut code);
+        return_to_host(&mut code, end_pc, ops.len() as u32);
+    }
     for (pc, count, cross_page, slow_page, pending) in exits {
         let exit = code.len();
         if let Some(cross_page) = cross_page {
@@ -236,6 +430,86 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32) -> Vec<u32> {
         return_to_host(&mut code, pc, count);
     }
     code
+}
+
+fn emit_branch(
+    code: &mut Vec<u32>,
+    pc: u32,
+    i: &Inst,
+    thumb: bool,
+    recent: Option<u8>,
+    pending: PendingFlags,
+    retired: u32,
+) {
+    let next = pc.wrapping_add(u32::from(i.len));
+    let ahead = pc.wrapping_add(if thumb { 4 } else { 8 });
+    pending.store(code);
+    let skip = if i.op == Op::Cbz {
+        let input = operand(code, LEFT, i.rn, recent);
+        let branch = code.len();
+        code.push(0x3400_0000 | u32::from(i.a == 0) << 24 | input);
+        Some(branch)
+    } else if i.cond != 14 {
+        let needed = condition_flags(i.cond);
+        Some(skip_predicated(
+            code,
+            i.cond,
+            pending.native & needed == needed,
+        ))
+    } else {
+        None
+    };
+
+    // Read the target before updating LR, including for BLX LR.
+    let target = matches!(i.op, Op::Bx | Op::BlxReg).then(|| operand(code, LEFT, i.rm, recent));
+    if matches!(i.op, Op::Bl | Op::BlxImm | Op::BlxReg) {
+        mov32(code, ENTRY, next | u32::from(thumb));
+        store_reg(code, ENTRY, 14);
+    }
+    if let Some(target) = target {
+        return_indirect(code, target, retired);
+    } else {
+        let switches_mode = i.op == Op::BlxImm;
+        let target_thumb = thumb ^ switches_mode;
+        if switches_mode {
+            if target_thumb {
+                mov32(code, RIGHT, 1);
+            }
+            store_flag_register(
+                code,
+                offset_of!(State, thumb),
+                if target_thumb { RIGHT } else { ZERO },
+            );
+        }
+        let base = if switches_mode && thumb {
+            ahead & !3
+        } else {
+            ahead
+        };
+        let target = base.wrapping_add(i.imm) & if target_thumb { !1 } else { !3 };
+        return_to_host(code, target, retired);
+    }
+    if let Some(skip) = skip {
+        let fallthrough = code.len();
+        fix_forward_branch(code, skip, fallthrough);
+        return_to_host(code, next, retired);
+    }
+}
+
+fn return_indirect(code: &mut Vec<u32>, target: u32, retired: u32) {
+    code.push(0x5300_0000 | target << 5 | RIGHT); // ubfx w3, target, #0, #1
+    store_flag_register(code, offset_of!(State, thumb), RIGHT);
+    mov32(code, OFFSET, 3);
+    // Clear bit zero in Thumb mode and both low bits in ARM mode.
+    code.push(reg3(0x4b00_0000 | 1 << 10, OFFSET, OFFSET, RIGHT)); // sub mask, #3, thumb, lsl #1
+    code.push(reg3(0x0a20_0000, RESULT, target, OFFSET)); // bic w4, target, mask
+    mov32(code, STATE, retired);
+    code.push(reg3(0xaa00_0000 | 32 << 10, STATE, STATE, RESULT)); // orr x0, x0, x4, lsl #32
+    code.push(RET);
+}
+
+fn condition_flags(condition: u8) -> u8 {
+    [Z, C, N, V, C | Z, N | V, N | V | Z][usize::from(condition >> 1)]
 }
 
 /// Conditions use the same encoding in ARM and AArch64. When some of the guest flags
@@ -278,11 +552,132 @@ fn skip_predicated(code: &mut Vec<u32>, condition: u8, native: bool) -> usize {
     branch
 }
 
+fn bitfield_register(register: u8) -> bool {
+    // Keep PC and the ARMv7 Thumb forms using SP in the interpreter.
+    register < 15 && register != 13
+}
+
+fn emit_bitfield(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
+    let lsb = u32::from(i.a);
+    let width = u32::from(i.b);
+    let (op, source, rotate, end) = if i.op == Op::Ubfx {
+        let source = operand(code, LEFT, i.rn, recent);
+        (0x5300_0000, source, lsb, lsb + width - 1) // UBFM (UBFX)
+    } else {
+        let mut source = if i.op == Op::Bfc {
+            ZERO
+        } else {
+            operand(code, LEFT, i.rn, recent)
+        };
+        if source == RESULT && i.rn != i.rd {
+            // Save the cached source before RESULT is reused for the old destination.
+            code.push(reg3(0x2a00_0000, LEFT, ZERO, RESULT)); // mov w2, w4
+            source = LEFT;
+        }
+        operand(code, RESULT, i.rd, recent);
+        (0x3300_0000, source, (32 - lsb) & 31, width - 1) // BFM (BFI/BFC)
+    };
+    code.push(op | rotate << 16 | end << 10 | source << 5 | RESULT);
+    store_reg(code, RESULT, i.rd);
+}
+
 fn writes_flags(i: &Inst) -> bool {
     matches!(
         i.op,
         Op::MovImmFlags | Op::CmpReg | Op::CmpImm | Op::AddImmFlags | Op::SubImmFlags
     ) || i.op == Op::Dp && i.s != S_NO
+        || multiply_writes_flags(i)
+}
+
+fn multiply_writes_flags(i: &Inst) -> bool {
+    // A flag-setting Thumb MUL outside IT updates N/Z. The IT-arm compiler
+    // does not admit multiplies.
+    match i.op {
+        Op::Mul => matches!(i.s, S_YES | S_OUTSIDE_IT),
+        Op::Mla => i.s == S_YES,
+        _ => false,
+    }
+}
+
+fn visible_pc(pc: u32, thumb: bool) -> u32 {
+    pc.wrapping_add(if thumb { 4 } else { 8 })
+}
+
+/// The PIC address forms use no shift, do not set flags, and cannot write the PC.
+fn pc_arithmetic(i: &Inst) -> bool {
+    if !matches!(i.a, DP_ADD | DP_SUB) || i.s != S_NO || i.rd >= 15 || i.rn > 15 {
+        return false;
+    }
+    match i.k {
+        K_IMM => i.rn == 15,
+        K_SHIFT_IMM => i.rs == SH_LSL && i.b == 0 && i.rm <= 15 && ((i.rn == 15) ^ (i.rm == 15)),
+        _ => false,
+    }
+}
+
+fn emit_pc_arithmetic(code: &mut Vec<u32>, i: &Inst, pc: u32, recent: Option<u8>) {
+    let subtract = i.a == DP_SUB;
+    if i.k == K_IMM {
+        let value = if subtract { pc.wrapping_sub(i.imm) } else { pc.wrapping_add(i.imm) };
+        mov32(code, RESULT, value);
+    } else {
+        let (left, right) = if i.rn == 15 {
+            mov32(code, LEFT, pc);
+            (LEFT, operand(code, RIGHT, i.rm, recent))
+        } else {
+            let left = operand(code, LEFT, i.rn, recent);
+            mov32(code, RIGHT, pc);
+            (left, RIGHT)
+        };
+        code.push(reg3(if subtract { 0x4b00_0000 } else { 0x0b00_0000 }, RESULT, left, right));
+    }
+    store_reg(code, RESULT, i.rd);
+}
+
+fn supports_extend(i: &Inst) -> bool {
+    i.rd < 15
+        && i.rm < 15
+        && i.rn <= 15
+        && i.b <= 24
+        && i.b.is_multiple_of(8)
+        && (matches!(i.a, EXT_SXTH | EXT_UXTH | EXT_SXTB | EXT_UXTB)
+            || i.a == EXT_UXTB16 && i.rn == 15)
+}
+
+fn emit_extend(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) {
+    let source = operand(code, LEFT, i.rm, recent);
+    let rotate = u32::from(i.b);
+    let (width, signed) = match i.a {
+        EXT_SXTH => (16, true),
+        EXT_UXTH => (16, false),
+        EXT_SXTB => (8, true),
+        EXT_UXTB | EXT_UXTB16 => (8, false),
+        _ => unreachable!(),
+    };
+
+    if i.rn == 15 && i.a != EXT_UXTB16 && rotate + width <= 32 {
+        let op = if signed { 0x1300_0000 } else { 0x5300_0000 };
+        code.push(op | rotate << 16 | (rotate + width - 1) << 10 | source << 5 | RESULT);
+    } else {
+        let source = if rotate == 0 {
+            source
+        } else {
+            code.push(reg3(0x1380_0000 | rotate << 10, LEFT, source, source)); // ror
+            LEFT
+        };
+        if i.a == EXT_UXTB16 {
+            code.push(0x1200_9c00 | source << 5 | RESULT); // and w4, source, #0x00ff00ff
+        } else if i.rn == 15 {
+            // A rotated halfword can straddle the end of the original word.
+            let op = if signed { 0x1300_0000 } else { 0x5300_0000 };
+            code.push(op | (width - 1) << 10 | source << 5 | RESULT);
+        } else {
+            let addend = operand(code, RIGHT, i.rn, recent);
+            let option = u32::from(signed) << 2 | u32::from(width == 16);
+            code.push(reg3(0x0b20_0000 | option << 13, RESULT, addend, source));
+        }
+    }
+    store_reg(code, RESULT, i.rd);
 }
 
 fn supports_data_processing(i: &Inst) -> bool {
@@ -322,9 +717,9 @@ fn supports_dp_operand(i: &Inst) -> bool {
     if i.k == K_SHIFT_IMM && i.rs == SH_LSL && i.b == 0 {
         return true;
     }
-    // Arithmetic sets C from the eventual sum or difference. Flag-setting logical
-    // operations with a shift need the shifter's carry and still use the interpreter.
-    if i.s != S_NO && !arithmetic_dp(i.a) {
+    // Arithmetic sets C from the eventual sum or difference. Logical register shifts
+    // still fall back because their carry depends on the runtime shift amount.
+    if i.s != S_NO && !arithmetic_dp(i.a) && i.k == K_SHIFT_REG {
         return false;
     }
     match i.k {
@@ -352,7 +747,7 @@ fn data_processing(
     } else {
         operand(code, LEFT, i.rn, recent)
     };
-    let right = dp_operand(code, i, recent);
+    let right = dp_operand(code, i, recent, pending);
     if arithmetic_dp(i.a) {
         let add = matches!(i.a, DP_ADD | DP_CMN);
         let (left, right) = if i.a == DP_RSB {
@@ -395,7 +790,12 @@ fn data_processing(
     !compare
 }
 
-fn dp_operand(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) -> u32 {
+fn dp_operand(
+    code: &mut Vec<u32>,
+    i: &Inst,
+    recent: Option<u8>,
+    pending: &mut PendingFlags,
+) -> u32 {
     if i.k == K_IMM {
         mov32(code, RIGHT, i.imm);
         return RIGHT;
@@ -404,6 +804,20 @@ fn dp_operand(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) -> u32 {
     if i.k == K_SHIFT_IMM {
         if i.b == 0 {
             return value;
+        }
+        if i.s != S_NO && !arithmetic_dp(i.a) {
+            // The old C is superseded by the bit shifted out. Commit it directly
+            // and let the subsequent result test produce only N and Z.
+            let amount = u32::from(i.b);
+            let bit = if i.rs == SH_LSL {
+                32 - amount
+            } else {
+                amount - 1
+            };
+            code.push(0x5300_0000 | bit << 16 | bit << 10 | value << 5 | SHIFT_HIGH); // ubfx #bit, #1
+            store_flag_register(code, offset_of!(State, c), SHIFT_HIGH);
+            pending.native &= !C;
+            pending.constants &= !C;
         }
         shift_immediate(code, value, i.rs, u32::from(i.b));
     } else {
@@ -456,7 +870,22 @@ fn memory_access(i: &Inst) -> Option<(u32, u32)> {
         Op::StoreWord => return Some((0xb900_0000, 4)),
         _ => {}
     }
-    if i.rd >= 15 || i.rn >= 15 || i.f & !(F_ADD | F_REG) != F_INDEX {
+    if i.rd >= 15 || i.rn > 15 {
+        return None;
+    }
+    if i.rn == 15 {
+        if i.op != Op::Load || i.f & F_INDEX == 0 || i.f & !(F_ADD | F_ALIGN_PC | F_INDEX) != 0 {
+            return None;
+        }
+    } else if i.f & !(F_ADD | F_INDEX | F_REG | F_WBACK) != 0 {
+        return None;
+    }
+    if i.f & F_WBACK != 0 {
+        // Leave register offsets and aliased transfer/base registers to the interpreter.
+        if i.f & F_REG != 0 || i.rd == i.rn {
+            return None;
+        }
+    } else if i.f & F_INDEX == 0 {
         return None;
     }
     if i.f & F_REG != 0 && (i.rm >= 15 || i.rs != SH_LSL || i.b > 3) {
@@ -475,7 +904,7 @@ fn memory_access(i: &Inst) -> Option<(u32, u32)> {
     }
 }
 
-fn memory_address(code: &mut Vec<u32>, i: &Inst, base: u32, recent: Option<u8>) -> u32 {
+fn moved_address(code: &mut Vec<u32>, i: &Inst, base: u32, recent: Option<u8>) -> u32 {
     let specialized = matches!(i.op, Op::LoadWord | Op::StoreWord);
     let subtract = !specialized && i.f & F_ADD == 0;
     if !specialized && i.f & F_REG != 0 {
@@ -488,6 +917,181 @@ fn memory_address(code: &mut Vec<u32>, i: &Inst, base: u32, recent: Option<u8>) 
         arithmetic_imm(code, ADDRESS, base, i.imm, subtract, false);
     }
     ADDRESS
+}
+
+/// Only the two TPIDR user thread registers serviced by the interpreter.
+fn tls_offset(i: &Inst) -> Option<usize> {
+    if i.rd >= 15 || i.rs != 15 || i.a != 0 || i.rn != 13 || i.rm != 0 {
+        return None;
+    }
+    match i.b {
+        2 => Some(offset_of!(State, tls_rw)),
+        3 => Some(offset_of!(State, tls_ro)),
+        _ => None,
+    }
+}
+
+fn supports_dual(i: &Inst) -> bool {
+    if i.rd >= 15
+        || i.rs >= 15
+        || i.rd == i.rs
+        || i.f & !(F_ADD | F_ALIGN_PC | F_INDEX | F_REG | F_WBACK) != 0
+        || (i.f & F_REG != 0 && (i.rm >= 15 || i.b != 0))
+    {
+        return false;
+    }
+    if i.rn == 15 {
+        return i.op == Op::Ldrd && i.f & (F_INDEX | F_REG | F_WBACK) == F_INDEX;
+    }
+    i.rn < 15 && i.f & F_ALIGN_PC == 0 && (i.f & F_WBACK == 0 || i.rn != i.rd && i.rn != i.rs)
+}
+
+fn emit_dual(
+    code: &mut Vec<u32>,
+    i: &Inst,
+    pc: u32,
+    thumb: bool,
+    recent: Option<u8>,
+) -> (Option<usize>, usize) {
+    let base = if i.rn == 15 {
+        let ahead = pc.wrapping_add(if thumb { 4 } else { 8 });
+        let base = if i.f & F_ALIGN_PC != 0 {
+            ahead & !3
+        } else {
+            ahead
+        };
+        mov32(code, LEFT, base);
+        LEFT
+    } else {
+        operand(code, LEFT, i.rn, recent)
+    };
+    let moved = moved_address(code, i, base, recent);
+    let address = if i.f & F_INDEX != 0 { moved } else { base };
+    let write = i.op == Op::Strd;
+    // If either word can fault, leave the entire instruction to the interpreter.
+    // The interpreter decides whether the first store commits before a second fault.
+    let guard = memory_pointer(code, address, 8, write);
+    if write {
+        let low = operand(code, LEFT, i.rd, recent);
+        let high = operand(code, RIGHT, i.rs, recent);
+        code.push(memory_word(0xb900_0000, low, ENTRY, 0));
+        code.push(memory_word(0xb900_0000, high, ENTRY, 4));
+    } else {
+        code.push(memory_word(0xb940_0000, RIGHT, ENTRY, 0));
+        code.push(memory_word(0xb940_0000, SHIFTED, ENTRY, 4));
+        store_reg(code, RIGHT, i.rd);
+        store_reg(code, SHIFTED, i.rs);
+    }
+    if i.f & F_WBACK != 0 && (i.f & F_REG != 0 || i.imm != 0) {
+        store_reg(code, moved, i.rn);
+    }
+    guard
+}
+
+/// One-plane NEON structures fill consecutive D registers in memory order for every lane size.
+fn contiguous_structure(word: u32) -> Option<u32> {
+    if word & 0xff90_0000 != 0xf400_0000 || word >> 16 & 15 == 15 {
+        return None;
+    }
+    match word >> 8 & 15 {
+        7 => Some(1),
+        10 => Some(2),
+        6 => Some(3),
+        2 => Some(4),
+        _ => None,
+    }
+}
+
+fn emit_structure(code: &mut Vec<u32>, word: u32, recent: Option<u8>) -> (Option<usize>, usize) {
+    let groups = contiguous_structure(word).expect("validated contiguous structure");
+    let size = groups * 8;
+    let write = word & (1 << 21) == 0;
+    let rn = (word >> 16 & 15) as u8;
+    let rm = (word & 15) as u8;
+    let d = ((word >> 22 & 1) << 4) | (word >> 12 & 15);
+    let base = operand(code, LEFT, rn, recent);
+
+    // The slow interpreter handles cross-page accesses lane by lane, including partial effects.
+    let guard = memory_pointer(code, base, size, write);
+    for group in 0..groups {
+        let state_offset = offset_of!(State, d) / 8 + ((d + group) & 31) as usize;
+        let state_address = (state_offset as u32) << 10 | STATE << 5 | SHIFT_HIGH;
+        let memory_address = group << 10 | ENTRY << 5 | SHIFT_HIGH;
+        if write {
+            code.push(0xf940_0000 | state_address);  // ldr x10, [state, #D offset]
+            code.push(0xf900_0000 | memory_address); // str x10, [pointer, #group offset]
+        } else {
+            code.push(0xf940_0000 | memory_address);
+            code.push(0xf900_0000 | state_address);
+        }
+    }
+    match rm {
+        15 => {}
+        13 => {
+            arithmetic_imm(code, RESULT, base, size, false, false);
+            store_reg(code, RESULT, rn);
+        }
+        rm => {
+            let increment = operand(code, RIGHT, rm, recent);
+            code.push(reg3(0x0b00_0000, RESULT, base, increment)); // add w4, base, increment
+            store_reg(code, RESULT, rn);
+        }
+    }
+    guard
+}
+
+fn supports_multiple(i: &Inst) -> bool {
+    i.rn < 15
+        && i.a <= 3
+        && (1..1 << 15).contains(&i.imm)
+        && (i.f & F_WBACK == 0 || i.imm & (1 << i.rn) == 0)
+}
+
+fn emit_multiple(code: &mut Vec<u32>, i: &Inst, recent: Option<u8>) -> (Option<usize>, usize) {
+    let size = 4 * i.imm.count_ones();
+    let write = i.op == Op::Stm;
+    let increment = i.a & 1 != 0;
+    let writeback = i.f & F_WBACK != 0;
+    let base = operand(code, LEFT, i.rn, recent);
+    let offset = match i.a {
+        0 => size - 4,
+        1 => 0,
+        2 => size,
+        _ => 4,
+    };
+    let address = if offset == 0 {
+        base
+    } else {
+        arithmetic_imm(code, ADDRESS, base, offset, !increment, false);
+        ADDRESS
+    };
+    if writeback {
+        arithmetic_imm(code, SHIFTED, base, size, !increment, false);
+    }
+
+    // The whole span must be fast and stay within one page. Rejected accesses run the
+    // interpreter, which applies its precise fault and partial-store behavior.
+    let guard = memory_pointer(code, address, size, write);
+    let mut list = i.imm;
+    let mut offset = 0;
+    while list != 0 {
+        let guest = list.trailing_zeros() as u8;
+        list &= list - 1;
+        if write {
+            let value = operand(code, LEFT, guest, recent);
+            code.push(memory_word(0xb900_0000, value, ENTRY, offset));
+        } else {
+            code.push(memory_word(0xb940_0000, LEFT, ENTRY, offset));
+            if guest != 15 {
+                store_reg(code, LEFT, guest);
+            }
+        }
+        offset += 4;
+    }
+    if writeback {
+        store_reg(code, SHIFTED, i.rn);
+    }
+    guard
 }
 
 fn reg3(op: u32, destination: u32, left: u32, right: u32) -> u32 {

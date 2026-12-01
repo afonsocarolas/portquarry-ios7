@@ -34,6 +34,15 @@ pub const BITMAP_ARGB: u32 = 18;
 pub const BITMAP_RGB: u32 = 19;
 pub const IMAGE_CHANNELS: u32 = 20;
 pub const BITMAP_SOURCE_OVER: u32 = 21;
+#[cfg(target_os = "android")]
+pub const TILED_SOURCE_OVER: u32 = 24;
+#[cfg(target_os = "android")]
+pub const BITMAP_RECTANGLE_FILL: u32 = 22;
+#[cfg(target_os = "android")]
+pub const BITMAP_GRAY: u32 = 23;
+#[cfg(target_os = "android")]
+pub const LAST: u32 = TILED_SOURCE_OVER;
+#[cfg(not(target_os = "android"))]
 pub const LAST: u32 = BITMAP_SOURCE_OVER;
 
 /// Where the guest goes on after a native routine.
@@ -64,9 +73,21 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         ROW_END => return row_end(cpu).ok().flatten(),
         MODULATE => return modulate(cpu).ok().flatten(),
         GRAY_BILINEAR => return gray_bilinear(cpu).ok().flatten(),
+        #[cfg(not(target_os = "android"))]
         BITMAP_ARGB => return bitmap_draw::<false>(cpu).ok().flatten(),
+        #[cfg(not(target_os = "android"))]
         BITMAP_RGB => return bitmap_draw::<true>(cpu).ok().flatten(),
+        #[cfg(target_os = "android")]
+        BITMAP_ARGB => return bitmap_draw::<ARGB_BYTES>(cpu).ok().flatten(),
+        #[cfg(target_os = "android")]
+        BITMAP_RGB => return bitmap_draw::<RGB_BYTES>(cpu).ok().flatten(),
+        #[cfg(target_os = "android")]
+        BITMAP_RECTANGLE_FILL => return crate::rectangle_fill::fill_rectangle(cpu).then_some(Next::Return),
+        #[cfg(target_os = "android")]
+        BITMAP_GRAY => return bitmap_draw::<GRAY_BYTES>(cpu).ok().flatten(),
         IMAGE_CHANNELS => return image_channels(cpu).ok().flatten(),
+        #[cfg(target_os = "android")]
+        TILED_SOURCE_OVER => return tiled_source_over(cpu).ok().flatten(),
         BITMAP_SOURCE_OVER => return bitmap_source_over(cpu).ok().flatten(),
         SYSTEM_SOUND_SILENT => {
             cpu.st.r[0] = 0;
@@ -269,6 +290,126 @@ fn bitmap_source_over(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     Ok(Some(Next::Return))
 }
 
+/// The tiled premultiplied-ARGB source-over compositor in CoreGraphics 10A403.
+#[cfg(target_os = "android")]
+fn tiled_source_over(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    use crate::mem::FLAG_MASK;
+
+    let [width, height, destination, pitch] = std::array::from_fn(|index| cpu.st.r[index]);
+    let sp = cpu.st.r[13];
+    let Some(stack) = bitmap_range(i64::from(sp) - 0x44, i64::from(sp) + 0x18) else {
+        return Ok(None);
+    };
+    if !sp.is_multiple_of(4)
+        || !destination.is_multiple_of(4)
+        || !(1..=4096).contains(&width)
+        || !(1..=4096).contains(&height)
+        || !(width..=16384).contains(&pitch)
+        || !bitmap_access(cpu, &stack, PROT_R | PROT_W)
+    {
+        return Ok(None);
+    }
+    let tile_width = cpu.mem.read32(sp)?;
+    let tile_height = cpu.mem.read32(sp + 4)?;
+    let source = cpu.mem.read32(sp + 8)?;
+    let tile_pitch = cpu.mem.read32(sp + 12)?;
+    let offset_x = cpu.mem.read32(sp + 16)?;
+    let offset_y = cpu.mem.read32(sp + 20)?;
+    if !source.is_multiple_of(4)
+        || !(1..=4096).contains(&tile_width)
+        || !(1..=4096).contains(&tile_height)
+        || !(tile_width..=16384).contains(&tile_pitch)
+        || offset_x >= tile_width
+        || offset_y >= tile_height
+    {
+        return Ok(None);
+    }
+    let bounds = |base: u32, pitch: u32, rows: u32, columns: u32| {
+        let bytes = (i64::from(rows - 1) * i64::from(pitch) + i64::from(columns)) * 4;
+        (bytes <= 16 * 1024 * 1024)
+            .then(|| bitmap_range(i64::from(base), i64::from(base) + bytes))
+            .flatten()
+    };
+    let (Some(input), Some(output)) = (
+        bounds(source, tile_pitch, tile_height, tile_width),
+        bounds(destination, pitch, height, width),
+    ) else {
+        return Ok(None);
+    };
+    if !bitmap_access(cpu, &input, PROT_R)
+        || !bitmap_access(cpu, &output, PROT_R | PROT_W)
+        || bitmap_overlaps(&input, &output)
+        || bitmap_overlaps(&input, &stack)
+        || bitmap_overlaps(&output, &stack)
+    {
+        return Ok(None);
+    }
+    // Distinct guest page addresses can still map the same host backing through map_ptr.
+    let page_indices = |bytes: &Range<u64>| {
+        ((bytes.start >> PAGE_SHIFT) as usize)..=(((bytes.end - 1) >> PAGE_SHIFT) as usize)
+    };
+    let backing = |page| cpu.mem.entry(page) & !FLAG_MASK;
+    let stack_pages: Vec<usize> = page_indices(&stack).map(backing).collect();
+    let mut source_pages: Vec<usize> = page_indices(&input).map(backing).collect();
+    if source_pages.iter().any(|page| stack_pages.contains(page)) {
+        return Ok(None);
+    }
+    source_pages.sort_unstable();
+    if page_indices(&output)
+        .map(backing)
+        .any(|page| stack_pages.contains(&page) || source_pages.binary_search(&page).is_ok())
+    {
+        return Ok(None);
+    }
+
+    let blend = |cpu: &mut Cpu, target, color: u32| -> Result<(), Fault> {
+        let alpha = color >> 24;
+        let pixel = if alpha == 255 {
+            color
+        } else {
+            color.wrapping_add(bitmap_scale(cpu.mem.read32(target)?, 255 - alpha))
+        };
+        cpu.mem.write32(target, pixel)
+    };
+    let mut offset_y = offset_y;
+    let mut final_x = offset_x;
+    for row in 0..height {
+        let source = source + offset_y * tile_pitch * 4;
+        let output = destination + row * pitch * 4;
+        let mut x = offset_x;
+        let next_x = |x| if x + 1 == tile_width { 0 } else { x + 1 };
+        for column in (0..width & !1).step_by(2) {
+            let first = cpu.mem.read32(source + x * 4)?;
+            x = next_x(x);
+            let second = cpu.mem.read32(source + x * 4)?;
+            x = next_x(x);
+            if (first | second) >> 24 != 0 {
+                blend(cpu, output + column * 4, first)?;
+                blend(cpu, output + (column + 1) * 4, second)?;
+            }
+        }
+        if width & 1 != 0 {
+            let last = cpu.mem.read32(source + x * 4)?;
+            if last >> 24 != 0 {
+                blend(cpu, output + (width - 1) * 4, last)?;
+            }
+            x = next_x(x);
+        }
+        final_x = x;
+        offset_y = if offset_y + 1 == tile_height {
+            0
+        } else {
+            offset_y + 1
+        };
+    }
+    cpu.st.r[0] = tile_height;
+    cpu.st.r[1] = 0;
+    cpu.st.r[2] = destination.wrapping_add(height * pitch * 4);
+    cpu.st.r[12] = final_x;
+    (cpu.st.n, cpu.st.z, cpu.st.c, cpu.st.v) = (false, true, true, false);
+    Ok(Some(Next::Return))
+}
+
 // Shared lookup tables in the iPhone3,1 10A403 CoreGraphics text segment.
 const BITMAP_MASKS: u32 = 0x32dc_45f0;
 const BITMAP_VERTICAL_WEIGHTS: u32 = 0x32dc_4630;
@@ -322,10 +463,31 @@ fn bitmap_extents(samples: &[BitmapSample]) -> (i64, i64) {
         })
 }
 
+#[cfg(target_os = "android")]
+const ARGB_BYTES: u8 = 4;
+#[cfg(target_os = "android")]
+const RGB_BYTES: u8 = 3;
+#[cfg(target_os = "android")]
+const GRAY_BYTES: u8 = 1;
+
 #[inline(always)]
-fn bitmap_pixel<const RGB: bool>(cpu: &mut Cpu, address: i64) -> Result<u32, Fault> {
+fn bitmap_pixel<
+    #[cfg(target_os = "android")] const PIXEL_BYTES: u8,
+    #[cfg(not(target_os = "android"))] const RGB: bool,
+>(
+    cpu: &mut Cpu,
+    address: i64,
+) -> Result<u32, Fault> {
     let address = address as u32;
-    if RGB {
+    #[cfg(target_os = "android")]
+    if PIXEL_BYTES == GRAY_BYTES {
+        return Ok(u32::from(cpu.mem.read8(address)?));
+    }
+    #[cfg(target_os = "android")]
+    let rgb = PIXEL_BYTES == RGB_BYTES;
+    #[cfg(not(target_os = "android"))]
+    let rgb = RGB;
+    if rgb {
         let r = cpu.mem.read8(address)?;
         let g = cpu.mem.read8(address + 1)?;
         let b = cpu.mem.read8(address + 2)?;
@@ -336,10 +498,24 @@ fn bitmap_pixel<const RGB: bool>(cpu: &mut Cpu, address: i64) -> Result<u32, Fau
 }
 
 /// CoreGraphics has clipped the destination and prepared the horizontal sample offsets.
-/// Its RGB and ARGB routines use the same geometry, interpolation and opacity arithmetic.
-fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+/// The RGB, ARGB and grayscale routines use the same geometry and opacity arithmetic.
+fn bitmap_draw<
+    #[cfg(target_os = "android")] const PIXEL_BYTES: u8,
+    #[cfg(not(target_os = "android"))] const RGB: bool,
+>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    #[cfg(target_os = "android")]
+    let (rgb, gray) = (PIXEL_BYTES == RGB_BYTES, PIXEL_BYTES == GRAY_BYTES);
+    #[cfg(not(target_os = "android"))]
+    let (rgb, gray) = (RGB, false);
     let [image, draw, x, y] = std::array::from_fn(|index| cpu.st.r[index]);
     let sp = cpu.st.r[13];
+    if gray
+        && (image.checked_add(0x67).is_none()
+            || draw.checked_add(0x47).is_none()
+            || !sp.is_multiple_of(4))
+    {
+        return Ok(None);
+    }
     let width = cpu.mem.read32(sp)?;
     let height = cpu.mem.read32(sp.wrapping_add(4))?;
     if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
@@ -357,7 +533,7 @@ fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     let stride = i64::from(cpu.mem.read32(draw.wrapping_add(0x40))? as i32);
     let columns = cpu.mem.read32(draw.wrapping_add(0x44))?;
     let input = cpu.mem.read32(image.wrapping_add(0x1c))?;
-    let alpha = if RGB || cpu.mem.read32(image.wrapping_add(0x20))? == 0 {
+    let alpha = if (rgb || gray) || cpu.mem.read32(image.wrapping_add(0x20))? == 0 {
         0xff00_0000
     } else {
         0
@@ -423,14 +599,14 @@ fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     let (top, bottom) = bitmap_extents(&rows);
     let (left, right) = bitmap_extents(&samples);
     let input_start = i64::from(input) + top + left;
-    let input_end = i64::from(input) + bottom + right + if RGB { 3 } else { 4 };
+    let input_end = i64::from(input) + bottom + right + if gray { 1 } else if rgb { 3 } else { 4 };
     let output_end =
         i64::from(output) + (i64::from(height - 1) * i64::from(pitch) + i64::from(width)) * 4;
     let (Some(input_range), Some(output_range), Some(stack)) = (
         bitmap_range(input_start, input_end),
         bitmap_range(i64::from(output), output_end),
         bitmap_range(
-            i64::from(sp) - if RGB { 0x88 } else { 0x7c },
+            i64::from(sp) - if rgb { 0x88 } else { 0x7c },
             i64::from(sp) + 8,
         ),
     ) else {
@@ -439,6 +615,7 @@ fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     // Decline before changing pixels if the operation can fault or if arguments alias output.
     if !bitmap_access(cpu, &input_range, PROT_R)
         || !bitmap_access(cpu, &output_range, PROT_R | PROT_W)
+        || (gray && !bitmap_access(cpu, &stack, PROT_R | PROT_W))
         || [&input_range, &column_range, &stack]
             .into_iter()
             .any(|range| bitmap_overlaps(range, &output_range))
@@ -454,16 +631,32 @@ fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         return Ok(None);
     }
 
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    if PIXEL_BYTES == ARGB_BYTES
+        && !filtered
+        && !copy
+        && alpha == 0
+        && argb_linear_over::draw(
+            cpu, &input_range, &output_range, &rows, &samples, pitch, opacity,
+        )
+    {
+        return Ok(Some(Next::Return));
+    }
+
     for (index, row) in rows.into_iter().enumerate() {
         let source = i64::from(input) + row.offset;
         let mut target = output + index as u32 * pitch * 4;
         for &column in &samples {
+            #[cfg(target_os = "android")]
+            let read = bitmap_pixel::<PIXEL_BYTES>;
+            #[cfg(not(target_os = "android"))]
+            let read = bitmap_pixel::<RGB>;
             let sample = |cpu: &mut Cpu, address| {
-                let base = bitmap_pixel::<RGB>(cpu, address)?;
+                let base = read(cpu, address)?;
                 if row.shift == 0 {
                     Ok(base)
                 } else {
-                    Ok(row.mix(base, bitmap_pixel::<RGB>(cpu, address + row.neighbor)?))
+                    Ok(row.mix(base, read(cpu, address + row.neighbor)?))
                 }
             };
             let address = source + column.offset;
@@ -471,7 +664,11 @@ fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
             if column.shift != 0 {
                 pixel = column.mix(pixel, sample(cpu, address + column.neighbor)?);
             }
-            if RGB {
+            #[cfg(target_os = "android")]
+            if gray {
+                pixel = pixel | pixel << 8 | pixel << 16;
+            }
+            if rgb {
                 pixel >>= 8;
             }
             pixel |= alpha;
@@ -492,6 +689,118 @@ fn bitmap_draw<const RGB: bool>(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         }
     }
     Ok(Some(Next::Return))
+}
+
+#[cfg(all(target_arch = "aarch64", any(target_os = "android", test)))]
+mod argb_linear_over {
+    use super::{bitmap_scale, BitmapSample, Cpu, Range};
+    use crate::mem::{FLAG_MASK, PAGE_SHIFT, PAGE_SIZE};
+    use core::arch::aarch64::*;
+
+    pub(super) fn draw(
+        cpu: &mut Cpu,
+        input: &Range<u64>,
+        output: &Range<u64>,
+        rows: &[BitmapSample],
+        columns: &[BitmapSample],
+        pitch: u32,
+        opacity: u32,
+    ) -> bool {
+        let row_bytes = columns.len() as i64 * 4;
+        let size = rows.len() as u64 * row_bytes as u64;
+        if size < 16_384
+            || columns.len() != pitch as usize
+            || input.end - input.start != size
+            || output.end - output.start != size
+            || (input.start | output.start) & 3 != 0
+            || !(1..255).contains(&opacity)
+            || cpu.side
+            || !cpu.link.is_null()
+            || cpu.mem.write_log.is_some()
+        {
+            return false;
+        }
+        let linear = |samples: &[BitmapSample], step: i64| {
+            samples.iter().enumerate().all(|(index, sample)| {
+                sample.shift == 0 && sample.offset == samples[0].offset + index as i64 * step
+            })
+        };
+        if !linear(columns, 4) || !linear(rows, row_bytes) {
+            return false;
+        }
+        // The caller verified protections and non-overlapping guest ranges. Owned
+        // pages cannot alias distinct owned pages. Shared and borrowed mappings
+        // keep the original path, and each raw operation stays inside one page.
+        let owned = |range: &Range<u64>| {
+            ((range.start >> PAGE_SHIFT)..=((range.end - 1) >> PAGE_SHIFT)).all(|page| {
+                cpu.mem.host_page((page << PAGE_SHIFT) as u32).is_some_and(|(_, owned)| owned)
+            })
+        };
+        if !owned(input) || !owned(output) {
+            return false;
+        }
+        let offset_mask = FLAG_MASK as u64;
+        let mut consumed = 0;
+        while consumed < size {
+            let source = input.start + consumed;
+            let destination = output.start + consumed;
+            let source_offset = source & offset_mask;
+            let destination_offset = destination & offset_mask;
+            let bytes = (size - consumed)
+                .min(u64::from(PAGE_SIZE) - source_offset.max(destination_offset));
+            let page = |address| cpu.mem.entry((address >> PAGE_SHIFT) as usize) & !FLAG_MASK;
+            let source = (page(source) + source_offset as usize) as *const u8;
+            let destination = (page(destination) + destination_offset as usize) as *mut u8;
+            // Both 4-byte-aligned regions fit in their validated owned guest pages.
+            unsafe { blend(source, destination, bytes as usize, opacity) };
+            consumed += bytes;
+        }
+        true
+    }
+
+    #[inline(always)]
+    unsafe fn blend(source: *const u8, destination: *mut u8, bytes: usize, opacity: u32) {
+        let alpha_lanes = vld1q_u8([3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15].as_ptr());
+        let inverse_opacity = vdupq_n_u8((255 - opacity) as u8);
+        let zero = vdupq_n_u32(0);
+        let ones = vdupq_n_u16(1);
+        let scale = |value, factor| {
+            let low = vmull_u8(vget_low_u8(value), vget_low_u8(factor));
+            let high = vmull_high_u8(value, factor);
+            let round_down = |p| vaddq_u16(vaddq_u16(p, vshrq_n_u16::<8>(p)), ones);
+            vshrn_high_n_u16::<8>(vshrn_n_u16::<8>(round_down(low)), round_down(high))
+        };
+        let vector_bytes = bytes & !15;
+        for offset in (0..vector_bytes).step_by(16) {
+            let src = vld1q_u8(source.add(offset));
+            let src_words = vreinterpretq_u32_u8(src);
+            let source_alpha = vshrq_n_u32::<24>(src_words);
+            if vmaxvq_u32(source_alpha) == 0 {
+                continue;
+            }
+            // For nonzero opacity the original rounded-up source scale keeps a
+            // nonzero alpha nonzero. Transparent lanes must retain the full dst
+            // word even if the otherwise transparent source has nonzero colors.
+            let source_scale = vreinterpretq_u32_u8(scale(src, inverse_opacity));
+            let pixel = vsubq_u32(src_words, source_scale);
+            let pixel_alpha = vqtbl1q_u8(vreinterpretq_u8_u32(pixel), alpha_lanes);
+            let dst = vld1q_u8(destination.add(offset));
+            let below = vreinterpretq_u32_u8(scale(dst, vmvnq_u8(pixel_alpha)));
+            let over = vaddq_u32(pixel, below);
+            let kept = vbslq_u32(vceqq_u32(source_alpha, zero), vreinterpretq_u32_u8(dst), over);
+            vst1q_u8(destination.add(offset), vreinterpretq_u8_u32(kept));
+        }
+        for offset in (vector_bytes..bytes).step_by(4) {
+            let pixel = u32::from_le(source.add(offset).cast::<u32>().read_unaligned());
+            let pixel = pixel.wrapping_sub(bitmap_scale(pixel, 255 - opacity));
+            let alpha = pixel >> 24;
+            if alpha != 0 {
+                let target = destination.add(offset).cast::<u32>();
+                let below = u32::from_le(target.read_unaligned());
+                target.write_unaligned(pixel.wrapping_add(bitmap_scale(below, 255 - alpha)).to_le());
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1407,4 +1716,168 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         output = output.wrapping_add(4);
     }
     Ok(Some(Next::Return))
+}
+
+#[cfg(all(test, target_arch = "aarch64", not(target_os = "android")))]
+mod argb_linear_over_tests {
+    use super::*;
+    use crate::mem::PAGE_SIZE;
+
+    const IMAGE: u32 = 0x10000;
+    const DRAW: u32 = 0x10100;
+    const STACK: u32 = 0x10200;
+    const COLUMNS: u32 = 0x11000;
+    const INPUT: u32 = 0x40000;
+    const OUTPUT: u32 = 0x60000;
+    const ALIAS: u32 = 0x80000;
+    const MAPPED: usize = 10 * PAGE_SIZE as usize;
+    const RW: u32 = (PROT_R | PROT_W) as u32;
+
+    fn random(state: &mut u32) -> u8 {
+        *state ^= *state << 13;
+        *state ^= *state >> 17;
+        *state ^= *state << 5;
+        *state as u8
+    }
+
+    fn samples(count: u32, step: u32) -> Vec<BitmapSample> {
+        (0..count)
+            .map(|i| BitmapSample {
+                offset: i64::from(i * step),
+                neighbor: 0,
+                shift: 0,
+                mask: 0,
+            })
+            .collect()
+    }
+
+    fn ranges(input: u32, output: u32, size: u32) -> (Range<u64>, Range<u64>) {
+        let range = |address: u32| u64::from(address)..u64::from(address + size);
+        (range(input), range(output))
+    }
+
+    fn fixture(width: u32, height: u32, input: u32, output: u32) -> Cpu {
+        let mut cpu = Cpu::new();
+        assert!(cpu.mem.map(IMAGE, 0x3000, RW));
+        // Independent host allocations ensure correctness does not depend on
+        // consecutive guest pages having consecutive host backing.
+        for base in [INPUT, OUTPUT] {
+            for offset in (0..MAPPED as u32).step_by(PAGE_SIZE as usize) {
+                assert!(cpu.mem.map(base + offset, PAGE_SIZE as u64, RW));
+            }
+        }
+        for (address, word) in [
+            (IMAGE + 0x1c, input),
+            (IMAGE + 0x20, 1),
+            (DRAW + 0xc, output),
+            (DRAW + 0x10, width),
+            (DRAW + 0x20, 4),
+            (DRAW + 0x28, 16),
+            (DRAW + 0x40, width * 4),
+            (DRAW + 0x44, COLUMNS),
+            (STACK, width),
+            (STACK + 4, height),
+        ] {
+            cpu.mem.write32(address, word).unwrap();
+        }
+        for x in 0..width {
+            cpu.mem.write32(COLUMNS + x * 4, x * 4 << 4).unwrap();
+        }
+        cpu.st.r[..4].copy_from_slice(&[IMAGE, DRAW, 0, 0]);
+        cpu.st.r[13] = STACK;
+        cpu
+    }
+
+    #[test]
+    fn packed_blend_matches_scalar_for_alphas_opacities_and_page_tails() {
+        let mut seed = 0xfcae_1b45;
+        for (case, width) in [32, 59, 64, 127, 128, 640].into_iter().enumerate() {
+            let height = 16_384 / (width * 4) + 2;
+            let input = INPUT + 4092;
+            let output = OUTPUT + 4080 - case as u32 * 4;
+            let size = height * width * 4;
+            let rows = samples(height, width * 4);
+            let columns = samples(width, 4);
+            let mut cpu = fixture(width, height, input, output);
+            let mut foreground: Vec<_> = (0..MAPPED).map(|_| random(&mut seed)).collect();
+            let original: Vec<_> = (0..MAPPED).map(|_| random(&mut seed)).collect();
+            for (index, bytes) in foreground.chunks_exact_mut(4).enumerate() {
+                // Include whole transparent vectors, mixed opaque and transparent
+                // lanes, wrap-prone malformed pixels, and random premultiplied ones.
+                match index % 32 {
+                    0..=7 => bytes[3] = 0,
+                    8..=12 => bytes.fill(255),
+                    13..=19 => {
+                        let alpha = bytes[3];
+                        bytes[..3].iter_mut().for_each(|byte| *byte = (*byte).min(alpha));
+                    }
+                    _ => {}
+                }
+            }
+            assert!(cpu.mem.write_raw(INPUT, &foreground));
+            let (source, destination) = ranges(input, output, size);
+            for opacity in [0u32, 1, 2, 102, 191, 253, 254, 255] {
+                cpu.mem.write32(DRAW + 8, opacity).unwrap();
+                assert!(cpu.mem.write_raw(OUTPUT, &original));
+                let registers = cpu.st.r;
+                let flags = cpu.st.cpsr();
+                let vectors = cpu.st.d;
+                assert!(matches!(bitmap_draw::<false>(&mut cpu), Ok(Some(Next::Return))));
+                let mut expected = vec![0; MAPPED];
+                assert!(cpu.mem.read_raw(OUTPUT, &mut expected));
+                assert!(cpu.mem.write_raw(OUTPUT, &original));
+                let used = argb_linear_over::draw(
+                    &mut cpu, &source, &destination, &rows, &columns, width, opacity,
+                );
+                assert_eq!(used, (1..255).contains(&opacity));
+                if !used {
+                    assert!(matches!(bitmap_draw::<false>(&mut cpu), Ok(Some(Next::Return))));
+                }
+                let mut actual = vec![0; MAPPED];
+                assert!(cpu.mem.read_raw(OUTPUT, &mut actual));
+                assert_eq!(expected, actual, "width={width}, opacity={opacity}");
+                assert_eq!((cpu.st.r, cpu.st.cpsr(), cpu.st.d), (registers, flags, vectors));
+                assert!(cpu.mem.read_raw(INPUT, &mut actual));
+                assert_eq!(actual, foreground);
+            }
+        }
+    }
+
+    #[test]
+    fn alias_logs_and_non_linear_geometry_never_write() {
+        let width = 64;
+        let height = 64;
+        let size = height * width * 4;
+        let rows = samples(height, width * 4);
+        let mut columns = samples(width, 4);
+        let mut cpu = fixture(width, height, INPUT, OUTPUT);
+        let (source, destination) = ranges(INPUT, OUTPUT, size);
+        let raw = [0xfe; 128];
+        assert!(cpu.mem.write_raw(INPUT, &raw));
+        assert!(cpu.mem.write_raw(OUTPUT, &raw));
+
+        cpu.mem.write_log = Some(Vec::new());
+        assert!(!argb_linear_over::draw(&mut cpu, &source, &destination, &rows, &columns, width, 102));
+        assert!(cpu.mem.write_log.take().unwrap().is_empty());
+        columns[6].offset = columns[5].offset;
+        assert!(!argb_linear_over::draw(&mut cpu, &source, &destination, &rows, &columns, width, 102));
+        columns[6].offset = columns[5].offset + 4;
+
+        for index in 0..4 {
+            let page = cpu.mem.host_page(OUTPUT + index * PAGE_SIZE).unwrap().0;
+            assert!(cpu.mem.map_ptr(ALIAS + index * PAGE_SIZE, PAGE_SIZE as u64, RW, page as *mut u8));
+        }
+        let (alias, _) = ranges(ALIAS, OUTPUT, size);
+        assert!(!argb_linear_over::draw(&mut cpu, &alias, &destination, &rows, &columns, width, 102));
+        assert!(!argb_linear_over::draw(&mut cpu, &destination, &alias, &rows, &columns, width, 102));
+
+        let mut read_back = [0; 128];
+        assert!(cpu.mem.read_raw(OUTPUT, &mut read_back));
+        assert_eq!(read_back, raw);
+        assert!(cpu.mem.protect(OUTPUT + PAGE_SIZE, PAGE_SIZE as u64, PROT_R as u32));
+        cpu.mem.write32(DRAW + 8, 191).unwrap();
+        assert!(matches!(bitmap_draw::<false>(&mut cpu), Ok(None)));
+        assert!(cpu.mem.read_raw(OUTPUT, &mut read_back));
+        assert_eq!(read_back, raw);
+    }
 }

@@ -10,6 +10,8 @@ mod firmware;
 mod gles;
 mod guest_call;
 mod icons;
+#[cfg(target_os = "android")]
+mod guest_inflate;
 mod input;
 mod launch_services;
 mod local_socket;

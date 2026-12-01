@@ -264,6 +264,10 @@ impl GuestSession {
 
     fn leave_foreground(&mut self) -> io::Result<bool> {
         let Some(app) = self.foreground.as_mut() else {
+            #[cfg(target_os = "android")]
+            if self.process.coalescing_workspace_home() {
+                return Ok(self.home);
+            }
             if self.home {
                 self.process.press_home_button(None);
             }
@@ -282,6 +286,9 @@ impl GuestSession {
         }
         if self.returning_home.is_none() {
             app.process.set_sound(false);
+            #[cfg(target_os = "android")]
+            self.process.press_single_workspace_home(app.snapshot.take());
+            #[cfg(not(target_os = "android"))]
             self.process.press_home_button(app.snapshot.take());
             self.returning_home = Some(Instant::now() + Duration::from_secs(10));
             self.settling_home = true;

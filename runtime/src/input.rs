@@ -184,6 +184,11 @@ impl Input {
             && mach.input_queue_idle()
     }
 
+    #[cfg(target_os = "android")]
+    pub(crate) fn home_button_released(&self) -> bool {
+        self.home_button.is_none()
+    }
+
     pub(crate) fn deadline(&self) -> Option<Instant> {
         self.wake
     }

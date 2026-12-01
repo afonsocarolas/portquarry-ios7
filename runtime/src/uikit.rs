@@ -48,8 +48,34 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu, optimize_notes: bool) {
     let notes_routines = [
         (0x363d4f7c, native::IMAGE_CHANNELS),
         (0x32ca3904, native::BITMAP_SOURCE_OVER),
+        #[cfg(target_os = "android")]
+        (0x32ce_b8b4, native::BITMAP_GRAY),
     ];
     let notes_routines: &[_] = if optimize_notes { &notes_routines } else { &[] };
+    #[cfg(target_os = "android")]
+    {
+        let addr = 0x32ca_bcf0;
+        let mut signature = [0; 10];
+        if cpu.mem.read_raw(addr, &mut signature)
+            && signature == [0xf0, 0xb5, 0x03, 0xaf, 0x2d, 0xe9, 0x00, 0x0d, 0x85, 0xb0]
+        {
+            cpu.natives.insert(addr, native::BITMAP_RECTANGLE_FILL);
+            cpu.mark(addr);
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let address = 0x32ce_a24c;
+        let mut signature = [0; 16];
+        if cpu.mem.read_raw(address, &mut signature)
+            && signature
+                == [0xf0, 0xb5, 0x03, 0xaf, 0x2d, 0xe9, 0x00, 0x0d,
+                    0x89, 0xb0, 0x1b, 0x1a, 0xfe, 0x69, 0xd7, 0xf8]
+        {
+            cpu.natives.insert(address, native::TILED_SOURCE_OVER);
+            cpu.mark(address);
+        }
+    }
     for (address, routine) in routines.into_iter().chain(notes_routines.iter().copied()) {
         cpu.natives.insert(address, routine);
         cpu.mark(address);

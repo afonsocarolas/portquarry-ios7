@@ -433,7 +433,34 @@ impl Process {
         Ok(())
     }
 
+    #[cfg(target_os = "android")]
+    pub fn press_single_workspace_home(&mut self, frame: Option<DisplayFrame>) {
+        let arm = frame.is_some()
+            && self.input.home_button_released()
+            && self.mach.workspace_application_active();
+        self.press_home_button(frame);
+        if arm {
+            if let Some(snapshot) = &mut self.workspace_snapshot {
+                snapshot.arm_single_home();
+            }
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn clear_single_workspace_home(&mut self) {
+        if let Some(snapshot) = &mut self.workspace_snapshot {
+            snapshot.clear_single_home();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn coalescing_workspace_home(&self) -> bool {
+        self.workspace_snapshot.as_ref().is_some_and(WorkspaceSnapshot::coalescing_single_home)
+    }
+
     pub fn press_home_button(&mut self, frame: Option<DisplayFrame>) {
+        #[cfg(target_os = "android")]
+        self.clear_single_workspace_home();
         if let Some(snapshot) = &mut self.workspace_snapshot {
             snapshot.frame = frame;
         }
@@ -482,6 +509,8 @@ impl Process {
     }
 
     pub fn finish_workspace_launch(&mut self, app: &mut Self, visible: bool) -> io::Result<()> {
+        #[cfg(target_os = "android")]
+        self.clear_single_workspace_home();
         let Some(launch) = app.workspace_launch.take() else {
             return Ok(());
         };
@@ -536,6 +565,8 @@ impl Process {
     }
 
     pub fn close_workspace_application(&mut self) -> io::Result<()> {
+        #[cfg(target_os = "android")]
+        self.clear_single_workspace_home();
         self.mach.workspace_closed(0).map_err(workspace_error)
     }
 
@@ -977,6 +1008,12 @@ impl Process {
         }
         let optimize_notes = cfg!(target_os = "android") && self.info.process_name() == b"MobileNotes";
         crate::uikit::install_compositor_routines(&mut self.cpu, optimize_notes);
+        #[cfg(target_os = "android")]
+        if crate::guest_inflate::recognized(&self.cpu.mem) {
+            let address = crate::guest_inflate::ENTRY;
+            self.cpu.breaks.insert(address);
+            self.cpu.mark(address);
+        }
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
         crate::system_sound::install(&mut self.cpu);
         self.install_openal();
@@ -1172,6 +1209,29 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                #[cfg(target_os = "android")]
+                if address == crate::workspace_snapshot::HOME_DEFERRED_EVENT {
+                    if self.scheduler.current.id == 1
+                        && self.input.home_button_released()
+                        && self.mach.workspace_application_active()
+                    {
+                        if let Some(snapshot) = &mut self.workspace_snapshot {
+                            snapshot.shorten_home_defer(&mut self.cpu);
+                        }
+                    }
+                    self.cpu.skip_break = true;
+                    continue;
+                }
+                #[cfg(target_os = "android")]
+                if address == crate::guest_inflate::ENTRY {
+                    if let Some(result) = crate::guest_inflate::prepare(&self.cpu) {
+                        result.apply(&mut self.cpu.mem)?;
+                        self.return_from_break(self.cpu.st.r[0]);
+                    } else {
+                        self.cpu.skip_break = true;
+                    }
+                    continue;
+                }
                 if self.camera.is_none()
                     && self.uikit_observer.as_ref().is_some_and(|observer| {
                         address == observer.address + crate::uikit::OBSERVER_ENTRY

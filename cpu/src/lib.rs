@@ -7,6 +7,8 @@ pub mod inst;
 mod jit;
 pub mod mem;
 pub mod native;
+#[cfg(target_os = "android")]
+mod rectangle_fill;
 pub mod simd;
 pub mod thumb;
 
