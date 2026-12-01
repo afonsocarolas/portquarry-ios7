@@ -3,6 +3,8 @@
 pub mod arm;
 pub mod cpu;
 pub mod inst;
+#[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+mod jit;
 pub mod mem;
 pub mod native;
 pub mod simd;

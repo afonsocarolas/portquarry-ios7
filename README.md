@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Run the original iPhone 4 iOS 6.0 userland on a modern iPhone, iPad, or Android device. Slide to unlock, launch apps from SpringBoard, and play [BuzzBee](games/buzzbee/README.md), a game written for iOS 6 and included in both builds. The two hosts share a Rust ARMv7 interpreter and Darwin compatibility layer.
+Run the original iPhone 4 iOS 6.0 userland on a modern iPhone, iPad, or Android device. Slide to unlock, launch apps from SpringBoard, and play [BuzzBee](games/buzzbee/README.md), a game written for iOS 6 and included in both builds. Both hosts share a Rust ARMv7 CPU core and Darwin compatibility layer.
 
 [Project website](https://atomsprout.com/portquarry/) · [YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) · [Report an issue](https://github.com/atomsprout/portquarry/issues)
 
@@ -18,7 +18,7 @@ Choose a release on GitHub and expand **Assets** for the installers and SHA-256 
 
 ### iPhone and iPad setup
 
-Download the IPA and use [Sideloadly](https://sideloadly.io/), [AltStore](https://altstore.io/), or [SideStore](https://sidestore.io/) to sign and install it. Follow your tool's prompts for Developer Mode and signing trust. The [full iOS installation guide](docs/ios-sideload.md) is available in Simplified Chinese.
+Download the IPA and use [Sideloadly](https://sideloadly.io/), [AltStore](https://altstore.io/), or [SideStore](https://sidestore.io/) to sign and install it. Follow your tool's prompts for Developer Mode and signing trust. See the [full iOS installation guide](docs/ios-sideload.md).
 
 ### Android setup
 
@@ -30,7 +30,7 @@ Download the APK to your phone and open it. If Android prompts you, allow instal
 2. If you've already downloaded the firmware, tap **Choose File** and select the IPSW or a supported PortQuarry firmware archive. **Copy Link** and **Safari** on iOS or **Open in Browser** on Android give you the same [Apple download](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw).
 3. Slide to unlock, tap an app on the Home screen, and press the round Home button to go back. Swipe left from the first page to find BuzzBee. The gear opens PortQuarry's host settings and app shortcuts.
 
-The public IPA and APK ship without Apple firmware. See the [firmware import guide](docs/ios-app.md#提供固件和应用) for archive formats.
+The public IPA and APK ship without Apple firmware. See the [firmware import guide](docs/ios-app.md#firmware-and-app-import) for archive formats.
 
 ## What works
 
@@ -64,9 +64,9 @@ Pixel 6 results are medians of three runs per version and include screenshot cap
 
 ## Architecture
 
-![PortQuarry architecture. The iOS and Android hosts share a Rust session, ARMv7 interpreter, and Darwin runtime for the original iOS 6 guest.](sites/assets/architecture.svg)
+![PortQuarry architecture. The iOS and Android hosts share a Rust session, ARMv7 CPU core, and Darwin runtime for the original iOS 6 guest.](sites/assets/architecture.svg)
 
-The shared Rust session passes touches to the foreground guest and returns frames to either host. The runtime loads the original Mach-O executables from the iPhone 4 firmware, interprets their ARMv7 code, and supplies the Darwin interfaces they call. It runs without JIT or Python.
+The shared Rust session passes touches to the foreground guest and returns frames to either host. The runtime loads the original Mach-O executables from the iPhone 4 firmware and supplies the Darwin interfaces they call. Android compiles hot ARMv7 blocks to AArch64. The interpreter handles the rest and runs the guest on iOS.
 
 [Interpreter internals](docs/interpreter.md) · [Mobile host and firmware notes](docs/ios-app.md)
 
@@ -80,13 +80,15 @@ The shared Rust session passes touches to the foreground guest and returns frame
 
 Android release artifacts use the release signing key. For Linux Android builds, set `PQ_BUZZBEE_IPA` to a BuzzBee IPA built from the same checkout on macOS.
 
+Use `PQ_ANDROID_JIT=0 make android-apk` for an interpreter-only build when comparing [Android JIT performance](docs/interpreter.md#android-jit).
+
 With the supported firmware already unpacked, run the guest smoke tests on macOS.
 
 ```sh
 make firmware-ios6-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
-The [source-build and device-test guide](docs/ios-app.md#构建) covers the mobile build and device test commands.
+The [source-build and device-test guide](docs/ios-app.md#build) covers the mobile build and device test commands.
 
 ## Contributing
 

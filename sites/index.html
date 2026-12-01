@@ -481,9 +481,9 @@
     </figure>
     <ul class="group">
       <li class="cell"><div class="icon i-teal">λ</div>
-        <div class="text"><div class="title"><span data-lang="en">Rust ARMv7 interpreter</span><span data-lang="zh">Rust ARMv7 解释器</span></div>
-          <div class="sub" data-lang="en">Both hosts share an interpreter for ARM, Thumb-2, VFPv3, and NEON instructions. It runs without a JIT.</div>
-          <div class="sub" data-lang="zh">两端共用一套解释器，执行 ARM、Thumb-2、VFPv3 和 NEON 指令，无需 JIT。</div></div></li>
+        <div class="text"><div class="title"><span data-lang="en">Rust ARMv7 CPU core</span><span data-lang="zh">Rust ARMv7 CPU 核心</span></div>
+          <div class="sub" data-lang="en">Both hosts share an interpreter for ARM, Thumb-2, VFPv3, and NEON. Android also compiles frequently executed blocks to arm64.</div>
+          <div class="sub" data-lang="zh">两端共用一套解释器，执行 ARM、Thumb-2、VFPv3 和 NEON 指令。Android 也会把热点代码块编译为 arm64 指令。</div></div></li>
       <li class="cell"><div class="icon i-red">⌁</div>
         <div class="text"><div class="title"><span data-lang="en">Darwin compatibility layer</span><span data-lang="zh">Darwin 兼容层</span></div>
           <div class="sub" data-lang="en">Rust handles the Darwin interfaces used by the original SpringBoard, UIKit, and system apps.</div>

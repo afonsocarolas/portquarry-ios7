@@ -1,29 +1,29 @@
-# iOS 6 设置实测
+# iOS 6 Settings Tests
 
-以下是[旧版运行时的测试记录](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/ios6-settings.md)。当前结果见 [兼容性清单](compatibility.md)。
+These results were recorded with the [previous runtime](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/ios6-settings.md). See the [compatibility guide](compatibility.md) for current results.
 
-使用 iPhone 4 GSM 原版 iOS 6.0（10A403）的 `Preferences`。触摸由 PortQuarry 的输入管线送入原版 UIKit，截图来自客体提交的 640 × 960 帧缓冲。墙纸的重启测试使用持久化来宾数据卷，其余测试使用临时数据卷。
+The tests ran the stock `Preferences` app from iPhone 4 GSM firmware iOS 6.0 (10A403). PortQuarry delivered touch input to the original UIKit. Screenshots came from the 640 × 960 framebuffer submitted by the guest. The wallpaper restart test used a persistent guest data volume. All other tests used temporary volumes.
 
-| 页面或操作 | 实测结果 |
+| Screen or action | Result |
 | --- | --- |
-| 设置 → 通用 → 关于本机 | 两次导航均成功，显示 `6.0 (10A403)`。容量和可用空间取自来宾数据卷的底层文件系统。 |
-| 飞行模式 | 原版开关完成关闭、开启、恢复关闭。没有来宾蜂窝或 Wi-Fi 硬件参与。 |
-| 勿扰模式 | 原版开关完成关闭、开启、恢复关闭。通知页内能打开勿扰模式的定时、来电和重复来电设置。 |
-| 通知 | 打开后可返回；手动排序和按时间排序选项可见。来宾的 BulletinBoard 服务仍缺失，通知中心列表为空。 |
-| 声音 → 响铃模式振动 | 开关完成打开、关闭、恢复打开。在来宾中观察到 SpringBoard 偏好写入以及振动设定变更通知。 |
-| Wi-Fi | 关闭来宾联网授权时置灰。用 `NETWORK=1` 启动后，实测开关完成开启、关闭、恢复开启，并控制来宾经 Mac 的网络路由。原版网络列表自动显示 `PortQuarry Host`，关 Wi-Fi 时消失、恢复后重现。点选虚拟网络建立关联、物理网络扫描和入网尚未实现。 [联网实测](ios6-network-games.md) · [列表协议与截图验证](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/ios6-wifi-scan-investigation.md) |
-| 蓝牙与蜂窝数据 | 蓝牙行显示不可用。当前 iPhone 4 来宾配置未显示蜂窝数据行。 |
-| 通用 → VPN → 添加 VPN 配置 | 原版表单提供 L2TP、PPTP、IPSec；可取消并回到 VPN 页。此次未保存配置或连接隧道。 |
-| 通用 → 软件更新 | 补齐原版 JavaScriptCore 用到的 ARM 指令缓存失效调用后，能显示「正在检查更新」。此次未验证联网查询或安装。 |
-| 通用 → 用量 | 显示存储空间与电池用量项目。当前容量取自来宾数据卷，电池项目没有接入真实电量统计。 |
-| 通用 → Spotlight 搜索 | 原版条目列表可打开。来宾写入搜索域的排序和启用状态默认值。 |
-| 通用 → 自动锁定 | 原版选项列表可打开。实际锁屏计时和选项保存仍需要来宾的 ManagedConfiguration 设置服务。 |
-| 通用 → 密码锁定 | 原版页面可打开。补齐键盘加载访问临时文件时用到的文件操作后，来宾能继续初始化键盘。此次未启用密码。 |
-| 依赖已安装 App 的设置项 | 接入原版固件的 App 清单后，原生系统显示原先缺失的「邮件、通讯录、日历」和「电话」等行。邮件面板仍缺少账户和网络状态相关的服务。 |
-| 亮度与墙纸 | 原版面板、系统墙纸缩略图网格和单张全屏预览均已显示。「设为锁定屏幕」与「设为主屏幕」分别写出 `LockBackground.cpbitmap` 和 `HomeBackground.cpbitmap` 及缩略图；使用同一数据卷重启原版「设置」后，预览保留所选海面墙纸。运行中的主屏收到壁纸变更通知后重新读取 `HomeBackground.cpbitmap` 并即时显示，图标保持正常；桌面窗口还会自动检测保存文件的变化，已用非默认测试图验证锁屏即时刷新。原版亮度滑块经 BackBoard 消息读取和设置数值；拖到约 11% 后，重启同一设备目录的「设置」，滑块恢复在左侧。桌面窗口按该数值调暗客体画面，不改变 Mac 实体背光。 |
+| Settings → General → About | Both navigation attempts showed `6.0 (10A403)`. Capacity and available space came from the filesystem backing the guest data volume. |
+| Airplane Mode | The original switch went from off to on and back to off. The guest has no cellular or Wi-Fi hardware. |
+| Do Not Disturb | The original switch went from off to on and back to off. Notifications opened the Do Not Disturb options for scheduling, allowed calls, and repeated calls. |
+| Notifications | Opened and returned successfully. Manual and chronological sorting options appeared. The guest lacks the BulletinBoard service, so the Notification Center list was empty. |
+| Sounds → Vibrate on Ring | The switch went from on to off and back to on. The guest wrote the SpringBoard preferences and posted a vibration setting change notification. |
+| Wi-Fi | The switch was disabled when guest network access was off. With `NETWORK=1`, it went from on to off and back to on, controlling guest traffic through the Mac. The original network list showed `PortQuarry Host` and removed it when Wi-Fi was off. Associating with the virtual network by tapping it, scanning physical networks, and joining networks remain unimplemented. [Networking tests](ios6-network-games.md) · [Network list protocol and screenshots](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/ios6-wifi-scan-investigation.md) |
+| Bluetooth and Cellular Data | Bluetooth appeared unavailable. The Cellular Data row was absent in the tested iPhone 4 guest configuration. |
+| General → VPN → Add VPN Configuration | The original form offered L2TP, PPTP, and IPSec. Cancel returned to the VPN screen. Saving a configuration and connecting a tunnel were outside the test. |
+| General → Software Update | The screen showed “Checking for Update” after support was added for the ARM instruction cache invalidation call used by the original JavaScriptCore. Online checks and installation were outside the test. |
+| General → Usage | Storage and battery usage entries appeared. Storage capacity came from the guest data volume. The battery entry had no real usage data. |
+| General → Spotlight Search | The original list opened and the guest saved default values for the order and enabled state of search categories. |
+| General → Auto-Lock | The original list opened. Applying the timeout and saving the selection still need the guest's ManagedConfiguration service. |
+| General → Passcode Lock | The original screen opened. The guest could finish initializing the keyboard after support was added for its temporary-file operations. The test left the passcode disabled. |
+| Settings entries for installed apps | After the runtime supplied the stock firmware app inventory, previously absent rows such as Mail, Contacts, Calendars and Phone appeared. Mail settings still lack account and network status services. |
+| Brightness & Wallpaper | The original pane, system wallpaper grid, and full-screen preview all appeared. Set Lock Screen and Set Home Screen wrote `LockBackground.cpbitmap` and `HomeBackground.cpbitmap`, respectively, along with thumbnails. Settings retained the selected ocean wallpaper after restarting with the same guest data volume. The running Home Screen reloaded `HomeBackground.cpbitmap` on a wallpaper change notification and immediately displayed it with the icons intact. The desktop window also detected changes to the saved file. A non-default test image confirmed that the Lock Screen refreshed immediately. The original brightness slider reads and writes its value through BackBoard. The slider returned to the left side after it was set to about 11% and Settings was restarted with the same guest data. The desktop window dims the guest display according to that value. The Mac backlight is independent. |
 
-列表滚动和轻点均在原版 UIKit 中处理。部分动画和滚动停止后才可接受下一次点按，实测有页面需要几十秒才完成过渡。
+The original UIKit handles taps and list scrolling. Some pages take tens of seconds to finish a transition and accept the next tap.
 
-iOS 6 的「设置」现在默认启动原版 `checkpointd` 和 `assetsd`，用于图库权限和墙纸选择。首次进入墙纸列表需要初始化图库并读取固件自带缩略图，可能等待几十秒。
+Settings starts the original `checkpointd` and `assetsd` for photo library permissions and wallpaper selection. Opening the wallpaper list for the first time can take tens of seconds as it initializes the library and reads the firmware thumbnails.
 
-当前 Rust 运行时的设置触摸检查为 `make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount`。
+On the current Rust runtime, check touch input in Settings with `make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount`.

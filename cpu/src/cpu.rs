@@ -111,10 +111,12 @@ pub enum Stop {
 
 /// Decoded instructions are cached in a direct-mapped table indexed by address.
 const CACHE_BITS: u32 = 19;
+const CACHE_TAG_BITS: u32 = 32 - CACHE_BITS;
+const CACHE_TAG_MASK: u32 = (1 << CACHE_TAG_BITS) - 1;
 
 #[derive(Clone, Copy)]
 struct Cached {
-    /// Instruction address with the Thumb state in bit 0; `u32::MAX` when empty.
+    /// The PC bits above the cache index and the Thumb bit. The upper bits hold the JIT tier.
     key: u32,
     epoch: u32,
     inst: Inst,
@@ -148,6 +150,8 @@ pub struct Cpu {
     pub last_word: u32,
     pub executed: u64,
     cache: Vec<Cached>,
+    #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    jit: crate::jit::Jit,
     pub cache_misses: u64,
     /// Set while native routines are being compared with the guest code they stand for.
     pub check: Option<Box<Check>>,
@@ -286,6 +290,8 @@ impl Cpu {
             last_word: 0,
             executed: 0,
             cache: vec![Cached { key: u32::MAX, epoch: 0, inst: Inst::new(Op::Undefined, 4) }; 1 << CACHE_BITS],
+            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            jit: crate::jit::Jit::default(),
             cache_misses: 0,
             check: None,
         }
@@ -299,7 +305,18 @@ impl Cpu {
             self.mark_slot[page] = self.mark_bits.len() as u16;
         }
         let bit = (address as usize & ((1 << PAGE_SHIFT) - 1)) >> 1;
-        self.mark_bits[self.mark_slot[page] as usize - 1][bit >> 6] |= 1 << (bit & 63);
+        let bits = &mut self.mark_bits[self.mark_slot[page] as usize - 1][bit >> 6];
+        let bit = 1 << (bit & 63);
+        if *bits & bit == 0 {
+            *bits |= bit;
+            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            self.mem.bump_epoch();
+        }
+    }
+
+    #[cfg(all(test, feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    pub(crate) fn jit_started(&self) -> bool {
+        self.jit.started
     }
 
     /// Reads a register as an instruction operand; the PC reads ahead.
@@ -368,21 +385,24 @@ impl Cpu {
 
     #[inline(always)]
     pub fn fetch(&mut self) -> Result<Inst, Trap> {
-        let pc = self.st.r[15];
-        if self.st.thumb {
-            let hw = self.mem.fetch16(pc)? as u32;
+        let (inst, word) = Self::decode_at(&mut self.mem, self.st.r[15], self.st.thumb)?;
+        self.last_word = word;
+        Ok(inst)
+    }
+
+    #[inline(always)]
+    pub(crate) fn decode_at(mem: &mut Memory, pc: u32, thumb: bool) -> Result<(Inst, u32), Trap> {
+        if thumb {
+            let hw = mem.fetch16(pc)? as u32;
             if hw >> 11 >= 0x1d {
-                let hw2 = self.mem.fetch16(pc.wrapping_add(2))? as u32;
-                self.last_word = hw << 16 | hw2;
-                Ok(crate::thumb::decode32(hw, hw2))
+                let hw2 = mem.fetch16(pc.wrapping_add(2))? as u32;
+                Ok((crate::thumb::decode32(hw, hw2), hw << 16 | hw2))
             } else {
-                self.last_word = hw;
-                Ok(crate::thumb::decode16(hw))
+                Ok((crate::thumb::decode16(hw), hw))
             }
         } else {
-            let word = self.mem.fetch32(pc)?;
-            self.last_word = word;
-            Ok(crate::arm::decode(word))
+            let word = mem.fetch32(pc)?;
+            Ok((crate::arm::decode(word), word))
         }
     }
 
@@ -500,6 +520,10 @@ impl Cpu {
             self.stop_requested.store(false, Relaxed);
         }
         let mut left = budget;
+        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        let jit_allowed = self.link.is_null() && !self.side && self.check.is_none() && self.mem.write_log.is_none();
+        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        let mut block_entry = true;
         // The page of the instructions being run, once it is known to hold no break address.
         let mut clear_page = u32::MAX;
         let stop = loop {
@@ -519,6 +543,8 @@ impl Cpu {
                     if self.mark_bits[slot - 1][bit >> 6] >> (bit & 63) & 1 != 0 {
                         if self.st.thumb && self.st.it == 0 {
                             if let Some(&id) = self.natives.get(&pc) {
+                                #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+                                { block_entry = true; }
                                 if self.check.is_some() {
                                     match self.checked_native(pc, id) {
                                         Ok(true) => {
@@ -554,11 +580,12 @@ impl Cpu {
                 }
                 self.skip_break = false;
             }
-            let key = pc | self.st.thumb as u32;
+            let key = ((pc >> CACHE_BITS) & !1) | ((pc | u32::from(self.st.thumb)) & 1);
             let index = (pc >> 1) as usize & ((1 << CACHE_BITS) - 1);
-            let epoch = self.mem.code_epoch() as u32;
+            let code_epoch = self.mem.code_epoch();
+            let epoch = code_epoch as u32;
             let cached = unsafe { self.cache.get_unchecked(index) };
-            let inst = if cached.key == key && cached.epoch == epoch {
+            let inst = if cached.key & CACHE_TAG_MASK == key && cached.epoch == epoch {
                 cached.inst
             } else {
                 let inst = match self.fetch() {
@@ -572,6 +599,33 @@ impl Cpu {
                 self.cache[index] = Cached { key, epoch, inst };
                 inst
             };
+            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            if jit_allowed && self.st.it == 0 {
+                use crate::jit::{FIRST_BLOCK, HOT_VISITS};
+                let mut tier = self.cache[index].key >> CACHE_TAG_BITS;
+                if block_entry && tier < HOT_VISITS {
+                    tier += 1;
+                    if tier == HOT_VISITS {
+                        let slot = usize::from(self.mark_slot[(pc >> PAGE_SHIFT) as usize]);
+                        let marks = slot.checked_sub(1).map(|slot| &self.mark_bits[slot]);
+                        tier = self.jit.compile(&mut self.mem, pc, self.st.thumb, code_epoch, marks).unwrap_or(HOT_VISITS);
+                    }
+                    self.cache[index].key = key | tier << CACHE_TAG_BITS;
+                }
+                if tier >= FIRST_BLOCK && !self.stop_requested.load(Relaxed) {
+                    if let Some((next, retired)) = self.jit.execute(&self.mem, &mut self.st, until, left, code_epoch, tier) {
+                        self.npc = next;
+                        self.st.r[15] = next;
+                        self.in_it = false;
+                        left -= retired;
+                        block_entry = true;
+                        if self.stop_requested.load(Relaxed) {
+                            break Stop::Requested;
+                        }
+                        continue;
+                    }
+                }
+            }
             if let Err(trap) = self.step(&inst) {
                 if matches!(trap, Trap::Svc) {
                     left -= 1;
@@ -579,11 +633,18 @@ impl Cpu {
                 break self.trap(trap);
             }
             left -= 1;
+            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+            {
+                block_entry = self.st.r[15] != pc.wrapping_add(u32::from(inst.len))
+                    || matches!(inst.op, Op::B | Op::Cbz | Op::Tb | Op::It | Op::Ldm | Op::Stm | Op::Simd);
+            }
             if self.stop_requested.load(Relaxed) {
                 break Stop::Requested;
             }
         };
         self.executed += budget - left;
+        #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        self.jit.report(self.executed);
         stop
     }
 

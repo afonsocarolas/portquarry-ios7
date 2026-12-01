@@ -6,8 +6,8 @@ if [[ -n "$output" && "$output" != /* ]]; then
     output="$PWD/$output"
 fi
 cd "$(dirname "$0")/.."
-version=${2:-0.2.8-dev}
-version_code=${3:-20009}
+version=${2:-0.2.9-dev}
+version_code=${3:-20010}
 release=false
 if [[ -n "$output" ]]; then
     release=true
@@ -45,10 +45,13 @@ mkdir -p "$stage/res/mipmap-nodpi"
 cp sites/assets/icon.png "$stage/res/mipmap-nodpi/ic_launcher.png"
 "$tools/aapt2" compile --dir "$stage/res" -o "$stage/resources.zip"
 
+set -- --locked --release --lib --target aarch64-linux-android --manifest-path mobile/Cargo.toml
+if [[ ${PQ_ANDROID_JIT:-1} == 1 ]]; then
+    set -- "$@" --features android-jit
+fi
 CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$linker" CC_aarch64_linux_android="$linker" \
     AR_aarch64_linux_android="${linker%/*}/llvm-ar" \
-    cargo build --locked --release --lib \
-    --target aarch64-linux-android --manifest-path mobile/Cargo.toml
+    cargo build "$@"
 cp mobile/target/aarch64-linux-android/release/libportquarry_mobile.so \
     "$stage/package/lib/arm64-v8a/"
 "${linker%/*}/llvm-strip" --strip-unneeded "$stage/package/lib/arm64-v8a/libportquarry_mobile.so"

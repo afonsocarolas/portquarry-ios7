@@ -63,7 +63,7 @@ pub struct Memory {
     watches: Vec<(u32, u32)>,
 }
 
-fn host_page() -> usize {
+pub(crate) fn host_page() -> usize {
     unsafe { libc_sysconf_pagesize() }
 }
 
@@ -85,7 +85,7 @@ const HOST_MAP_ANON: i32 = 0x1000;
 #[cfg(not(any(target_os = "macos", target_os = "ios")))]
 const HOST_MAP_ANON: i32 = 0x20;
 
-unsafe fn host_alloc(length: usize) -> *mut u8 {
+pub(crate) unsafe fn host_alloc(length: usize) -> *mut u8 {
     let pointer = mmap(core::ptr::null_mut(), length, HOST_PROT_READ | HOST_PROT_WRITE, HOST_MAP_PRIVATE | HOST_MAP_ANON, -1, 0);
     if pointer as isize == -1 {
         core::ptr::null_mut()
@@ -136,12 +136,17 @@ impl Memory {
         unsafe { *self.table.add(page) }
     }
 
+    #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+    pub(crate) fn jit_table(&self) -> *const usize {
+        self.table
+    }
+
     #[inline(always)]
     pub fn code_epoch(&self) -> u64 {
         unsafe { (*self.epoch).load(Ordering::Relaxed) }
     }
 
-    fn bump_epoch(&self) {
+    pub(crate) fn bump_epoch(&self) {
         unsafe { (*self.epoch).fetch_add(1, Ordering::SeqCst) };
     }
 
@@ -318,7 +323,11 @@ impl Memory {
         if (first..first + count).any(|page| self.entry(page) == 0) {
             return false;
         }
+        let mut invalidates_code = !cfg!(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")));
         for page in first..first + count {
+            // Every decoded or translated instruction marks its source page. A data-only
+            // unmap cannot invalidate these blocks and need not discard the JIT cache.
+            invalidates_code |= self.entry(page) & CODE != 0;
             self.set_entry(page, 0);
             let owner = unsafe { *self.owner.add(page) };
             unsafe { *self.owner.add(page) = 0 }
@@ -338,7 +347,9 @@ impl Memory {
                 }
             }
         }
-        self.bump_epoch();
+        if invalidates_code {
+            self.bump_epoch();
+        }
         let (start, end) = (address as u64, address as u64 + size);
         self.split_regions(start, end);
         self.regions.retain(|region| region.1 <= start || region.0 >= end);

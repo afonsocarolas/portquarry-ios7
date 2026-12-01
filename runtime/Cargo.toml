@@ -4,6 +4,9 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
+[features]
+android-jit = ["pqcpu/android-jit"]
+
 [dependencies]
 flate2 = "1.1.10"
 libc = "0.2"

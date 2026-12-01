@@ -1,35 +1,35 @@
 # BuzzBee
 
-BuzzBee 是随 PortQuarry 附带的一个小游戏：点屏幕让蜜蜂往上飞，从蜂巢柱子之间的空隙穿过去，碰到柱子或地面就结束。它是本项目原创的，名字、玩法细节、画面和代码都是自己的，所以可以和应用一起公开发布。
+BuzzBee is a small game included with PortQuarry. Tap the screen to make the bee fly up through gaps between honeycomb columns. The game ends when the bee hits a column or the ground. The project created the name, gameplay, artwork, and code, so the game can ship with the app.
 
-iOS 应用里它出现在 iOS 6 主屏的第二页，也列在设置页的 `Your apps` 下（不能移除）。
+On iOS, BuzzBee appears on the second page of the guest Home Screen. It also appears under `Your apps` in the PortQuarry settings, where it is a permanent entry.
 
-## 怎么构建
+## Build
 
 ```sh
 games/buzzbee/build.sh build/BuzzBee.ipa
 ```
 
-产物是一个未加密的 iOS 6 应用（armv7），和导入的游戏一样由原版 iOS 6 运行。iOS 应用在打包时会自动构建它。构建需要 `rustc`、macOS 自带的 zlib，以及 Xcode 命令行工具里的 `clang` 和 `ld`。
+The build produces an unencrypted armv7 app for iOS 6. The original iOS 6 guest runs it the same way it runs an imported game. The iOS packaging step builds it automatically. To build it separately, use `rustc`, the zlib library bundled with macOS, and `clang` and `ld` from the Xcode command-line tools.
 
-| 文件 | 内容 |
+| File | Purpose |
 | --- | --- |
-| `BuzzBee.m` | 游戏本身：物理、碰撞、计分、画面。用 OpenGL ES 1.1 画，所有图都来自一张纹理图集，一帧一次绘制调用 |
-| `art.rs` | 用代码画出所有像素画（蜜蜂、翅膀、蜂巢柱、蜡盖、草地、山丘、云、5 × 7 点阵字体），写出图集、图标和启动图，不引用任何外部图片 |
-| `ios6.h` | 游戏用到的 iOS 6 接口，手写声明：只有名字和参数类型 |
-| `stubs/*.tbd` | 链接用的文本桩：列出游戏从固件各个库里用到的符号名，不含任何代码。运行时由来宾里原版的 dyld 去固件里找到真正的实现 |
-| `Info.plist` | 应用信息，最低系统 iOS 6.0 |
+| `BuzzBee.m` | Gameplay, physics, collision detection, scoring, and rendering. It uses one OpenGL ES 1.1 draw call per frame and stores all artwork in a single texture atlas. |
+| `art.rs` | Generates the pixel art in code, including the bee, wings, honeycomb columns, wax caps, grass, hills, clouds, and a 5 × 7 bitmap font. It writes the texture atlas, icon, and launch image. |
+| `ios6.h` | Handwritten declarations of the iOS 6 interfaces the game calls. |
+| `stubs/*.tbd` | Text-based stubs that list the firmware symbols used at link time. The guest's original dyld resolves them against the firmware at runtime. |
+| `Info.plist` | App metadata with a minimum OS version of iOS 6.0. |
 
-不需要 Apple 的 SDK：现在的 Xcode 早已不能面向 armv7，但 `clang` 仍能编译 `armv7-apple-ios6.0`，系统的 `ld` 仍能链接它。两个细节：
+The build uses `clang` with the `armv7-apple-ios6.0` target and links with the system `ld`. It needs only the command-line tools and the declarations and stubs in this directory.
 
-- 代码编成 ARM 指令而不是 Thumb：这个链接器给旧目标写入口地址和 Objective-C 方法地址时不带 Thumb 位，来宾会把 Thumb 代码当 ARM 代码执行。
-- 画面按 320 × 480 点画，由 PortQuarry 放大一倍，像素画正好保持清晰。
+- The build emits ARM instructions because the linker writes the entry point and Objective-C method addresses without the Thumb bit for this legacy target. The guest reads those addresses as ARM code.
+- The game renders at 320 × 480 points. PortQuarry doubles that resolution to keep the pixel art sharp.
 
-## 自动驾驶
+## Autoplay
 
-来宾环境变量 `BUZZBEE_AUTOPLAY=1` 让蜜蜂自己飞：总是瞄准下一个空隙的下半部分。每过一根柱子，日志里出现一行 `BuzzBee: score N`。测试用它：
+Set the guest environment variable `BUZZBEE_AUTOPLAY=1` to make the bee aim at the lower half of each gap. The game logs `BuzzBee: score N` each time it passes a column.
 
-- `make rust-buzzbee-smoke FIRMWARE_ROOT=…`：自动飞过十根柱子，再检查触摸、绘图和游戏结束画面，结果写入 `build/rust-buzzbee/`。
-- 真机检查的 `buzzbee` 场景（`PQ_AUTORUN=buzzbee PQ_AUTOPLAY=buzzbee`）：单独打开它，要求每秒至少 30 帧、得分到 5。
+- `make rust-buzzbee-smoke FIRMWARE_ROOT=…` flies past ten columns, then checks touch input, rendering, and the Game Over screen. Results go to `build/rust-buzzbee/`.
+- The `buzzbee` device test uses `PQ_AUTORUN=buzzbee PQ_AUTOPLAY=buzzbee` to launch the game by itself, then checks for at least 30 frames per second and a score of 5.
 
-最高分保存在游戏自己的 `NSUserDefaults` 里。
+The game stores the high score in its own `NSUserDefaults`.

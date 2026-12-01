@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-在现代 iPhone、iPad 和 Android 手机上运行原版 iPhone 4 的 iOS 6.0 用户态。滑动解锁，从 SpringBoard 主屏打开应用，或玩一局随安装包附带的原创 iOS 6 游戏 [BuzzBee](games/buzzbee/README.md)。两个平台共用 Rust ARMv7 解释器和 Darwin 兼容层。
+在现代 iPhone、iPad 和 Android 手机上运行原版 iPhone 4 的 iOS 6.0 用户态。滑动解锁，从 SpringBoard 主屏打开应用，或玩一局随安装包附带的原创 iOS 6 游戏 [BuzzBee](games/buzzbee/README.md)。两个平台共用 Rust ARMv7 CPU 核心和 Darwin 兼容层。
 
 [项目网站](https://atomsprout.com/portquarry/) · [YouTube 演示](https://youtube.com/shorts/G2QIQL0eIkU) · [报告问题](https://github.com/atomsprout/portquarry/issues)
 
@@ -30,7 +30,7 @@
 2. 已经下载过固件的话，点 **Choose File** 选取 IPSW 或支持的 PortQuarry 固件归档。也可以点 **Copy Link** 复制链接，或用 iOS 上的 **Safari**、Android 上的 **Open in Browser** 打开同一个 [Apple 下载地址](https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw)。
 3. 滑动解锁，点主屏图标打开应用，按圆形 Home 键返回。主屏向左翻一页就能找到 BuzzBee。齿轮菜单里是 PortQuarry 自己的设置和应用快捷入口。
 
-公开发布的 IPA 和 APK 不含 Apple 固件。归档格式见[固件导入指南](docs/ios-app.md#提供固件和应用)。
+公开发布的 IPA 和 APK 不含 Apple 固件。归档格式见[固件导入指南](docs/ios-app.md#firmware-and-app-import)。
 
 ## 现在能做什么
 
@@ -64,9 +64,9 @@ Pixel 6 每版取三次中位数，包含截图采集耗时。iPhone 14 每版�
 
 ## 架构
 
-![PortQuarry 架构图。iOS 和 Android 共用 Rust 会话、ARMv7 解释器和 Darwin 运行时，运行原版 iOS 6。](sites/assets/architecture.svg)
+![PortQuarry 架构图。iOS 和 Android 共用 Rust 会话、ARMv7 CPU 核心和 Darwin 运行时，运行原版 iOS 6。](sites/assets/architecture.svg)
 
-两个平台共用同一套 Rust 会话，由它把触摸交给前台来宾进程，再把原版程序画出的画面交给宿主显示。运行时从 iPhone 4 固件加载原版 Mach-O 可执行文件，解释执行 ARMv7 指令，并响应它们调用的 Darwin 接口，无需 JIT 或 Python。
+两个平台共用同一套 Rust 会话，由它把触摸交给前台来宾进程，再把原版程序画出的画面交给宿主显示。运行时从 iPhone 4 固件加载原版 Mach-O 可执行文件，并响应它们调用的 Darwin 接口。Android 将热点 ARMv7 指令编译成 AArch64 执行，其余指令和 iOS 版由解释器执行。
 
 [解释器内部实现](docs/interpreter.md) · [移动端宿主与固件](docs/ios-app.md)
 
@@ -80,13 +80,15 @@ Pixel 6 每版取三次中位数，包含截图采集耗时。iPhone 14 每版�
 
 Android 正式包使用发布密钥签名。在 Linux 上构建 Android 时，用 `PQ_BUZZBEE_IPA` 指向同一份源码在 macOS 上构建的 BuzzBee IPA。
 
+对比 [Android JIT 性能](docs/interpreter.md#android-jit) 时，可运行 `PQ_ANDROID_JIT=0 make android-apk` 构建纯解释器 APK。
+
 固件已解包时，可在 macOS 上运行来宾冒烟测试。
 
 ```sh
 make firmware-ios6-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 ```
 
-[构建与真机测试指南](docs/ios-app.md#构建)列出了移动端构建和真机测试命令。
+[构建与真机测试指南](docs/ios-app.md#build)列出了移动端构建和真机测试命令。
 
 ## 参与项目
 

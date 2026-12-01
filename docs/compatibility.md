@@ -1,118 +1,118 @@
-# 兼容性清单
+# Compatibility
 
 ## PortQuarry 0.2.5
 
-Rust 加速了原版 CoreGraphics 的两条位图绘制路径，并在 UIKit 暂停接收交互时跳过「设置」的中间抓帧。工作区交接完成前保留前台画面，避免提前显示暂时点不动的主屏。真机回归 `settings-home` 覆盖首次进入「通用」、按 Home 和第一次点击重新打开「设置」。
+Rust accelerates two bitmap drawing paths in the original Core Graphics. The runtime skips intermediate frames in Settings while UIKit suspends interaction. It keeps the foreground app visible until the workspace handoff completes, so the Home Screen appears when it can accept taps. The `settings-home` device regression test covers opening General for the first time, pressing Home, and reopening Settings on the first tap.
 
-| 场景 | 0.2.4 | 0.2.5 |
+| Scenario | 0.2.4 | 0.2.5 |
 | --- | ---: | ---: |
-| Pixel 6，从桌面点「设置」到首帧 | 4.66 秒 | 4.70 秒 |
-| Pixel 6，从桌面点「设置」再点「通用」 | 10.37 秒 | 8.94 秒 |
-| Pixel 6，从原版「设置」按 Home 到图标出现 | 1.85 秒 | 2.39 秒 |
-| iPhone 14，从桌面点「设置」到首帧 | 2.52 秒 | 2.03 秒 |
-| iPhone 14，从桌面点「设置」再点「通用」 | 5.35 秒 | 4.36 秒 |
-| iPhone 14，从原版「设置」按 Home 到图标出现 | 0.97 秒 | 1.01 秒 |
+| Pixel 6, Home Screen Settings tap to first frame | 4.66 s | 4.70 s |
+| Pixel 6, Home Screen Settings tap through opening General | 10.37 s | 8.94 s |
+| Pixel 6, Home press in Settings to visible icons | 1.85 s | 2.39 s |
+| iPhone 14, Home Screen Settings tap to first frame | 2.52 s | 2.03 s |
+| iPhone 14, Home Screen Settings tap through opening General | 5.35 s | 4.36 s |
+| iPhone 14, Home press in Settings to visible icons | 0.97 s | 1.01 s |
 
-Pixel 6 每版取三次中位数，用截图识别界面，耗时包含采集开销。iPhone 14 每版取两次中位数，用来宾画面的已知像素计时。0.2.5 在 SpringBoard 完成交接后才对外显示主屏，Pixel 6 上的 Home 画面因此比旧版晚出现约半秒。
+The Pixel 6 figures are medians of three runs per version. They include screenshot capture overhead. The iPhone 14 figures are medians of two runs per version, timed using known pixels in the guest frames. Version 0.2.5 waits for the SpringBoard handoff to complete before showing the Home Screen, which adds about half a second on the Pixel 6.
 
 ## PortQuarry 0.2.4
 
-从正在运行的原版应用经齿轮菜单打开另一个应用时，SpringBoard 会在后台完成上一次切换。按 Home 恢复图标网格后，第一次点击就可以打开下一个应用。
+When you open another app from the gear menu while an original app is running, SpringBoard finishes the previous transition in the background. Once Home restores the icon grid, the first tap can open another app.
 
-真机回归从原版「设置」切到「照片」，按 Home 后立即点开「设置」。iOS 仓库测试 `shortcut-handoff` 覆盖这条路径。
+The device regression test switches from the original Settings to Photos, presses Home, and immediately opens Settings. The iOS test is named `shortcut-handoff`.
 
-## PortQuarry 0.2.3 性能复测
+## PortQuarry 0.2.3 performance retest
 
-已有桌面会话时，从 PortQuarry 齿轮菜单打开原版「设置」、Safari 或「照片」，按圆形 Home 键会回到原来的页面和解锁状态。正常从来宾桌面点图标启动的应用仍走原版 SpringBoard 切换动画。
+With a Home Screen session already running, you can open Settings, Safari, or Photos from the PortQuarry gear menu. The round Home button returns to the existing page and unlock state. An app launched from its guest Home Screen icon still uses the original SpringBoard transition.
 
-| 场景 | 0.2.2 | 0.2.3 |
+| Scenario | 0.2.2 | 0.2.3 |
 | --- | ---: | ---: |
-| Pixel 6，从齿轮菜单里的「设置」按 Home，到桌面图标出现 | 15.2 秒，含重新滑动解锁 | 1.1 秒 |
-| Pixel 6，从桌面点「设置」到首帧 | 4.5 秒 | 4.6 秒 |
-| Pixel 6，从桌面点「设置」，再点「通用」，到子页显示 | 14.9 秒 | 10.8 秒 |
-| Pixel 6，从桌面启动的「设置」按 Home，到桌面图标出现 | 2.7 秒 | 2.7 秒 |
-| iPhone 14，从齿轮菜单里的「设置」按 Home，到桌面图标出现 | — | 约 0.1 秒 |
-| iPhone 14，从上一步按 Home，到点开的下一次「设置」显示 | — | 2.6 秒 |
+| Pixel 6, Home press in Settings opened from the gear menu to visible icons | 15.2 s, including a second slide to unlock | 1.1 s |
+| Pixel 6, Home Screen Settings tap to first frame | 4.5 s | 4.6 s |
+| Pixel 6, Home Screen Settings tap to visible General screen after tapping General | 14.9 s | 10.8 s |
+| Pixel 6, Home press in Settings opened from the Home Screen to visible icons | 2.7 s | 2.7 s |
+| iPhone 14, Home press in Settings opened from the gear menu to visible icons | — | About 0.1 s |
+| iPhone 14, Home press in the previous step to visible Settings after reopening it | — | 2.6 s |
 
-这些是单次脚本复测。Pixel 6 用截图识别画面，包含抓图和识别的开销。iPhone 14 在宿主收到来宾画面时按已知像素判断页面，并用截图确认确实进入了「通用」。
+These figures are from single scripted retests. On the Pixel 6, timings include screenshot capture and recognition. The iPhone 14 checks known pixels when the host receives guest frames. A screenshot confirmed that the General screen opened.
 
-两端现在直接传递 32 位画面。Android 复用上传数组，iOS 通过 Core Graphics 持有 Rust 的画面缓冲区。iOS 退到后台时暂停来宾渲染，回到前台继续。
+Both hosts now pass 32-bit frames directly. Android reuses its upload array. On iOS, Core Graphics holds the Rust framebuffer. Guest rendering pauses when the iOS host moves to the background and resumes when it returns to the foreground.
 
-## PortQuarry 0.2.2 真机复测
+## PortQuarry 0.2.2 device retest
 
-在 Pixel 6 和 iPhone 14 上分别从主屏打开了 24 个 iOS 6.0 原版应用。按打开并显示该应用界面计，双端均为 24/24。Newsstand 是文件夹，不计在内。iTunes Store 和 App Store 能启动并显示连接提示，购买、下载和登录没有通过验证。日历、地图和天气的服务限制仍见下表。
+A Pixel 6 and an iPhone 14 each launched all 24 tested original iOS 6.0 apps from the Home Screen and displayed their interfaces. Newsstand is a folder and falls outside that count. iTunes Store and App Store launched and displayed a connection prompt. Purchases, downloads, and sign-in could not be verified. See the table below for service limits in Calendar, Maps, and Weather.
 
-Pixel 6 上各测三次，从点主屏图标到看到原版「设置」的中位耗时从 8.5 秒降至 4.8 秒。按 Home 回到完整图标网格仍约需 2–3 秒。两个版本使用同一台设备、同一份固件，由截图识别可见界面。
+On the Pixel 6, the median time from tapping Settings on the Home Screen to seeing the original app dropped from 8.5 to 4.8 seconds over three runs of each version. Home still took about 2–3 seconds to return to the complete icon grid. Both versions used the same device and firmware, with visible screens identified from screenshots.
 
-后续继续缩短 Home 切换，补齐 Android 导入自备 IPA 的入口，并改善旧 WebKit 对现代网页的兼容性。
+The next areas of work were shorter Home transitions, an Android entry point for importing IPAs, and better modern website compatibility with legacy WebKit.
 
-2026-11-28，固件 iPhone3,1 iOS 6.0 (10A403)。「真机」指一台 iPhone 14（iOS 17.3.1），触摸由脚本注入；同一组真机检查 2026-11-29 也在一台 iPhone 17 Pro（iOS 27.0.1）上跑过，除相机（权限提示没有人点）外都通过。下文的 Mac 和早期 iPhone 测试来自[当时的运行时](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/compatibility.md)。
+The November 28, 2026 tests used iPhone3,1 firmware iOS 6.0 (10A403). “Device” in the tables below means an iPhone 14 running iOS 17.3.1 with scripted touch input. The same device checks also ran on November 29 on an iPhone 17 Pro running iOS 27.0.1. All checks passed except Camera, which was waiting for someone to grant permission. The Mac and early iPhone tests below ran on the [earlier runtime](https://github.com/atomsprout/portquarry/tree/5ea6006/docs/compatibility.md).
 
-## 系统自带应用
+## Built-in apps
 
-每个应用都实际打开并操作过。「Mac」指在 Mac 上用解释器运行，「真机」指 iPhone 14 上脚本注入触摸。
+Each app was opened and exercised. “Mac” means the interpreter ran on macOS. “Device” means scripted touch input on an iPhone 14.
 
-| 应用 | 测了什么 | 结果 | 在哪里 |
+| App | Tested | Result | Environment |
 | --- | --- | --- | --- |
-| 设置 | 滚动、进子页面、开关勿扰模式和 Wi-Fi、在「名称」里打字 | 可用 | 真机 |
-| 计算器 | 7 + 8 = | 显示 15 | Mac、真机 |
-| 备忘录 | 新建备忘录、输入、点「完成」保存，回到列表 | 文字进入备忘录，保存后列表显示「备忘录 (1)」，备忘录自己的数据库里有这条。保存时它会查询进程的资源用量（`getrusage`），这个系统调用以前没有实现，应用在点「完成」时停住 | Mac、iPhone 14 |
-| 通讯录 | 新建联系人、输入名字、完成 | 联系人保存并显示 | Mac、真机 |
-| 邮件 | 打开，选一种账户类型 | 欢迎页和账户表单；没有试过真实账户 | Mac、真机 |
-| 信息 | 新建信息，在收件人栏打字 | 键盘和输入可用；没有电话和 iMessage 服务，发不出去 | Mac |
-| 电话 | 拨号盘按数字 | 号码显示；不能拨打 | Mac |
-| Safari | 打开网页、在地址栏打字并前往 | HTTP 页面和 JavaScript 可用（Mac）。iPhone 14 上允许无线数据后，Safari 打开 `example.com` 并画出正文，一分钟以内 | Mac；iPhone 14 |
-| 照片 | 相簿页、新建相簿并命名 | 相簿写入数据库；没有照片可看 | Mac，启动在真机 |
-| 时钟 | 世界时钟、秒表、计时器的铃声列表 | 界面可用；到点响铃没有试 | Mac |
-| 天气 | 城市列表、背面的设置页 | 界面可用；取不到天气数据 | Mac |
-| 股市 | 列表和图表区 | 界面可用；取不到行情 | Mac |
-| 指南针 | 打开 | 画出罗盘，没有方向数据 | Mac |
-| 语音备忘录 | 点录音 | 弹出「没有可用的麦克风」 | Mac |
-| 音乐、视频 | 打开 | 「无内容」页 | Mac |
-| Passbook、Game Center | 打开 | 介绍页和登录页 | Mac |
-| 地图 | 打开，点各处按钮 | 界面可用，没有地图：Apple 已不再提供这一版的地图数据。以前点到用通讯录的按钮会闪退，因为通讯录的隐私授权只给了几个列出来的应用；现在固件里的应用按自己签名里的权限得到授权（见下） | Mac |
-| iTunes、App Store | 打开 | 空白页：对应的商店服务已不可用 | Mac |
-| 日历、提醒事项 | 打开，尝试添加 | 能显示，添加不了：依赖的日历守护进程（calaccessd）没有运行 | Mac |
-| 相机 | 打开、取景、按快门 | 光圈打开，取景器显示宿主的画面，快门把一张 JPEG 存进相机胶卷并登记到图库。iPhone 上允许相机权限后，取景器显示后置摄像头的实时画面，快门存下当前这一帧。录像、闪光灯、切换摄像头、变焦没有接 | Mac（彩条画面）；iPhone 14（真实摄像头，取景和拍照） |
-| 照片里看刚拍的照片 | 打开相机胶卷 | 能看到一格缩略图，但缩略图和大图都显示成黑色；文件本身是正确的 JPEG | Mac |
-| Nike + iPod | 打开 | 不能启动：安装固件时没有保留它依赖的框架；真实设备上它默认隐藏 | Mac |
+| Settings | Scrolling, opening submenus, toggling Do Not Disturb and Wi-Fi, and typing in Name | Passed | Device |
+| Calculator | 7 + 8 = | Displayed 15 | Mac, device |
+| Notes | Creating a note, typing, tapping Done to save, and returning to the list | The text appeared in the note and in the Notes database after saving. The list showed “Notes (1).” Saving calls `getrusage` to query process resource usage. Earlier builds stalled at Done because that call was missing. | Mac, iPhone 14 |
+| Contacts | Creating a contact, entering a name, and tapping Done | The saved contact appeared | Mac, device |
+| Mail | Opening Mail and selecting an account type | The welcome screen and account form appeared. Testing stopped before connecting a real account. | Mac, device |
+| Messages | Composing a message and typing in the recipient field | The keyboard and text entry worked. Phone and iMessage services are absent, so sending is unavailable. | Mac |
+| Phone | Pressing digits on the keypad | The digits appeared. Calling is unavailable. | Mac |
+| Safari | Opening a webpage and typing a URL in the address bar | HTTP and JavaScript worked on Mac. On iPhone 14, Safari loaded the body of `example.com` in under a minute after wireless data was allowed. | Mac, iPhone 14 |
+| Photos | Opening Albums, creating an album, and naming it | The album was written to the database. The library had no photos to display. | Mac, with app launch also verified on device |
+| Clock | World Clock, Stopwatch, and the Timer sound list | The interfaces were usable. The tests did not wait for an alarm to sound. | Mac |
+| Weather | City list and settings on the back | The interface worked. Weather data was unavailable. | Mac |
+| Stocks | Stock list and chart area | The interface worked. Market data was unavailable. | Mac |
+| Compass | Opening the app | The compass appeared without heading data. | Mac |
+| Voice Memos | Tapping Record | The app reported that no microphone was available. | Mac |
+| Music and Videos | Opening each app | Displayed the empty library screens. | Mac |
+| Passbook and Game Center | Opening each app | Displayed the introduction and sign-in screens. | Mac |
+| Maps | Opening the app and tapping buttons | The interface worked. Apple no longer serves map data for this version. Buttons that access Contacts used to crash because a small list controlled privacy grants. The runtime now grants permissions to firmware apps using their code signatures. | Mac |
+| iTunes and App Store | Opening each app | Showed blank pages in these tests, as the original store services were unavailable. | Mac |
+| Calendar and Reminders | Opening each app and trying to add an entry | The apps appeared. Adding entries requires the calendar daemon, `calaccessd`, which was absent. | Mac |
+| Camera | Opening the app, checking the viewfinder, and pressing the shutter | The aperture opened and the viewfinder showed the host feed. The shutter saved a JPEG to the Camera Roll and registered it in the photo library. On an iPhone with camera permission, the viewfinder showed the rear camera feed and the shutter saved the current frame. Video, flash, switching cameras, and zoom were unimplemented. | Mac with color bars, iPhone 14 with a live camera feed |
+| Viewing a new photo in Photos | Opening the Camera Roll | The thumbnail and full-size image displayed black, though the saved JPEG was valid. | Mac |
+| Nike + iPod | Opening the app | Launch failed because firmware installation skips a framework the app depends on. A physical iPhone hides the app by default. | Mac |
 
-没有试过的不写「可用」：例如邮件收发、时钟闹钟、Safari 的书签和多标签都没有测。
+Mail delivery, Clock alarms, and Safari bookmarks and multiple tabs were outside these tests.
 
-## 系统调用和隐私授权
+## System calls and privacy permissions
 
-2026-11-29 在 Mac 上把 25 个用户能打开的系统应用各打开 40 秒，点导航栏、屏幕中间、标签栏的五个位置并滑动一次：全部运行到时限，没有一个退出，也没有用到内核层不认识的调用。
+On November 29, 2026, a Mac test opened each of 25 user-accessible system apps for 40 seconds. It tapped five positions across the navigation bar, center, and tab bar, then swiped once. All apps ran to the time limit without exiting or invoking an unrecognized kernel call.
 
-| 以前 | 现在 |
+| Earlier behavior | Updated behavior |
 | --- | --- |
-| 应用发出内核层不认识的系统调用（BSD 调用、Mach 陷阱、`proc_info`、工作队列操作、`mmap` 标志），整个应用就停下，手机上看起来就是卡死。备忘录点「完成」保存时问的 `getrusage` 就是这样 | 像不支持这个调用的内核那样返回错误（BSD 调用是 `ENOSYS`，Mach 陷阱是 `KERN_FAILURE`），应用自己处理；日志里每种调用写一行 `[kernel] … unsupported …` |
-| 固件的 `libsystem_kernel` 能发出的 218 种 BSD 调用里，126 种没有实现 | 补上了应用可能用到的：`getrusage`、`poll`、`pathconf`／`fpathconf`、`fdatasync`、`futimes`、`writev_nocancel`、`getppid`、`getpgrp`、`sigaltstack`、`sigpending`、`getitimer`／`setitimer`、`getdtablesize`、`setrlimit`、`mlock` 等；`fork`、`execve`、`posix_spawn` 像沙盒里的应用一样被拒绝，`wait4` 没有子进程可等。Mach 陷阱补上 `mach_wait_until`、`clock_sleep`、`mach_msg_overwrite` 和四种信号量操作 |
-| 通讯录、照片、日历、提醒事项的隐私授权只给几个写死的应用 | 固件里的程序按自己代码签名里的 `com.apple.private.tcc.allow` 得到授权，和真机一样；导入的应用不能这样给自己授权 |
+| An unsupported BSD call, Mach trap, `proc_info` or workqueue operation, or `mmap` flag halted the app. On a phone, this looked like a freeze. Notes hit this when calling `getrusage` after tapping Done. | The kernel layer returns the expected error for an unsupported operation, such as `ENOSYS` for BSD calls and `KERN_FAILURE` for Mach traps. The app can handle the error. Each unsupported call type produces a `[kernel] … unsupported …` log entry. |
+| Of the 218 BSD calls exposed by the firmware's `libsystem_kernel`, 126 were unimplemented. | Added calls apps can use, including `getrusage`, `poll`, `pathconf`, `fpathconf`, `fdatasync`, `futimes`, `writev_nocancel`, `getppid`, `getpgrp`, `sigaltstack`, `sigpending`, `getitimer`, `setitimer`, `getdtablesize`, `setrlimit`, and `mlock`. The sandbox denies `fork`, `execve`, and `posix_spawn`, and `wait4` has no children to wait for. Added Mach traps include `mach_wait_until`, `clock_sleep`, `mach_msg_overwrite`, and four semaphore operations. |
+| Privacy grants for Contacts, Photos, Calendar, and Reminders depended on a hardcoded list. | Firmware apps receive permissions from the `com.apple.private.tcc.allow` entitlement in their code signatures, as on the original device. Imported apps cannot grant themselves those permissions. |
 
-当前 Rust 运行时可用 `make test` 运行测试，`make notes-smoke` 验证备忘录能保存并重开。
+On the current Rust runtime, run `make test` for the test suite or `make notes-smoke` to verify that Notes saves and reopens a note.
 
-## 游戏
+## Games
 
-| 游戏 | 结果 | 在哪里验证 |
+| Game | Result | Environment |
 | --- | --- | --- |
-| BuzzBee 1.0（本项目原创，随应用附带，OpenGL ES 1） | 从主屏图标打开 1.5 秒后显示；点击开始、飞行、撞柱子、Game Over、重开；60 帧／秒；自动驾驶连续飞过十几根柱子 | Mac、iPhone 14、iPhone 17 Pro |
-| Flappy Bird 1.2（2014，OpenGL ES 2） | 标题、开始、飞行、撞水管、Game Over、重开；60 帧／秒；7 个 OpenAL 声音源在宿主进入播放状态 | 真机 |
-| Touch & Go 1.1（2009，OpenGL ES 1） | 标题画面 30 帧／秒，点 New Game 进入第一关并得分，游戏中 60 帧／秒；OpenAL 音效在宿主播放；MP3 背景音乐的 AudioQueue 在宿主启动并持续取到缓冲 | 真机 |
+| BuzzBee 1.0 (bundled original game, OpenGL ES 1) | Displayed 1.5 seconds after launch from its icon. The test started the game, flew, hit a column, reached Game Over, and restarted. It ran at 60 fps. Autoplay cleared more than ten columns in a row. | Mac, iPhone 14, iPhone 17 Pro |
+| Flappy Bird 1.2 (2014, OpenGL ES 2) | The test reached the title screen, started the game, flew, hit a pipe, reached Game Over, and restarted. It ran at 60 fps. Seven OpenAL sources reached the playing state on the host. | Device |
+| Touch & Go 1.1 (2009, OpenGL ES 1) | The title screen ran at 30 fps. Tapping New Game opened the first level and let the player score at 60 fps. OpenAL sound effects reached playback on the host. The AudioQueue for MP3 background music started on the host and continued to receive buffers. | Device |
 
-下面两款是导入的游戏，由使用者自己提供。它们的声音都只确认了宿主的播放状态，没有人在场听。BuzzBee 没有声音。
+Flappy Bird and Touch & Go were imported by the tester. The tests verified playback state on the host. Audible output was outside the test. BuzzBee has no audio.
 
-## 输入和硬件
+## Input and hardware
 
-| 项目 | 现状 |
+| Feature | Status |
 | --- | --- |
-| 触摸 | 单点，按下、移动、抬起。快速点按的按下和抬起会分两次交给来宾，否则原版键盘会忽略它 |
-| Home 键 | 屏幕下方的按钮；在主屏会话里返回主屏 |
-| 原版屏幕键盘 | 在设置、备忘录、通讯录、信息、Safari 地址栏里输入过。键盘由原版窗口服务器画出并滑入，iPhone 14 上最多每秒 19 帧；邮件的账户表单里点文本框不出现键盘 |
-| 实体键盘、宿主输入法 | 不支持 |
-| 旋转、加速度计、陀螺仪 | 不支持，画面固定为竖屏 |
-| 多点触摸 | 不支持 |
-| 相机 | 后置摄像头的画面可以送进原版「相机」的取景器（需要 iOS 的相机权限），见上表 |
-| 麦克风、定位 | 不支持 |
-| 把宿主的照片导入来宾 | 不支持 |
-| Wi-Fi | 来宾的 Wi-Fi 开关控制一个虚拟网络，不能选择或加入宿主的无线网络 |
-| iPad | 应用按 iPhone 和 iPad 两种设备构建，画面按比例放大；没有在 iPad 上运行过 |
+| Touch | A single point with down, move, and up events. For fast taps, the runtime delivers down and up separately so the original keyboard accepts them. |
+| Home button | The button below the display returns to the Home Screen in a Home Screen session. |
+| Original on-screen keyboard | Tested in Settings, Notes, Contacts, Messages, and the Safari address bar. The original window server draws and animates the keyboard. It reached up to 19 fps on iPhone 14. Tapping a Mail account form field leaves the keyboard hidden. |
+| Physical keyboards and host input methods | Unsupported. |
+| Rotation, accelerometer, and gyroscope | Unsupported. The display stays in portrait orientation. |
+| Multitouch | Unsupported. |
+| Camera | With iOS camera permission, the original Camera viewfinder can show the rear camera feed. See the app results above. |
+| Microphone and location | Unsupported. |
+| Importing host photos into the guest | Unsupported. |
+| Wi-Fi | The guest switch controls a virtual network. Joining or selecting a host Wi-Fi network from the guest is unavailable. |
+| iPad | The app builds for iPhone and iPad, scaling the guest display proportionally. An iPad run has yet to be verified. |
