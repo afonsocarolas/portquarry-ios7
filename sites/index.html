@@ -220,6 +220,12 @@
     box-shadow: inset 0 1px 0 rgba(255,255,255,.4);
   }
 
+  .demo-link { margin-bottom: 12px; }
+  .demo-link .cell { text-decoration: none; }
+  .demo-link .cell:focus-visible { outline: 2px solid var(--detail); outline-offset: -3px; }
+  .demo-link .title { color: var(--detail); text-decoration: underline; }
+  .demo-link .sub { display: block; }
+
   .film { padding: 14px; text-align: center; background: #1b1c1f; border-color: #0c0d0f; }
   .film iframe { width: 100%; max-width: 300px; aspect-ratio: 9 / 16; border: 0; border-radius: 8px; background: #000; display: block; margin: 0 auto; }
 
@@ -315,6 +321,7 @@
     </div>
     <div class="hero-links">
       <a class="star-link" href="https://github.com/atomsprout/portquarry"><span class="star-icon" aria-hidden="true">★</span><span data-lang="en">Star on GitHub</span><span data-lang="zh">去 GitHub 点 Star</span></a>
+      <a href="#demos"><span data-lang="en">Watch the Android demo</span><span data-lang="zh">观看安卓演示</span></a>
       <a href="https://github.com/atomsprout/portquarry/releases"><span data-lang="en">Release notes and checksums</span><span data-lang="zh">发布说明与校验值</span></a>
     </div>
   </div>
@@ -350,7 +357,17 @@
 <main class="table">
   <div class="wrap">
 
-    <div class="group-header"><span data-lang="en">Watch it run</span><span data-lang="zh">看它运行</span></div>
+    <div class="group-header" id="demos"><span data-lang="en">Watch it run</span><span data-lang="zh">看它运行</span></div>
+    <div class="group demo-link">
+      <a class="cell" href="https://www.youtube.com/shorts/O1Oxu7FRfY8">
+        <span class="icon i-red" aria-hidden="true">▶</span>
+        <span class="text">
+          <span class="title" data-lang="en">Android demo on a Pixel 6</span><span class="title" data-lang="zh">Pixel 6 安卓演示</span>
+          <span class="sub" data-lang="en">First launch, unlocking, Notes, Settings, and BuzzBee. Watch on YouTube.</span>
+          <span class="sub" data-lang="zh">在 YouTube 上观看首次启动、滑动解锁、备忘录、设置和 BuzzBee。</span>
+        </span>
+      </a>
+    </div>
     <div class="group film">
       <iframe src="https://www.youtube-nocookie.com/embed/G2QIQL0eIkU" title="PortQuarry demo on an iPhone 17 Pro" loading="lazy"
               allow="accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>

@@ -4,7 +4,7 @@
 
 Run the original iPhone 4 iOS 6.0 userland on a modern iPhone, iPad, or Android device. Slide to unlock, launch apps from SpringBoard, and play [BuzzBee](games/buzzbee/README.md), a game written for iOS 6 and included in both builds. Both hosts share a Rust ARMv7 CPU core and Darwin compatibility layer.
 
-[Project website](https://atomsprout.com/portquarry/) · [YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) · [Report an issue](https://github.com/atomsprout/portquarry/issues)
+[Project website](https://atomsprout.com/portquarry/) · [iOS demo](https://youtube.com/shorts/G2QIQL0eIkU) · [Android demo](https://www.youtube.com/shorts/O1Oxu7FRfY8) · [Report an issue](https://github.com/atomsprout/portquarry/issues)
 
 ## Download
 
@@ -43,7 +43,8 @@ Physical-device checks cover unlocking, Home-screen navigation, Settings, and Bu
 
 Safari loaded `example.com` on both devices. Open **Safari** from the gear menu, or enable **Guest network access** and restart the guest to browse from the Home screen icon. Modern websites can fail in iOS 6 WebKit. Several Apple services and some audio and camera features remain limited.
 
-The [early YouTube demo](https://youtube.com/shorts/G2QIQL0eIkU) shows the firmware setup, lock screen, Settings, Notes, Calculator, and BuzzBee on an iPhone 17 Pro.
+- [iOS demo on an iPhone 17 Pro](https://youtube.com/shorts/G2QIQL0eIkU) shows firmware setup, the lock screen, Settings, Notes, Calculator, and BuzzBee.
+- [Android demo on a Pixel 6](https://www.youtube.com/shorts/O1Oxu7FRfY8) shows the first launch, unlocking, typing in Notes, browsing Settings, and playing BuzzBee.
 
 ## Performance
 

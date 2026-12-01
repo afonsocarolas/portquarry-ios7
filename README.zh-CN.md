@@ -4,7 +4,7 @@
 
 在现代 iPhone、iPad 和 Android 手机上运行原版 iPhone 4 的 iOS 6.0 用户态。滑动解锁，从 SpringBoard 主屏打开应用，或玩一局随安装包附带的原创 iOS 6 游戏 [BuzzBee](games/buzzbee/README.md)。两个平台共用 Rust ARMv7 CPU 核心和 Darwin 兼容层。
 
-[项目网站](https://atomsprout.com/portquarry/) · [YouTube 演示](https://youtube.com/shorts/G2QIQL0eIkU) · [报告问题](https://github.com/atomsprout/portquarry/issues)
+[项目网站](https://atomsprout.com/portquarry/) · [iOS 演示](https://youtube.com/shorts/G2QIQL0eIkU) · [安卓演示](https://www.youtube.com/shorts/O1Oxu7FRfY8) · [报告问题](https://github.com/atomsprout/portquarry/issues)
 
 ## 下载
 
@@ -43,7 +43,8 @@ iPhone 14 和 Pixel 6 都已实测解锁、主屏操作、设置和 BuzzBee。0.
 
 两台真机的 Safari 都打开过 `example.com`。可以从齿轮菜单打开 **Safari**，也可以启用 **Guest network access**、重启来宾后，从主屏 Safari 图标上网。iOS 6 的 WebKit 对现代网页兼容有限，部分 Apple 服务、音频和相机功能也还有缺口。
 
-[早期 YouTube 演示](https://youtube.com/shorts/G2QIQL0eIkU) 用 iPhone 17 Pro 录制，展示了固件安装、锁屏、设置、备忘录、计算器和 BuzzBee。
+- [iPhone 17 Pro 上的 iOS 演示](https://youtube.com/shorts/G2QIQL0eIkU) 展示了固件安装、锁屏、设置、备忘录、计算器和 BuzzBee。
+- [Pixel 6 上的安卓演示](https://www.youtube.com/shorts/O1Oxu7FRfY8) 展示了首次启动、滑动解锁、备忘录打字、浏览设置和试玩 BuzzBee。
 
 ## 性能实测
 
