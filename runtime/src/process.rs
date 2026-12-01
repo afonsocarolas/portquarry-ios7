@@ -975,7 +975,8 @@ impl Process {
                 "dyld did not map the iOS 6 window server at its expected address",
             ));
         }
-        crate::uikit::install_compositor_routines(&mut self.cpu);
+        let optimize_notes = cfg!(target_os = "android") && self.info.process_name() == b"MobileNotes";
+        crate::uikit::install_compositor_routines(&mut self.cpu, optimize_notes);
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
         crate::system_sound::install(&mut self.cpu);
         self.install_openal();

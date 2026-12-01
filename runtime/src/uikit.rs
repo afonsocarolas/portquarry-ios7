@@ -24,7 +24,7 @@ pub(crate) fn blocks_interaction(cpu: &Cpu) -> bool {
         .is_some_and(|flags| (flags >> 17) & 0xf != 0)
 }
 
-pub(crate) fn install_compositor_routines(cpu: &mut Cpu) {
+pub(crate) fn install_compositor_routines(cpu: &mut Cpu, optimize_notes: bool) {
     let routines = [
         (0x314b972c, native::SPAN_NEAREST),
         (0x314ba13c, native::SPAN_BILINEAR_OPAQUE),
@@ -44,7 +44,13 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu) {
         (0x32cc4384, native::BITMAP_ARGB),
         (0x32d5f838, native::BITMAP_RGB),
     ];
-    for (address, routine) in routines {
+    // Notes uses these routines repeatedly to build and draw the keyboard.
+    let notes_routines = [
+        (0x363d4f7c, native::IMAGE_CHANNELS),
+        (0x32ca3904, native::BITMAP_SOURCE_OVER),
+    ];
+    let notes_routines: &[_] = if optimize_notes { &notes_routines } else { &[] };
+    for (address, routine) in routines.into_iter().chain(notes_routines.iter().copied()) {
         cpu.natives.insert(address, routine);
         cpu.mark(address);
     }

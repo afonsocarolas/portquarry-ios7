@@ -32,7 +32,9 @@ pub const SYSTEM_SOUND_UNAVAILABLE: u32 = 16;
 pub const SYSTEM_SOUND_CREATE_UNAVAILABLE: u32 = 17;
 pub const BITMAP_ARGB: u32 = 18;
 pub const BITMAP_RGB: u32 = 19;
-pub const LAST: u32 = BITMAP_RGB;
+pub const IMAGE_CHANNELS: u32 = 20;
+pub const BITMAP_SOURCE_OVER: u32 = 21;
+pub const LAST: u32 = BITMAP_SOURCE_OVER;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -64,6 +66,8 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         GRAY_BILINEAR => return gray_bilinear(cpu).ok().flatten(),
         BITMAP_ARGB => return bitmap_draw::<false>(cpu).ok().flatten(),
         BITMAP_RGB => return bitmap_draw::<true>(cpu).ok().flatten(),
+        IMAGE_CHANNELS => return image_channels(cpu).ok().flatten(),
+        BITMAP_SOURCE_OVER => return bitmap_source_over(cpu).ok().flatten(),
         SYSTEM_SOUND_SILENT => {
             cpu.st.r[0] = 0;
             return Some(Next::Return);
@@ -129,6 +133,140 @@ fn bitmap_access(cpu: &Cpu, range: &Range<u64>, access: usize) -> bool {
 
 fn bitmap_overlaps(a: &Range<u64>, b: &Range<u64>) -> bool {
     a.start < b.end && b.start < a.end
+}
+
+struct BitmapRows {
+    address: u32,
+    stride: u32,
+}
+
+impl BitmapRows {
+    fn from_vimage(cpu: &mut Cpu, address: u32) -> Result<Self, Fault> {
+        Ok(Self {
+            address: cpu.mem.read32(address)?,
+            stride: cpu.mem.read32(address.wrapping_add(12))?,
+        })
+    }
+
+    fn range(&self, width: u32, height: u32) -> Option<Range<u64>> {
+        if self.stride < width * 4 {
+            return None;
+        }
+        let start = i64::from(self.address);
+        let end = start + i64::from(height - 1) * i64::from(self.stride) + i64::from(width * 4);
+        bitmap_range(start, end)
+    }
+
+    fn row(&self, y: u32) -> u32 {
+        self.address + y * self.stride
+    }
+
+    fn pair_usable(&self, output: &Self, cpu: &Cpu, width: u32, height: u32, access: usize) -> bool {
+        if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            return false;
+        }
+        let (Some(input), Some(destination)) = (self.range(width, height), output.range(width, height))
+        else {
+            return false;
+        };
+        // Leave partially overlapping buffers to the guest's traversal order.
+        let in_place = self.address == output.address && self.stride == output.stride;
+        (in_place || !bitmap_overlaps(&input, &destination))
+            && bitmap_access(cpu, &input, PROT_R)
+            && bitmap_access(cpu, &destination, access)
+    }
+}
+
+/// vImage replaces the selected ARGB8888 channels with constant bytes.
+fn image_channels(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let [constant, input, output, channels] = std::array::from_fn(|index| cpu.st.r[index]);
+    if channels > 0xf {
+        return Ok(None);
+    }
+    let height = cpu.mem.read32(output.wrapping_add(4))?;
+    let width = cpu.mem.read32(output.wrapping_add(8))?;
+    if cpu.mem.read32(input.wrapping_add(4))? < height
+        || cpu.mem.read32(input.wrapping_add(8))? < width
+    {
+        return Ok(None);
+    }
+    let input = BitmapRows::from_vimage(cpu, input)?;
+    let output = BitmapRows::from_vimage(cpu, output)?;
+    let keep = u32::from_le_bytes(std::array::from_fn(|index| {
+        if channels & (8 >> index) == 0 {
+            0xff
+        } else {
+            0
+        }
+    }));
+    let replacement = cpu.mem.read32(constant)? & !keep;
+    if !input.pair_usable(&output, cpu, width, height, PROT_W) {
+        return Ok(None);
+    }
+    for y in 0..height {
+        let source = input.row(y);
+        let destination = output.row(y);
+        for offset in (0..width * 4).step_by(4) {
+            let pixel = cpu.mem.read32(source + offset)?;
+            cpu.mem.write32(destination + offset, (pixel & keep) | replacement)?;
+        }
+    }
+    cpu.st.r[0] = 0;
+    Ok(Some(Next::Return))
+}
+
+/// CoreGraphics composites a premultiplied ARGB bitmap over another bitmap.
+fn bitmap_source_over(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let [input, input_stride, output, output_stride] = std::array::from_fn(|index| cpu.st.r[index]);
+    let input = BitmapRows {
+        address: input,
+        stride: input_stride,
+    };
+    let output = BitmapRows {
+        address: output,
+        stride: output_stride,
+    };
+    let sp = cpu.st.r[13];
+    let width = cpu.mem.read32(sp)?;
+    let height = cpu.mem.read32(sp.wrapping_add(4))?;
+    let force_opaque = if cpu.mem.read32(sp.wrapping_add(8))? == 0 {
+        0xff00_0000
+    } else {
+        0
+    };
+    if !input.pair_usable(&output, cpu, width, height, PROT_R | PROT_W) {
+        return Ok(None);
+    }
+    for y in 0..height {
+        let source = input.row(y);
+        let destination = output.row(y);
+        for start in (0..width).step_by(4) {
+            let mut pixels = [0; 4];
+            let pixels = &mut pixels[..(width - start).min(4) as usize];
+            for (index, pixel) in pixels.iter_mut().enumerate() {
+                *pixel = cpu.mem.read32(source + (start + index as u32) * 4)?;
+            }
+            // The guest skips wholly transparent groups of four and transparent tail pixels.
+            if pixels.len() == 4 && pixels.iter().all(|pixel| pixel >> 24 == 0) {
+                continue;
+            }
+            let grouped = pixels.len() == 4;
+            for (index, &pixel) in pixels.iter().enumerate() {
+                let alpha = pixel >> 24;
+                if !grouped && alpha == 0 {
+                    continue;
+                }
+                let address = destination + (start + index as u32) * 4;
+                let blended = if alpha == 255 {
+                    pixel
+                } else {
+                    pixel.wrapping_add(bitmap_scale(cpu.mem.read32(address)?, 255 - alpha))
+                };
+                cpu.mem.write32(address, blended | force_opaque)?;
+            }
+        }
+    }
+    Ok(Some(Next::Return))
 }
 
 // Shared lookup tables in the iPhone3,1 10A403 CoreGraphics text segment.
