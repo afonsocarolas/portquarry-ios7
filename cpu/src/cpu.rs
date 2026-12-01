@@ -113,10 +113,16 @@ pub enum Stop {
 const CACHE_BITS: u32 = 19;
 const CACHE_TAG_BITS: u32 = 32 - CACHE_BITS;
 const CACHE_TAG_MASK: u32 = (1 << CACHE_TAG_BITS) - 1;
+const PACK_JIT_CACHE_TAGS: bool = cfg!(all(
+    feature = "android-jit",
+    target_arch = "aarch64",
+    any(target_os = "android", target_os = "macos")
+));
 
 #[derive(Clone, Copy)]
 struct Cached {
-    /// The PC bits above the cache index and the Thumb bit. The upper bits hold the JIT tier.
+    /// The PC and Thumb bit. JIT builds store only the PC bits above the cache index
+    /// and use the freed bits for the JIT tier.
     key: u32,
     epoch: u32,
     inst: Inst,
@@ -307,9 +313,9 @@ impl Cpu {
         let bit = (address as usize & ((1 << PAGE_SHIFT) - 1)) >> 1;
         let bits = &mut self.mark_bits[self.mark_slot[page] as usize - 1][bit >> 6];
         let bit = 1 << (bit & 63);
-        if *bits & bit == 0 {
-            *bits |= bit;
-            #[cfg(all(feature = "android-jit", target_arch = "aarch64", any(target_os = "android", target_os = "macos")))]
+        let new_mark = PACK_JIT_CACHE_TAGS && *bits & bit == 0;
+        *bits |= bit;
+        if new_mark {
             self.mem.bump_epoch();
         }
     }
@@ -385,24 +391,25 @@ impl Cpu {
 
     #[inline(always)]
     pub fn fetch(&mut self) -> Result<Inst, Trap> {
-        let (inst, word) = Self::decode_at(&mut self.mem, self.st.r[15], self.st.thumb)?;
-        self.last_word = word;
-        Ok(inst)
+        Self::decode_at(&mut self.mem, self.st.r[15], self.st.thumb, &mut self.last_word)
     }
 
     #[inline(always)]
-    pub(crate) fn decode_at(mem: &mut Memory, pc: u32, thumb: bool) -> Result<(Inst, u32), Trap> {
+    pub(crate) fn decode_at(mem: &mut Memory, pc: u32, thumb: bool, last_word: &mut u32) -> Result<Inst, Trap> {
         if thumb {
             let hw = mem.fetch16(pc)? as u32;
             if hw >> 11 >= 0x1d {
                 let hw2 = mem.fetch16(pc.wrapping_add(2))? as u32;
-                Ok((crate::thumb::decode32(hw, hw2), hw << 16 | hw2))
+                *last_word = hw << 16 | hw2;
+                Ok(crate::thumb::decode32(hw, hw2))
             } else {
-                Ok((crate::thumb::decode16(hw), hw))
+                *last_word = hw;
+                Ok(crate::thumb::decode16(hw))
             }
         } else {
             let word = mem.fetch32(pc)?;
-            Ok((crate::arm::decode(word), word))
+            *last_word = word;
+            Ok(crate::arm::decode(word))
         }
     }
 
@@ -580,12 +587,22 @@ impl Cpu {
                 }
                 self.skip_break = false;
             }
-            let key = ((pc >> CACHE_BITS) & !1) | ((pc | u32::from(self.st.thumb)) & 1);
+            let address_key = pc | u32::from(self.st.thumb);
+            let key = if PACK_JIT_CACHE_TAGS {
+                ((pc >> CACHE_BITS) & !1) | (address_key & 1)
+            } else {
+                address_key
+            };
             let index = (pc >> 1) as usize & ((1 << CACHE_BITS) - 1);
             let code_epoch = self.mem.code_epoch();
             let epoch = code_epoch as u32;
             let cached = unsafe { self.cache.get_unchecked(index) };
-            let inst = if cached.key & CACHE_TAG_MASK == key && cached.epoch == epoch {
+            let cached_key = if PACK_JIT_CACHE_TAGS {
+                cached.key & CACHE_TAG_MASK
+            } else {
+                cached.key
+            };
+            let inst = if cached_key == key && cached.epoch == epoch {
                 cached.inst
             } else {
                 let inst = match self.fetch() {

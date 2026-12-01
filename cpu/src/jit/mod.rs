@@ -143,13 +143,14 @@ impl Jit {
         }
         let mut pc = start;
         let mut ops = Vec::with_capacity(BLOCK_LIMIT);
+        let mut word = 0;
         while ops.len() < BLOCK_LIMIT && pc >> PAGE_SHIFT == page && pc & PAGE_MASK <= PAGE_MASK - 3
         {
             let halfword = (pc & PAGE_MASK) as usize >> 1;
             if marks.is_some_and(|bits| bits[halfword >> 6] & (1 << (halfword & 63)) != 0) {
                 break;
             }
-            let Ok((inst, _)) = Cpu::decode_at(mem, pc, thumb) else {
+            let Ok(inst) = Cpu::decode_at(mem, pc, thumb, &mut word) else {
                 break;
             };
             let inst = specialize(inst);
