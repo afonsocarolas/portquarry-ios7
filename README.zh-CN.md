@@ -64,33 +64,9 @@ Pixel 6 每版取三次中位数，包含截图采集耗时。iPhone 14 每版�
 
 ## 架构
 
-iOS 的 SwiftUI 宿主和 Android 宿主共用同一套 Rust 会话。运行时从固件加载原版 Mach-O 可执行文件，解释执行 ARMv7 指令，并处理它们调用的 Darwin 接口。发布包的运行时无需 JIT 或 Python。
+![PortQuarry 架构图。iOS 和 Android 共用 Rust 会话、ARMv7 解释器和 Darwin 运行时，运行原版 iOS 6。](sites/assets/architecture.svg)
 
-```mermaid
-flowchart TB
-    ios["iOS 宿主 · SwiftUI"] --> mobile["共用 Rust 会话 · mobile/"]
-    android["Android 宿主 · Java"] --> mobile
-    mobile --> runtime["Mach-O 加载器和 Darwin 服务 · runtime/"]
-    runtime <--> cpu["ARMv7 解释器 · cpu/"]
-    firmware["只读 iPhone 4 固件<br/>dyld、SpringBoard、UIKit 和应用"] --> runtime
-    runtime <--> data["可写来宾数据卷"]
-```
-
-Darwin 运行时把宿主触摸事件交给前台来宾进程。原版框架绘制界面，Rust 会话把更新后的画面交给宿主显示。
-
-```mermaid
-sequenceDiagram
-    participant Host as 移动端宿主
-    participant Session as Rust 会话
-    participant Runtime as Darwin 运行时
-    participant Guest as iOS 6 来宾
-    Host->>Session: 转发触摸事件
-    Session->>Runtime: 将事件入队
-    Runtime->>Guest: 传递触摸事件
-    Guest-->>Runtime: 更新画面
-    Runtime-->>Session: 返回新帧
-    Session-->>Host: 交给宿主显示
-```
+两个平台共用同一套 Rust 会话，由它把触摸交给前台来宾进程，再把原版程序画出的画面交给宿主显示。运行时从 iPhone 4 固件加载原版 Mach-O 可执行文件，解释执行 ARMv7 指令，并响应它们调用的 Darwin 接口，无需 JIT 或 Python。
 
 [解释器内部实现](docs/interpreter.md) · [移动端宿主与固件](docs/ios-app.md)
 

@@ -64,33 +64,9 @@ Pixel 6 results are medians of three runs per version and include screenshot cap
 
 ## Architecture
 
-The SwiftUI and Android hosts share the same Rust session. The Rust runtime loads the original Mach-O executables from the firmware, interprets their ARMv7 code, and supplies the Darwin interfaces they call. The shipped runtime uses no JIT or Python.
+![PortQuarry architecture. The iOS and Android hosts share a Rust session, ARMv7 interpreter, and Darwin runtime for the original iOS 6 guest.](sites/assets/architecture.svg)
 
-```mermaid
-flowchart TB
-    ios["iOS host · SwiftUI"] --> mobile["Shared Rust session · mobile/"]
-    android["Android host · Java"] --> mobile
-    mobile --> runtime["Mach-O loader and Darwin services · runtime/"]
-    runtime <--> cpu["ARMv7 interpreter · cpu/"]
-    firmware["Read-only iPhone 4 firmware<br/>dyld, SpringBoard, UIKit, and apps"] --> runtime
-    runtime <--> data["Writable guest data volume"]
-```
-
-The foreground guest receives host touches through the Darwin runtime. The original guest frameworks draw the screen, and the host presents the frame returned by the shared session.
-
-```mermaid
-sequenceDiagram
-    participant Host as Mobile host
-    participant Session as Rust session
-    participant Runtime as Darwin runtime
-    participant Guest as iOS 6 guest
-    Host->>Session: Forward touch
-    Session->>Runtime: Queue input
-    Runtime->>Guest: Deliver touch
-    Guest-->>Runtime: Update screen
-    Runtime-->>Session: Return frame
-    Session-->>Host: Present frame
-```
+The shared Rust session passes touches to the foreground guest and returns frames to either host. The runtime loads the original Mach-O executables from the iPhone 4 firmware, interprets their ARMv7 code, and supplies the Darwin interfaces they call. It runs without JIT or Python.
 
 [Interpreter internals](docs/interpreter.md) · [Mobile host and firmware notes](docs/ios-app.md)
 

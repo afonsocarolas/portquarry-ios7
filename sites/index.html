@@ -223,6 +223,12 @@
   .film { padding: 14px; text-align: center; background: #1b1c1f; border-color: #0c0d0f; }
   .film iframe { width: 100%; max-width: 300px; aspect-ratio: 9 / 16; border: 0; border-radius: 8px; background: #000; display: block; margin: 0 auto; }
 
+  .architecture { margin: 0 0 12px; }
+  .architecture a, .architecture img { display: block; }
+  .architecture img { width: 100%; height: auto; }
+  .architecture a { text-decoration: none; }
+  .architecture .group-footer { display: block; text-decoration: underline; }
+
   /* Figures */
   .figures { display: grid; grid-template-columns: repeat(4, 1fr); }
   .figure { padding: 14px 8px; text-align: center; border-left: 1px solid var(--cell-line); }
@@ -465,7 +471,14 @@
           <div class="sub" data-lang="zh">提问和随手反馈：<a href="https://discord.gg/eGzEaP6TzR">Discord</a> 或 <a href="https://t.me/atomsprout">Telegram</a>。</div></div></li>
     </ul>
 
-    <div class="group-header"><span data-lang="en">How it works</span><span data-lang="zh">工作方式</span></div>
+    <div class="group-header" id="architecture"><span data-lang="en">How it works</span><span data-lang="zh">工作方式</span></div>
+    <figure class="architecture">
+      <a href="assets/architecture.svg">
+        <img src="assets/architecture.svg" width="1056" height="300" loading="lazy" decoding="async"
+             alt="PortQuarry architecture showing the iOS and Android hosts, shared Rust core, and original iOS 6 guest">
+        <span class="group-footer"><span data-lang="en">Open full-size diagram</span><span data-lang="zh">查看架构原图</span></span>
+      </a>
+    </figure>
     <ul class="group">
       <li class="cell"><div class="icon i-teal">λ</div>
         <div class="text"><div class="title"><span data-lang="en">Rust ARMv7 interpreter</span><span data-lang="zh">Rust ARMv7 解释器</span></div>
