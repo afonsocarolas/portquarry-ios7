@@ -406,7 +406,7 @@ impl GuestSession {
         }
         let budget = if self.home { HOME_BUDGET } else { GUEST_BUDGET };
         if let Some(deadline) = self.returning_home {
-            let capture_transition = cfg!(target_os = "android") && self.pending_shortcut.is_none();
+            let capture_transition = self.pending_shortcut.is_none();
             let frame = if capture_transition {
                 Self::capture_workspace_frame(&mut self.process, timeout, stdout, stderr)?
             } else {
@@ -486,7 +486,7 @@ impl GuestSession {
                     if app.startup_remaining.take().is_some() {
                         self.process
                             .finish_workspace_launch(&mut app.process, true)?;
-                        if cfg!(target_os = "android") && !app.shortcut {
+                        if !app.shortcut {
                             // The launch acknowledgement starts SpringBoard's zoom. Hold the
                             // app's first frame while the original compositor draws it.
                             app.snapshot = Some(frame.clone());
@@ -573,7 +573,7 @@ impl GuestSession {
 
     fn present_workspace_frame(&mut self, frame: DisplayFrame) -> Option<DisplayFrame> {
         if self.settling_home && self.process.uikit_blocks_interaction() {
-            return cfg!(target_os = "android").then_some(frame);
+            return Some(frame);
         }
         self.settling_home = false;
         self.home_frame = Some(frame.clone());
