@@ -218,6 +218,8 @@ struct Context {
     host_index: usize,
     sharegroup: u32,
     drawable: Option<Layout>,
+    #[cfg(target_os = "ios")]
+    packed: packed::Attachments,
     default_surface: bool,
     error: u32,
     arrays: [Option<Array>; FIXED_ARRAYS],
@@ -409,6 +411,8 @@ impl Gles {
                         host_index,
                         sharegroup,
                         drawable: None,
+                        #[cfg(target_os = "ios")]
+                        packed: packed::Attachments::default(),
                         default_surface: false,
                         error: 0,
                         arrays: [None; FIXED_ARRAYS],
@@ -507,6 +511,14 @@ impl Gles {
                 if let Some(mut context) = self.contexts.remove(&receiver) {
                     self.current.retain(|_, object| *object != receiver);
                     context.geometry.free_mappings(vm, &mut cpu.mem);
+                    #[cfg(target_os = "ios")]
+                    if !context.packed.is_empty()
+                        && activate(&mut self.hosts, &mut self.active_host, &context)
+                    {
+                        context
+                            .packed
+                            .clear(self.hosts[context.host_index].as_ref().unwrap())?;
+                    }
                     let host = self.hosts[context.host_index].as_mut().unwrap();
                     let group = self
                         .sharegroups
@@ -710,6 +722,8 @@ macro_rules! fbo {
 
 mod fixed;
 mod geometry;
+#[cfg(target_os = "ios")]
+mod packed;
 mod sampling;
 mod shader;
 
@@ -726,6 +740,8 @@ impl Context {
     }
 
     fn allocate_drawable(&mut self, host: &Host, layout: Layout) -> io::Result<bool> {
+        #[cfg(target_os = "ios")]
+        self.packed.change_storage(host)?;
         let pending = gl!(host, c"glGetError", () -> u32);
         if self.error == 0 {
             self.error = pending;
@@ -771,11 +787,16 @@ impl Context {
         Ok(self.drawable.is_some())
     }
 
-    fn framebuffer_status(&self, host: &Host, target: u32) -> io::Result<u32> {
+    fn framebuffer_status(&mut self, host: &Host, target: u32) -> io::Result<u32> {
         if self.default_surface && target == FRAMEBUFFER {
             return Ok(FRAMEBUFFER_COMPLETE);
         }
-        framebuffer_status(host, target)
+        let status = framebuffer_status(host, target)?;
+        #[cfg(target_os = "ios")]
+        if target == FRAMEBUFFER && status == packed::UNSUPPORTED {
+            return self.packed.repair(host);
+        }
+        Ok(status)
     }
 
     fn call(
@@ -807,20 +828,26 @@ impl Context {
                 a,
                 b
             ),
-            ConnectRenderbuffer => fbo!(
-                host,
-                c"glFramebufferRenderbufferEXT",
-                c"glFramebufferRenderbufferOES",
-                (u32, u32, u32, u32),
-                a,
-                b,
-                c,
-                d
-            ),
+            ConnectRenderbuffer => {
+                #[cfg(target_os = "ios")]
+                self.packed.change_attachment(host, a, b)?;
+                fbo!(
+                    host,
+                    c"glFramebufferRenderbufferEXT",
+                    c"glFramebufferRenderbufferOES",
+                    (u32, u32, u32, u32),
+                    a,
+                    b,
+                    c,
+                    d
+                );
+            }
             ConnectTexture => {
                 let Some([level]) = words(memory, stack) else {
                     return Ok(self.reject());
                 };
+                #[cfg(target_os = "ios")]
+                self.packed.change_attachment(host, a, b)?;
                 fbo!(
                     host,
                     c"glFramebufferTexture2DEXT",
@@ -837,6 +864,10 @@ impl Context {
             RenderbufferStorage => {
                 if c > 4096 || d > 4096 {
                     return Ok(self.reject());
+                }
+                #[cfg(target_os = "ios")]
+                if a == RENDERBUFFER {
+                    self.packed.change_storage(host)?;
                 }
                 fbo!(
                     host,
@@ -922,15 +953,23 @@ impl Context {
                     .copied()
                     .map(u32::from_le_bytes)
                     .collect();
+                #[cfg(target_os = "ios")]
+                if matches!(operation, DeleteRenderbuffers) {
+                    self.packed.remove_renderbuffers(host, &names)?;
+                }
                 match operation {
-                    DeleteFramebuffers => fbo!(
-                        host,
-                        c"glDeleteFramebuffersEXT",
-                        c"glDeleteFramebuffersOES",
-                        (i32, *const u32),
-                        a as i32,
-                        names.as_ptr()
-                    ),
+                    DeleteFramebuffers => {
+                        fbo!(
+                            host,
+                            c"glDeleteFramebuffersEXT",
+                            c"glDeleteFramebuffersOES",
+                            (i32, *const u32),
+                            a as i32,
+                            names.as_ptr()
+                        );
+                        #[cfg(target_os = "ios")]
+                        self.packed.remove_framebuffers(host, &names)?;
+                    }
                     DeleteRenderbuffers => fbo!(
                         host,
                         c"glDeleteRenderbuffersEXT",
