@@ -32,7 +32,15 @@ final class IOSJIT: ObservableObject {
         #endif
     }()
 
-    var showsStikDebug: Bool { requiresScript && !disabled }
+    var showsStikDebug: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
+        // A debugger may attach on older iOS 26 hardware without getting executable pages.
+        if #available(iOS 26, *) { return !disabled }
+        return false
+        #endif
+    }
 
     var actionTitle: String {
         if case .attached = request { return "Prepare JIT with Attached StikDebug" }
@@ -41,6 +49,7 @@ final class IOSJIT: ObservableObject {
 
     var status: String {
         switch request {
+        case .idle where Self.available: return "JIT is available for this launch. It appears next to fps once the guest runs compiled code."
         case .idle: return "JIT is off. StikDebug uses universal.js to prepare JIT for this launch."
         case .attached: return "A debugger is attached. Continue only if you selected universal.js for this PortQuarry process in StikDebug. Otherwise, end that debug session and try again."
         case .waiting: return "Waiting for StikDebug. Confirm the request if prompted, then return to PortQuarry."

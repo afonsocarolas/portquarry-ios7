@@ -389,7 +389,12 @@ impl AudioQueues {
 
 fn supports_imports<'a>(symbols: impl Iterator<Item = &'a [u8]>) -> bool {
     let mut opens_output = false;
-    for name in symbols.filter_map(|name| name.strip_prefix(b"_AudioQueue")) {
+    for symbol in symbols {
+        let Some(name) = symbol.strip_prefix(b"_AudioQueue") else {
+            // AVAudioPlayer opens output queues inside the iOS 6 framework.
+            opens_output |= symbol == b"_OBJC_CLASS_$_AVAudioPlayer";
+            continue;
+        };
         // A guest implementation cannot consume an opaque handle from a host queue.
         if !HOOKS.iter().any(|&(_, _, supported)| name == supported) {
             return false;
@@ -416,6 +421,14 @@ mod tests {
         assert!(!supports_imports(
             [b"_AudioQueueStart".as_slice()].into_iter()
         ));
+    }
+
+    #[test]
+    fn routes_queue_playback_through_av_audio_player() {
+        let player = b"_OBJC_CLASS_$_AVAudioPlayer".as_slice();
+        assert!(supports_imports([player].into_iter()));
+        assert!(!supports_imports([player, b"_AudioQueueNewInput"].into_iter()));
+        assert!(!supports_imports([b"_OBJC_CLASS_$_AVAudioRecorder".as_slice()].into_iter()));
     }
 }
 
