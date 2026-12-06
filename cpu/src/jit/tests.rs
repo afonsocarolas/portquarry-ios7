@@ -55,6 +55,21 @@ fn warm(cpu: &mut Cpu, instructions: u64) {
 }
 
 #[test]
+fn jit_can_compile_instructions_already_cached_by_the_interpreter() {
+    let mut cpu = machine(&thumb(&[0x2001, 0x3002, 0x3004, 0xdf00]), true);
+    cpu.mem.write_log = Some(Vec::new());
+    for _ in 0..WARM_RUNS {
+        assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 4));
+        assert_eq!(cpu.st.r[0], 7);
+    }
+    assert!(!cpu.jit_active());
+
+    cpu.mem.write_log = None;
+    warm(&mut cpu, 4);
+    assert_eq!(cpu.st.r[0], 7);
+}
+
+#[test]
 fn compiled_neon_arithmetic_preserves_float_rules_in_arm_and_thumb() {
     let arm_code = arm(&[
         0xf202_0d44, 0xf300_6d54, 0xf204_0d56, 0xf224_0d56, 0xf26f_fd81, 0xf24d_edae,

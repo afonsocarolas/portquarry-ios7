@@ -565,13 +565,22 @@ impl Cpu {
     }
 
     pub fn run(&mut self, budget: u64, until: u32) -> Stop {
+        #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        if self.jit.enabled() && self.link.is_null() && !self.side
+            && self.check.is_none() && self.mem.write_log.is_none()
+        {
+            return self.run_loop::<true>(budget, until);
+        }
+        self.run_loop::<false>(budget, until)
+    }
+
+    /// Select the JIT path once so the interpreter does not keep the compiler's
+    /// block-entry bookkeeping live while executing each guest instruction.
+    fn run_loop<const JIT: bool>(&mut self, budget: u64, until: u32) -> Stop {
         if !self.side {
             self.stop_requested.store(false, Relaxed);
         }
         let mut left = budget;
-        #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
-        let jit_allowed = self.jit.enabled() && self.link.is_null() && !self.side
-            && self.check.is_none() && self.mem.write_log.is_none();
         #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
         let mut block_entry = true;
         #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
@@ -596,7 +605,7 @@ impl Cpu {
                         if self.st.thumb && self.st.it == 0 {
                             if let Some(&id) = self.natives.get(&pc) {
                                 #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
-                                { block_entry = true; reentry = false; }
+                                if JIT { block_entry = true; reentry = false; }
                                 if self.check.is_some() {
                                     match self.checked_native(pc, id) {
                                         Ok(true) => {
@@ -664,7 +673,7 @@ impl Cpu {
                     0
                 };
                 #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
-                let key = if jit_allowed && self.st.it == 0 {
+                let key = if JIT && self.st.it == 0 {
                     key | (self.jit.restore(pc, self.st.thumb, code_epoch).unwrap_or(0) << CACHE_TAG_BITS)
                 } else {
                     key
@@ -677,7 +686,7 @@ impl Cpu {
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             let previous_it = self.st.it;
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
-            if jit_allowed && previous_it == 0 {
+            if JIT && previous_it == 0 {
                 use crate::jit::{EXTRA_DECLINED, FIRST_BLOCK, HOT_VISITS};
                 let mut tier = (entry_key & !CACHE_ENDS_BLOCK) >> CACHE_TAG_BITS;
                 if block_entry && (tier < HOT_VISITS || (tier == EXTRA_DECLINED && !reentry)) {
@@ -711,7 +720,7 @@ impl Cpu {
             }
             left -= 1;
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
-            {
+            if JIT {
                 // A failed emitter can leave a hot tail in the interpreter. Profile
                 // its first unpredicated instruction as its own block entry.
                 let regular_entry = self.st.r[15] != pc.wrapping_add(u32::from(inst.len))
