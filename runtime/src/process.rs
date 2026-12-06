@@ -3,6 +3,7 @@ use crate::camera::Camera;
 use crate::firmware::{Firmware, SharedCache, CAPABILITIES};
 use crate::gles::Gles;
 use crate::input::{Input, TouchPhase};
+use crate::lifecycle::{self, Lifecycle};
 use crate::mach::{Mach, MessageResult, PhotoRelay, WorkspaceLaunch};
 use crate::macho::{word, FileType, Image};
 use crate::openal::OpenAl;
@@ -259,6 +260,8 @@ struct PhotoSession {
 struct UIKitObserver {
     address: u32,
     interrupted: Option<State>,
+    main_run_loop: u32,
+    lifecycle: Lifecycle,
     saving_preferences: Option<State>,
     preferences_dirty: bool,
 }
@@ -573,22 +576,52 @@ impl Process {
 
     /// Flush the application's CoreFoundation defaults while its main run loop is still alive.
     pub fn save_preferences(&mut self, timeout: Duration) -> io::Result<()> {
+        self.service_application(timeout, &mut io::sink(), &mut io::sink())
+    }
+
+    pub fn set_application_foreground(
+        &mut self, foreground: bool, timeout: Duration,
+        stdout: &mut dyn Write, stderr: &mut dyn Write,
+    ) -> io::Result<()> {
+        if let Some(observer) = &mut self.uikit_observer {
+            observer.lifecycle.request(foreground);
+            if observer.lifecycle.pending() && self.cpu.breaks.insert(lifecycle::APPLICATION_STATE) {
+                self.cpu.mark(lifecycle::APPLICATION_STATE);
+            }
+        }
+        self.service_application(timeout, stdout, stderr)
+    }
+
+    fn service_application(
+        &mut self, timeout: Duration, stdout: &mut dyn Write, stderr: &mut dyn Write,
+    ) -> io::Result<()> {
         if self.uikit_observer.as_ref().is_none_or(|observer| {
             observer.interrupted.is_some()
-                || (!observer.preferences_dirty && observer.saving_preferences.is_none()
+                || (!observer.lifecycle.pending()
+                    && !observer.preferences_dirty && observer.saving_preferences.is_none()
                     && self.input.drained(&self.mach))
         }) {
             return Ok(());
         }
-        match self.run_until(
+        if let Some(port) = self.uikit_observer.as_ref()
+            .and_then(|observer| observer.main_run_loop.checked_add(0x34))
+            .and_then(|address| lifecycle::read_word(&self.cpu, address))
+        {
+            self.mach.wake_run_loop(port);
+        }
+        let result = self.run_until(
             100_000_000,
-            &mut io::sink(),
-            &mut io::sink(),
+            stdout,
+            stderr,
             false,
             Boundary::SavePreferences(Instant::now() + timeout),
-        )? {
-            Completion::PreferencesSaved(true) | Completion::Exit(_) => Ok(()),
-            Completion::PreferencesSaved(false) => Err(io::Error::other("guest preferences could not be saved")),
+        );
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::TimedOut =>
+                Err(io::Error::new(io::ErrorKind::TimedOut, "guest lifecycle or save timed out")),
+            Err(error) => Err(error),
+            Ok(Completion::PreferencesSaved(true) | Completion::Exit(_)) => Ok(()),
+            Ok(Completion::PreferencesSaved(false)) => Err(io::Error::other("guest preferences could not be saved")),
             _ => Err(io::Error::other("guest did not finish saving its preferences")),
         }
     }
@@ -1018,9 +1051,14 @@ impl Process {
             self.uikit_observer = Some(UIKitObserver {
                 address,
                 interrupted: Some(self.cpu.st),
+                main_run_loop: 0,
+                lifecycle: Lifecycle::default(),
                 saving_preferences: None,
                 preferences_dirty: false,
             });
+            let main_run_loop = address + crate::uikit::MAIN_RUN_LOOP;
+            self.cpu.breaks.insert(main_run_loop);
+            self.cpu.mark(main_run_loop);
             state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(address | 1));
         }
         let observer = self.uikit_observer.as_ref().unwrap();
@@ -1061,9 +1099,11 @@ impl Process {
             self.cpu.breaks.insert(entry);
             self.cpu.mark(entry);
         }
-        let return_address = address + crate::uikit::PREFERENCES_RETURN;
-        self.cpu.breaks.insert(return_address);
-        self.cpu.mark(return_address);
+        for offset in [crate::uikit::PREFERENCES_RETURN, crate::uikit::LIFECYCLE_RETURN] {
+            let return_address = address + offset;
+            self.cpu.breaks.insert(return_address);
+            self.cpu.mark(return_address);
+        }
         for write in crate::uikit::PREFERENCES_WRITES {
             self.cpu.breaks.insert(write);
             self.cpu.mark(write);
@@ -1385,6 +1425,16 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if address == lifecycle::APPLICATION_STATE {
+                    if let Some(state) = self.uikit_observer.as_ref()
+                        .and_then(|observer| observer.lifecycle.application_state(&self.cpu))
+                    {
+                        self.return_from_break(state);
+                    } else {
+                        self.cpu.skip_break = true;
+                    }
+                    continue;
+                }
                 if crate::uikit::PREFERENCES_WRITES.contains(&address) {
                     if let Some(observer) = &mut self.uikit_observer {
                         observer.preferences_dirty = true;
@@ -1394,12 +1444,24 @@ impl Process {
                 }
                 if self.scheduler.current.id == 1 {
                     if let Some(observer) = &mut self.uikit_observer {
+                        if address == observer.address + crate::uikit::MAIN_RUN_LOOP {
+                            observer.main_run_loop = self.cpu.st.r[0];
+                            self.cpu.breaks.remove(&address);
+                            self.cpu.skip_break = true;
+                            continue;
+                        }
+                        if address == observer.address + crate::uikit::LIFECYCLE_RETURN {
+                            observer.lifecycle.restore(&mut self.cpu)?;
+                            continue;
+                        }
                         if address == observer.address + crate::uikit::PREFERENCES_RETURN {
                             let saved = self.cpu.st.r[0] != 0;
                             self.cpu.st = observer.saving_preferences.take().ok_or_else(|| {
                                 io::Error::other("unexpected guest preferences return")
                             })?;
-                            if matches!(boundary, Boundary::SavePreferences(_)) {
+                            if matches!(boundary, Boundary::SavePreferences(_))
+                                && (!saved || (!observer.lifecycle.pending() && !observer.preferences_dirty))
+                            {
                                 return Ok(Completion::PreferencesSaved(saved));
                             }
                             if !saved {
@@ -1409,8 +1471,16 @@ impl Process {
                         }
                         if address == observer.address + crate::uikit::OBSERVER_ENTRY
                             && observer.saving_preferences.is_none()
+                            && !observer.lifecycle.calling()
                             && self.input.drained(&self.mach)
                         {
+                            if observer.lifecycle.deliver(
+                                &mut self.cpu,
+                                observer.address + crate::uikit::LIFECYCLE_TRAMPOLINE,
+                                observer.address + crate::uikit::LIFECYCLE_RETURN,
+                            )? {
+                                continue;
+                            }
                             if !observer.preferences_dirty
                                 && matches!(boundary, Boundary::SavePreferences(_))
                             {

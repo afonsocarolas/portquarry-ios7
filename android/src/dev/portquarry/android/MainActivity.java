@@ -435,6 +435,7 @@ public final class MainActivity extends Activity {
         worker.post(() -> {
             foreground = true;
             if (guestOpen) {
+                NativeRuntime.nativeSetForeground(true);
                 NativeRuntime.nativeSetSound(true);
                 scheduleFrame(0);
             }
@@ -453,7 +454,7 @@ public final class MainActivity extends Activity {
             camera.stop();
             if (guestOpen) {
                 NativeRuntime.nativeSetSound(false);
-                NativeRuntime.nativeSavePreferences();
+                NativeRuntime.nativeSetForeground(false);
             }
         });
         super.onPause();

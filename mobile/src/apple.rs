@@ -390,10 +390,13 @@ extern "C" fn pq_guest_set_sound(enabled: bool) {
 }
 
 #[no_mangle]
-extern "C" fn pq_guest_save_preferences() {
+extern "C" fn pq_guest_set_foreground(foreground: bool) {
     SESSION.with(|session| {
         if let Some(guest) = session.borrow_mut().as_mut() {
-            guest.save_preferences();
+            GUEST_LOG.with(|log| match log.borrow_mut().as_mut() {
+                Some((stdout, stderr)) => guest.set_foreground_with_output(foreground, stdout, stderr),
+                None => guest.set_foreground(foreground),
+            });
         }
     });
 }

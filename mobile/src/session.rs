@@ -10,6 +10,7 @@ const GUEST_BUDGET: u64 = 600_000_000;
 const HOME_BUDGET: u64 = 4_000_000_000;
 const WORKSPACE_LAUNCH_TRANSITION: Duration = Duration::from_millis(600);
 const PREFERENCES_SAVE_TIMEOUT: Duration = Duration::from_millis(300);
+const LIFECYCLE_TIMEOUT: Duration = Duration::from_millis(650);
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
 
 pub struct GuestSession {
@@ -312,6 +313,20 @@ impl GuestSession {
         }
     }
 
+    pub fn set_foreground(&mut self, foreground: bool) {
+        self.set_foreground_with_output(foreground, &mut io::sink(), &mut io::sink());
+    }
+
+    pub(crate) fn set_foreground_with_output(
+        &mut self, foreground: bool, stdout: &mut dyn Write, stderr: &mut dyn Write,
+    ) {
+        let process = self.foreground.as_mut()
+            .map_or(&mut self.process, |app| &mut app.process);
+        if let Err(error) = process.set_application_foreground(foreground, LIFECYCLE_TIMEOUT, stdout, stderr) {
+            Self::log_application_error(&format!("Guest lifecycle: {error}"));
+        }
+    }
+
     #[cfg(target_os = "ios")]
     pub(crate) fn take_application_removal(&mut self) -> Option<PathBuf> {
         self.process.take_application_removal()
@@ -319,7 +334,7 @@ impl GuestSession {
 
     fn leave_foreground(&mut self) -> io::Result<bool> {
         if self.foreground.is_some() && self.returning_home.is_none() {
-            self.save_preferences();
+            self.set_foreground(false);
         }
         let Some(app) = self.foreground.as_mut() else {
             #[cfg(target_os = "android")]
@@ -366,7 +381,7 @@ impl GuestSession {
             self.pending_shortcut = Some(shortcut);
         } else {
             if self.foreground.is_some() {
-                self.save_preferences();
+                self.set_foreground(false);
             }
             let keep_workspace_running = self
                 .foreground

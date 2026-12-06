@@ -7,6 +7,7 @@ use std::io;
 pub(crate) const MAKE_KEY_AND_VISIBLE: u32 = 0x34e2a194;
 pub(crate) const APPLICATION_MAIN: u32 = 0x34de0ea0;
 pub(crate) const INSTALL_RETURN: u32 = 0x2e;
+pub(crate) const MAIN_RUN_LOOP: u32 = 0x1c; // r0 just after CFRunLoopGetMain
 pub(crate) const OBSERVER_ENTRY: u32 = 0x48;
 pub(crate) const BITMAP_READY: u32 = 0xb2;
 pub(crate) const ALL_WINDOWS_BITMAP_READY: u32 = 0xbe;
@@ -18,6 +19,8 @@ pub(crate) const WINDOWS_RENDERED: u32 = 0xae;
 pub(crate) const RENDER_WINDOW: u32 = 0x11c;
 // A breakpoint at the end of the observer page, beyond its emitted code.
 pub(crate) const PREFERENCES_RETURN: u32 = PAGE_SIZE - 2;
+pub(crate) const LIFECYCLE_RETURN: u32 = PAGE_SIZE - 4;
+pub(crate) const LIFECYCLE_TRAMPOLINE: u32 = 0x200;
 pub(crate) const PREFERENCES_WRITES: [u32; 3] = [
     0x321dd5d8, // CFPreferencesSetAppValue
     0x321dd69c, // CFPreferencesSetValue (the shared cache entry)
@@ -41,14 +44,13 @@ pub(crate) fn call_save_preferences(cpu: &mut Cpu, return_address: u32) -> io::R
 
 /// UIKit's `_UIApp` pointer and its interaction-suppression count in 10A403.
 pub(crate) fn blocks_interaction(cpu: &Cpu) -> bool {
-    const APPLICATION: u32 = 0x39f1_cd28;
     let word = |address| {
         let mut bytes = [0; 4];
         cpu.mem
             .read_raw(address, &mut bytes)
             .then(|| u32::from_le_bytes(bytes))
     };
-    word(APPLICATION)
+    word(crate::lifecycle::APPLICATION)
         .and_then(|app| app.checked_add(0x58))
         .and_then(word)
         .is_some_and(|flags| (flags >> 17) & 0xf != 0)
@@ -170,6 +172,9 @@ pub(crate) fn observer_code(stub: u32, all_windows: bool) -> Vec<u8> {
         code.extend(observer.into_iter().flat_map(u16::to_le_bytes));
         code.extend(observer_literals.into_iter().flat_map(u32::to_le_bytes));
     }
+    debug_assert!(code.len() <= LIFECYCLE_TRAMPOLINE as usize);
+    code.resize(LIFECYCLE_TRAMPOLINE as usize, 0);
+    code.extend(crate::lifecycle::trampoline());
     code
 }
 

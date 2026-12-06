@@ -23,6 +23,7 @@ mod icons;
 mod guest_inflate;
 mod input;
 mod launch_services;
+mod lifecycle;
 mod local_socket;
 mod mach;
 pub mod macho;

@@ -188,6 +188,7 @@ final class RustGuest {
             let pauseCompletion = self.pauseCompletion
             self.pauseCompletion = nil
             let save = stop || (!active && wasActive) || pauseCompletion != nil
+            let resume = active && (!wasActive || save) && !stop
             wasActive = active
             let playSound = sound && active
             let shortcut = active ? pendingShortcut : nil
@@ -200,10 +201,11 @@ final class RustGuest {
             lock.unlock()
             if save {
                 deliverTouches(input)
-                pq_guest_save_preferences()
+                pq_guest_set_foreground(false)
             }
             if let pauseCompletion { DispatchQueue.main.async { pauseCompletion() } }
             if stop { return nil }
+            if resume { pq_guest_set_foreground(true) }
             if playingSound != playSound {
                 if playSound {
                     do {

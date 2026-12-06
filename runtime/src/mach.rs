@@ -684,6 +684,17 @@ impl Mach {
         true
     }
 
+    pub(crate) fn wake_run_loop(&mut self, port: u32) {
+        if self.replies.get(&port).is_some_and(|queue| queue.messages.is_empty()) {
+            // CFRunLoopWakeUp sends an empty, id-zero message to the run loop's wake port.
+            let packet = [17u32 << 8, HEADER_SIZE as u32, 0, port, 0, 0]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            self.enqueue_guest(port, packet);
+        }
+    }
+
     pub(crate) fn new_thread_port(&mut self) -> Option<u32> {
         let port = self.allocate_name()?;
         self.threads.insert(port);
@@ -1716,6 +1727,37 @@ fn vm_map(
 mod tests {
     use super::*;
     use crate::events::{Outcome, Queue};
+
+    #[test]
+    fn touch_release_delay_is_measured_from_the_consumed_press() {
+        use crate::input::{Input, TouchPhase};
+
+        let mut mach = Mach::new(true);
+        let port = mach.allocate_receive().unwrap();
+        mach.services.insert(b"PurpleSystemAppPort".to_vec(), port);
+        let mut input = Input::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(input.touch(TouchPhase::Down, 100.0, 100.0, Some(start)));
+        input.deliver_at(&mut mach, start);
+        assert!(mach.replies.get_mut(&port).unwrap().messages.pop_front().is_some());
+        input.deliver_at(&mut mach, at(5));
+
+        assert!(input.touch(TouchPhase::Up, 100.0, 100.0, Some(at(80))));
+        input.deliver_at(&mut mach, at(80));
+        assert!(input.deadline().is_none());
+        assert!(mach.replies.get_mut(&port).unwrap().messages.pop_front().is_some());
+
+        assert!(input.touch(TouchPhase::Down, 100.0, 100.0, Some(at(100))));
+        assert!(input.touch(TouchPhase::Up, 100.0, 100.0, Some(at(101))));
+        input.deliver_at(&mut mach, at(105));
+        assert!(mach.replies.get_mut(&port).unwrap().messages.pop_front().is_some());
+        input.deliver_at(&mut mach, at(107));
+        assert_eq!(input.deadline(), Some(at(157)));
+        assert!(mach.input_queue_empty());
+        input.deliver_at(&mut mach, at(157));
+        assert!(!mach.input_queue_empty());
+    }
 
     #[test]
     fn receive_distinguishes_guest_audit_identity_from_kernel_identity() {

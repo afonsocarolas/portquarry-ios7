@@ -113,8 +113,16 @@ impl Input {
     }
 
     pub(crate) fn deliver(&mut self, mach: &mut Mach) {
+        self.deliver_at(mach, Instant::now());
+    }
+
+    pub(crate) fn deliver_at(&mut self, mach: &mut Mach, now: Instant) {
         self.wake = None;
-        let now = Instant::now();
+        if self.down_delivered && self.down_taken.is_none() && mach.input_queue_empty() {
+            // The guest can consume the press while the user is still holding it.
+            // Start the spacing at that point, before a release enters the queue.
+            self.down_taken = Some(now);
+        }
         if let Some(event) = &mut self.pending_url {
             event[28..36].copy_from_slice(&mach.monotonic_ticks().to_le_bytes());
             if !mach.post_input(event) {
@@ -146,7 +154,6 @@ impl Input {
         while let Some(&touch) = self.pending.front() {
             if self.down_delivered && touch.phase != TouchPhase::Down {
                 if !mach.input_queue_empty() {
-                    self.down_taken = None;
                     self.wake = Some(now + Duration::from_millis(2));
                     return;
                 }

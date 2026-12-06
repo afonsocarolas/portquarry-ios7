@@ -461,13 +461,14 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetSound(
 }
 
 #[no_mangle]
-extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSavePreferences(
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetForeground(
     _: JNIEnv,
     _: JClass,
+    foreground: jboolean,
 ) {
     SESSION.with(|session| {
         if let Some(guest) = session.borrow_mut().as_mut() {
-            guest.save_preferences();
+            guest.set_foreground(foreground != 0);
         }
     });
 }
@@ -476,7 +477,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSavePreferenc
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeClose(_: JNIEnv, _: JClass) {
     SESSION.with(|session| {
         if let Some(mut guest) = session.take() {
-            guest.save_preferences();
+            guest.set_foreground(false);
         }
     });
 }
