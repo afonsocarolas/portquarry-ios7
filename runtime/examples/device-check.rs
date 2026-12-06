@@ -154,7 +154,9 @@ const SCENARIOS: &[Scenario] = &[
             "wait-frame:25;wait:4;swipe:50,430,245,430,400;",
             "wait-colors:initial-home,20,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;",
             "mark;tap:274,326,100;wait-colors:settings,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;",
-            "capture:settings;tap:180,361,100;wait-colors:general,20,109,203,000000,35,59,374,000000,35,279,596,000000,35;",
+            // Settings can restore General after a previous pass saved its navigation state.
+            "tap:39,42,100;wait:1;capture:settings;tap:180,361,100;",
+            "wait-colors:general,20,109,203,000000,35,59,374,000000,35,279,596,000000,35;",
             "capture:general;mark;home;wait-colors:home,12,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;",
             "capture:home;tap:274,326,100;wait-colors:reopen,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;capture:next"
         ),
@@ -571,7 +573,9 @@ fn verify_scenario(
             )?;
             require(home.has_springboard(), "Home did not restore SpringBoard")?;
             require(
-                settings.difference(&next, 60..920) < 0.12,
+                !next.has_springboard()
+                    && (settings.difference(&next, 60..920) < 0.12
+                        || general.difference(&next, 60..920) < 0.12),
                 "the first tap after Home did not reopen Settings",
             )?;
         }

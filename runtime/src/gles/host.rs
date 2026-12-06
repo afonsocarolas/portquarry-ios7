@@ -30,8 +30,8 @@ impl Host {
         })
     }
 
-    pub(super) fn create_context(&self) -> Option<Handle> {
-        self.platform.create(&self.graphics, self.api)
+    pub(super) fn create_context(&self, shared: Handle) -> Option<Handle> {
+        self.platform.create(&self.graphics, self.api, shared)
     }
 
     pub(super) fn make_current(&mut self, context: Handle) -> bool {
@@ -45,10 +45,14 @@ impl Host {
         true
     }
 
-    pub(super) fn destroy_context(&mut self, context: Handle) {
+    pub(super) fn clear_current_context(&mut self, context: Handle) {
         if self.current == context {
             self.make_current(ptr::null_mut());
         }
+    }
+
+    pub(super) fn destroy_context(&mut self, context: Handle) {
+        self.clear_current_context(context);
         self.platform.destroy(&self.graphics, context);
     }
 
@@ -84,7 +88,7 @@ mod platform {
             Ok(Self)
         }
 
-        pub(super) fn create(&self, library: &Library, _: u32) -> Option<Handle> {
+        pub(super) fn create(&self, library: &Library, _: u32, shared: Handle) -> Option<Handle> {
             type Choose = unsafe extern "C" fn(*const i32, *mut Handle, *mut i32) -> i32;
             type Create = unsafe extern "C" fn(Handle, Handle, *mut Handle) -> i32;
             type Destroy = unsafe extern "C" fn(Handle) -> i32;
@@ -101,7 +105,7 @@ mod platform {
                     return None;
                 }
                 let mut context = ptr::null_mut();
-                let status = create(pixel_format, ptr::null_mut(), &mut context);
+                let status = create(pixel_format, shared, &mut context);
                 destroy(pixel_format);
                 (status == 0 && !context.is_null()).then_some(context)
             }
@@ -133,6 +137,8 @@ mod platform {
         class: Handle,
         alloc: Handle,
         init: Handle,
+        init_shared: Handle,
+        sharegroup: Handle,
         current: Handle,
         release: Handle,
     }
@@ -154,11 +160,13 @@ mod platform {
                     class,
                     register(c"alloc".as_ptr()),
                     register(c"initWithAPI:".as_ptr()),
+                    register(c"initWithAPI:sharegroup:".as_ptr()),
+                    register(c"sharegroup".as_ptr()),
                     register(c"setCurrentContext:".as_ptr()),
                     register(c"release".as_ptr()),
                 )
             };
-            let (class, alloc, init, current, release) = result;
+            let (class, alloc, init, init_shared, sharegroup, current, release) = result;
             if class.is_null() {
                 return Err(io::Error::other("the host has no EAGLContext class"));
             }
@@ -167,26 +175,49 @@ mod platform {
                 class,
                 alloc,
                 init,
+                init_shared,
+                sharegroup,
                 current,
                 release,
             })
         }
 
-        pub(super) fn create(&self, _: &Library, api: u32) -> Option<Handle> {
+        pub(super) fn create(&self, _: &Library, api: u32, shared: Handle) -> Option<Handle> {
             unsafe {
                 let allocate = self
                     .objc
                     .get::<unsafe extern "C" fn(Handle, Handle) -> Handle>(b"objc_msgSend\0")
                     .ok()?;
-                let initialize = self
-                    .objc
-                    .get::<unsafe extern "C" fn(Handle, Handle, u64) -> Handle>(b"objc_msgSend\0")
-                    .ok()?;
+                let group = if shared.is_null() {
+                    ptr::null_mut()
+                } else {
+                    let group = allocate(shared, self.sharegroup);
+                    if group.is_null() {
+                        return None;
+                    }
+                    group
+                };
                 let allocated = allocate(self.class, self.alloc);
                 if allocated.is_null() {
                     return None;
                 }
-                let context = initialize(allocated, self.init, u64::from(api));
+                let context = if group.is_null() {
+                    let initialize = self
+                        .objc
+                        .get::<unsafe extern "C" fn(Handle, Handle, u64) -> Handle>(
+                            b"objc_msgSend\0",
+                        )
+                        .ok()?;
+                    initialize(allocated, self.init, u64::from(api))
+                } else {
+                    let initialize = self
+                        .objc
+                        .get::<unsafe extern "C" fn(Handle, Handle, u64, Handle) -> Handle>(
+                            b"objc_msgSend\0",
+                        )
+                        .ok()?;
+                    initialize(allocated, self.init_shared, u64::from(api), group)
+                };
                 (!context.is_null()).then_some(context)
             }
         }
@@ -290,17 +321,12 @@ mod platform {
             Ok(backend)
         }
 
-        pub(super) fn create(&self, _: &Library, api: u32) -> Option<Handle> {
+        pub(super) fn create(&self, _: &Library, api: u32, shared: Handle) -> Option<Handle> {
             type Create = unsafe extern "C" fn(Handle, Handle, Handle, *const i32) -> Handle;
             unsafe {
                 let create = self.egl.get::<Create>(b"eglCreateContext\0").ok()?;
                 let attributes = [0x3098, api as i32, NONE]; // EGL_CONTEXT_CLIENT_VERSION
-                let context = create(
-                    self.display,
-                    self.config,
-                    ptr::null_mut(),
-                    attributes.as_ptr(),
-                );
+                let context = create(self.display, self.config, shared, attributes.as_ptr());
                 (!context.is_null()).then_some(context)
             }
         }
@@ -367,7 +393,7 @@ mod platform {
                 "no OpenGL ES backend for this host",
             ))
         }
-        pub(super) fn create(&self, _: &Library, _: u32) -> Option<Handle> {
+        pub(super) fn create(&self, _: &Library, _: u32, _: Handle) -> Option<Handle> {
             None
         }
         pub(super) fn activate(&self, _: &Library, _: Handle) -> bool {

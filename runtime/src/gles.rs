@@ -1,6 +1,7 @@
 //! For the verified iPhone 4 iOS 6 cache, translate EAGL and OpenGL ES 1.1 and 2.0 guest calls.
 mod drawable;
 mod host;
+mod shared;
 
 use crate::{vm::Vm, DisplayFrame};
 use drawable::{Layout, Rotation};
@@ -42,6 +43,9 @@ enum Operation {
     SetCurrent,
     Current,
     Api,
+    Sharegroup,
+    SharegroupApis,
+    SharegroupDeallocate,
     Deallocate,
     Storage,
     Present,
@@ -114,6 +118,9 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a63ac8, Operation::SetCurrent),
     (0x36a63b68, Operation::Current),
     (0x36a63b7c, Operation::Api),
+    (0x36a63b90, Operation::Sharegroup),
+    (0x36a6479c, Operation::SharegroupApis),
+    (0x36a64708, Operation::SharegroupDeallocate),
     (0x36a639b4, Operation::Deallocate),
     (0x36a63ba4, Operation::Storage),
     (0x36a63d8c, Operation::Present),
@@ -197,6 +204,8 @@ pub(crate) struct Gles {
     active_host: Option<usize>,
     strings: [[u32; 5]; 2],
     contexts: HashMap<u32, Context>,
+    sharegroups: HashMap<u32, Sharegroup>,
+    share_calls: shared::Calls,
     current: HashMap<u32, u32>,
     drawable_queries: drawable::Queries,
     frame: Option<DisplayFrame>,
@@ -207,6 +216,7 @@ pub(crate) struct Gles {
 struct Context {
     handle: ContextHandle,
     host_index: usize,
+    sharegroup: u32,
     drawable: Option<Layout>,
     default_surface: bool,
     error: u32,
@@ -217,6 +227,12 @@ struct Context {
     pack_alignment: u32,
     geometry: geometry::Geometry,
     sampling: sampling::Sampling,
+}
+
+struct Sharegroup {
+    host_index: usize,
+    // A retained guest sharegroup keeps its objects after its last context is released.
+    anchor: Option<ContextHandle>,
 }
 
 #[derive(Clone, Copy)]
@@ -266,6 +282,49 @@ impl Gles {
         vm: &mut Vm,
         thread: u32,
     ) -> io::Result<Option<u32>> {
+        if self.share_calls.returned(cpu.st.r[15]) {
+            use shared::Result;
+            let (result, value) = self.share_calls.finish(cpu, thread)?;
+            return match result {
+                Result::Allocated(receiver) if value != 0 => {
+                    if let Some(context) = self
+                        .contexts
+                        .get_mut(&receiver)
+                        .filter(|c| c.sharegroup == 0)
+                    {
+                        context.sharegroup = value;
+                        self.sharegroups.insert(
+                            value,
+                            Sharegroup {
+                                host_index: context.host_index,
+                                anchor: None,
+                            },
+                        );
+                        Ok(Some(value))
+                    } else {
+                        let existing = self
+                            .contexts
+                            .get(&receiver)
+                            .map_or(0, |context| context.sharegroup);
+                        self.share_calls.start(
+                            cpu,
+                            vm,
+                            thread,
+                            shared::RELEASE,
+                            &[value],
+                            Result::Return(existing),
+                        )?;
+                        Ok(None)
+                    }
+                }
+                Result::Allocated(_) => Ok(Some(0)),
+                Result::Return(value) => Ok(Some(value)),
+                Result::Continue => {
+                    cpu.skip_break = true;
+                    Ok(None)
+                }
+            };
+        }
         if self.drawable_queries.returned(cpu.st.r[15]) {
             let layout = match self.drawable_queries.advance(cpu, thread)? {
                 drawable::Progress::Running => return Ok(None),
@@ -298,10 +357,7 @@ impl Gles {
         let current = self.current.get(&thread).copied().unwrap_or(0);
         let result = match operation {
             Operation::Initialize | Operation::InitializeShared => {
-                if !matches!(argument, 1 | 2)
-                    || receiver == 0
-                    || matches!(operation, Operation::InitializeShared) && layer != 0
-                {
+                if !matches!(argument, 1 | 2) || receiver == 0 {
                     return Ok(None);
                 }
                 if self.contexts.contains_key(&receiver) {
@@ -311,12 +367,36 @@ impl Gles {
                     return Ok(Some(0));
                 }
                 let host_index = (argument - 1) as usize;
+                let sharegroup = if matches!(operation, Operation::InitializeShared) {
+                    layer
+                } else {
+                    0
+                };
+                let shared = if sharegroup == 0 {
+                    ptr::null_mut()
+                } else {
+                    let Some(group) = self.sharegroups.get(&sharegroup) else {
+                        return Ok(None);
+                    };
+                    if group.host_index != host_index {
+                        return Ok(Some(0));
+                    }
+                    let Some(handle) = group.anchor.or_else(|| {
+                        self.contexts
+                            .values()
+                            .find(|context| context.sharegroup == sharegroup)
+                            .map(|context| context.handle)
+                    }) else {
+                        return Ok(Some(0));
+                    };
+                    handle
+                };
                 if self.hosts[host_index].is_none() {
                     self.hosts[host_index] = Some(Host::open(argument)?);
                 }
                 let Some(handle) = self.hosts[host_index]
                     .as_ref()
-                    .and_then(Host::create_context)
+                    .and_then(|host| host.create_context(shared))
                 else {
                     return Err(io::Error::other(format!(
                         "cannot initialize an OpenGL ES {argument} context on this host",
@@ -327,6 +407,7 @@ impl Gles {
                     Context {
                         handle,
                         host_index,
+                        sharegroup,
                         drawable: None,
                         default_surface: false,
                         error: 0,
@@ -339,6 +420,17 @@ impl Gles {
                         sampling: sampling::Sampling::default(),
                     },
                 );
+                if sharegroup != 0 {
+                    self.share_calls.start(
+                        cpu,
+                        vm,
+                        thread,
+                        shared::RETAIN,
+                        &[sharegroup],
+                        shared::Result::Return(receiver),
+                    )?;
+                    return Ok(None);
+                }
                 receiver
             }
             Operation::SetCurrent => {
@@ -374,17 +466,77 @@ impl Gles {
                     return Ok(None);
                 }
             }
+            Operation::Sharegroup => {
+                let Some(context) = self.contexts.get(&receiver) else {
+                    return Ok(None);
+                };
+                if context.sharegroup != 0 {
+                    return Ok(Some(context.sharegroup));
+                }
+                if self.sharegroups.len() >= 8 {
+                    return Ok(Some(0));
+                }
+                self.share_calls.start(
+                    cpu,
+                    vm,
+                    thread,
+                    shared::MESSAGE,
+                    &[shared::SHAREGROUP_CLASS, shared::ALLOC],
+                    shared::Result::Allocated(receiver),
+                )?;
+                return Ok(None);
+            }
+            Operation::SharegroupApis => {
+                return Ok(self
+                    .sharegroups
+                    .get(&receiver)
+                    .map(|group| group.host_index as u32 + 1));
+            }
+            Operation::SharegroupDeallocate => {
+                if let Some(group) = self.sharegroups.remove(&receiver) {
+                    if let Some(anchor) = group.anchor {
+                        self.hosts[group.host_index]
+                            .as_mut()
+                            .unwrap()
+                            .destroy_context(anchor);
+                    }
+                }
+                return Ok(None);
+            }
             Operation::Deallocate => {
                 if let Some(mut context) = self.contexts.remove(&receiver) {
                     self.current.retain(|_, object| *object != receiver);
                     context.geometry.free_mappings(vm, &mut cpu.mem);
-                    self.hosts[context.host_index]
-                        .as_mut()
-                        .unwrap()
-                        .destroy_context(context.handle);
+                    let host = self.hosts[context.host_index].as_mut().unwrap();
+                    let group = self
+                        .sharegroups
+                        .get_mut(&context.sharegroup)
+                        .filter(|group| {
+                            group.anchor.is_none()
+                                && !self
+                                    .contexts
+                                    .values()
+                                    .any(|other| other.sharegroup == context.sharegroup)
+                        });
+                    if let Some(group) = group {
+                        host.clear_current_context(context.handle);
+                        group.anchor = Some(context.handle);
+                    } else {
+                        host.destroy_context(context.handle);
+                    }
                     if self.contexts.is_empty() {
                         self.frame = None;
                         self.latest_frame = None;
+                    }
+                    if context.sharegroup != 0 {
+                        self.share_calls.start(
+                            cpu,
+                            vm,
+                            thread,
+                            shared::RELEASE,
+                            &[context.sharegroup],
+                            shared::Result::Continue,
+                        )?;
                     }
                 }
                 return Ok(None); // The Objective-C object itself is released by the original method.
@@ -490,6 +642,14 @@ impl Drop for Gles {
                 .as_mut()
                 .unwrap()
                 .destroy_context(context.handle);
+        }
+        for (_, group) in self.sharegroups.drain() {
+            if let Some(anchor) = group.anchor {
+                self.hosts[group.host_index]
+                    .as_mut()
+                    .unwrap()
+                    .destroy_context(anchor);
+            }
         }
     }
 }

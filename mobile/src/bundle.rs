@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use zip::ZipArchive;
 
 const MAX_ENTRIES: usize = 50_000;
-const MAX_EXPANDED: u64 = 512 * 1024 * 1024;
+const MAX_EXPANDED: u64 = 2 * 1024 * 1024 * 1024;
 
 pub(crate) fn unpack(ipa: &Path, scratch: &Path) -> io::Result<(TempDir, PathBuf)> {
     unpack_file(File::open(ipa)?, scratch)
@@ -53,7 +53,7 @@ pub(crate) fn unpack_file(ipa: File, scratch: &Path) -> io::Result<(TempDir, Pat
             expanded = expanded
                 .checked_add(entry.size())
                 .filter(|size| *size <= MAX_EXPANDED)
-                .ok_or_else(|| invalid("the expanded IPA is too large"))?;
+                .ok_or_else(|| invalid("the expanded IPA exceeds the 2 GiB limit"))?;
             fs::create_dir_all(output.parent().unwrap())?;
             let mut file = OpenOptions::new()
                 .write(true)

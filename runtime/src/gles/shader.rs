@@ -22,6 +22,7 @@ pub(super) enum Operation {
     ProgramLog,
     AttributeBinding,
     AttributeLocation,
+    ActiveAttribute,
     ActiveUniform,
     UniformLocation,
     UniformFloat,
@@ -48,6 +49,7 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a61e44, Hook::Shader(Operation::ShaderLog)),
     (0x36a61e70, Hook::Shader(Operation::ProgramLog)),
     (0x36a61f64, Hook::Shader(Operation::AttributeBinding)),
+    (0x36a61f84, Hook::Shader(Operation::ActiveAttribute)),
     (0x36a61fc0, Hook::Shader(Operation::AttributeLocation)),
     (0x36a61ebc, Hook::Shader(Operation::ActiveUniform)),
     (0x36a61e9c, Hook::Shader(Operation::UniformLocation)),
@@ -136,7 +138,7 @@ pub(super) fn call(
                 return Ok(context.reject());
             }
         }
-        ActiveUniform => {
+        ActiveAttribute | ActiveUniform => {
             let Some([size_address, type_address, name_address]) = words(memory, stack) else {
                 return Ok(context.reject());
             };
@@ -145,18 +147,16 @@ pub(super) fn call(
             }
             let mut name = vec![0; c as usize];
             let (mut length, mut size, mut kind) = (-1, 0, 0);
-            gl!(
-                host,
-                c"glGetActiveUniform",
-                (u32, u32, i32, *mut i32, *mut i32, *mut u32, *mut c_char),
-                a,
-                b,
-                c as i32,
-                &mut length,
-                &mut size,
-                &mut kind,
-                name.as_mut_ptr().cast()
-            );
+            let function = if matches!(operation, ActiveAttribute) {
+                c"glGetActiveAttrib"
+            } else {
+                c"glGetActiveUniform"
+            };
+            let get: unsafe extern "C" fn(u32, u32, i32, *mut i32, *mut i32, *mut u32, *mut c_char) =
+                symbol(host, function)?;
+            unsafe {
+                get(a, b, c as i32, &mut length, &mut size, &mut kind, name.as_mut_ptr().cast());
+            }
             if length >= 0 {
                 let written = (length as usize + 1).min(name.len());
                 if (written != 0 && !memory.write_raw(name_address, &name[..written]))
