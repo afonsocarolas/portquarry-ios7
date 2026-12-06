@@ -44,6 +44,7 @@ enum Completion {
     PhotoDeviceCache,
     ServicesReady,
     DaemonSlice,
+    PreferencesSaved(bool),
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +68,7 @@ enum Boundary<'a> {
         deadline: Instant,
     },
     DaemonSlice(Instant),
+    SavePreferences(Instant),
 }
 
 impl Boundary<'_> {
@@ -75,7 +77,8 @@ impl Boundary<'_> {
             Self::Display(deadline)
             | Self::TimedAddress(_, deadline)
             | Self::AddressOrDisplay(_, deadline)
-            | Self::DaemonSlice(deadline) => Some(deadline),
+            | Self::DaemonSlice(deadline)
+            | Self::SavePreferences(deadline) => Some(deadline),
             Self::ServiceReply { deadline, .. }
             | Self::PhotoDeviceCache { deadline, .. }
             | Self::ServicesReady { deadline, .. } => Some(deadline),
@@ -256,6 +259,8 @@ struct PhotoSession {
 struct UIKitObserver {
     address: u32,
     interrupted: Option<State>,
+    saving_preferences: Option<State>,
+    preferences_dirty: bool,
 }
 
 impl Process {
@@ -566,6 +571,28 @@ impl Process {
         self.window_server_started && crate::uikit::blocks_interaction(&self.cpu)
     }
 
+    /// Flush the application's CoreFoundation defaults while its main run loop is still alive.
+    pub fn save_preferences(&mut self, timeout: Duration) -> io::Result<()> {
+        if self.uikit_observer.as_ref().is_none_or(|observer| {
+            observer.interrupted.is_some()
+                || (!observer.preferences_dirty && observer.saving_preferences.is_none()
+                    && self.input.drained(&self.mach))
+        }) {
+            return Ok(());
+        }
+        match self.run_until(
+            100_000_000,
+            &mut io::sink(),
+            &mut io::sink(),
+            false,
+            Boundary::SavePreferences(Instant::now() + timeout),
+        )? {
+            Completion::PreferencesSaved(true) | Completion::Exit(_) => Ok(()),
+            Completion::PreferencesSaved(false) => Err(io::Error::other("guest preferences could not be saved")),
+            _ => Err(io::Error::other("guest did not finish saving its preferences")),
+        }
+    }
+
     fn can_capture_uikit(&self) -> bool {
         self.input.drained(&self.mach)
             && (self.info.process_name() != b"Preferences" || !self.uikit_blocks_interaction())
@@ -689,7 +716,8 @@ impl Process {
             | Completion::ServiceReply(_)
             | Completion::PhotoDeviceCache
             | Completion::ServicesReady
-            | Completion::DaemonSlice => {
+            | Completion::DaemonSlice
+            | Completion::PreferencesSaved(_) => {
                 unreachable!()
             }
         }
@@ -990,6 +1018,8 @@ impl Process {
             self.uikit_observer = Some(UIKitObserver {
                 address,
                 interrupted: Some(self.cpu.st),
+                saving_preferences: None,
+                preferences_dirty: false,
             });
             state_reg_write(&mut self.cpu.st, REG_PC_INTERWORK, u64::from(address | 1));
         }
@@ -1030,6 +1060,13 @@ impl Process {
             let entry = address + OBSERVER_ENTRY;
             self.cpu.breaks.insert(entry);
             self.cpu.mark(entry);
+        }
+        let return_address = address + crate::uikit::PREFERENCES_RETURN;
+        self.cpu.breaks.insert(return_address);
+        self.cpu.mark(return_address);
+        for write in crate::uikit::PREFERENCES_WRITES {
+            self.cpu.breaks.insert(write);
+            self.cpu.mark(write);
         }
         Ok(Some(address))
     }
@@ -1348,6 +1385,53 @@ impl Process {
             }
             if stop == Stop::Break {
                 let address = self.cpu.st.r[15];
+                if crate::uikit::PREFERENCES_WRITES.contains(&address) {
+                    if let Some(observer) = &mut self.uikit_observer {
+                        observer.preferences_dirty = true;
+                    }
+                    self.cpu.skip_break = true;
+                    continue;
+                }
+                if self.scheduler.current.id == 1 {
+                    if let Some(observer) = &mut self.uikit_observer {
+                        if address == observer.address + crate::uikit::PREFERENCES_RETURN {
+                            let saved = self.cpu.st.r[0] != 0;
+                            self.cpu.st = observer.saving_preferences.take().ok_or_else(|| {
+                                io::Error::other("unexpected guest preferences return")
+                            })?;
+                            if matches!(boundary, Boundary::SavePreferences(_)) {
+                                return Ok(Completion::PreferencesSaved(saved));
+                            }
+                            if !saved {
+                                writeln!(stderr, "Guest preferences could not be saved")?;
+                            }
+                            continue;
+                        }
+                        if address == observer.address + crate::uikit::OBSERVER_ENTRY
+                            && observer.saving_preferences.is_none()
+                            && self.input.drained(&self.mach)
+                        {
+                            if !observer.preferences_dirty
+                                && matches!(boundary, Boundary::SavePreferences(_))
+                            {
+                                return Ok(Completion::PreferencesSaved(true));
+                            }
+                            if observer.preferences_dirty {
+                                // Coalesce writes in the same run-loop turn. At this point
+                                // the main thread has returned from handling the input and
+                                // is outside the preferences setter.
+                                let interrupted = self.cpu.st;
+                                crate::uikit::call_save_preferences(
+                                    &mut self.cpu,
+                                    observer.address + crate::uikit::PREFERENCES_RETURN,
+                                )?;
+                                observer.saving_preferences = Some(interrupted);
+                                observer.preferences_dirty = false;
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if let (Some(uninstall), Some(firmware)) = (&mut self.springboard_uninstall, &self.firmware) {
                     if uninstall.on_break(&mut self.cpu, firmware, self.scheduler.current.id) {
                         continue;

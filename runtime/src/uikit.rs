@@ -1,6 +1,8 @@
 //! The run-loop observer for the verified iPhone3,1 iOS 6.0 cache.
 
-use pqcpu::{cpu::Cpu, native};
+use crate::guest_call::GuestStack;
+use pqcpu::{cpu::Cpu, mem::PAGE_SIZE, native};
+use std::io;
 
 pub(crate) const MAKE_KEY_AND_VISIBLE: u32 = 0x34e2a194;
 pub(crate) const APPLICATION_MAIN: u32 = 0x34de0ea0;
@@ -14,6 +16,28 @@ pub(crate) const WINDOW_LAYER: u32 = 0x98;
 pub(crate) const ADVANCE_WINDOW: u32 = 0xa8;
 pub(crate) const WINDOWS_RENDERED: u32 = 0xae;
 pub(crate) const RENDER_WINDOW: u32 = 0x11c;
+// A breakpoint at the end of the observer page, beyond its emitted code.
+pub(crate) const PREFERENCES_RETURN: u32 = PAGE_SIZE - 2;
+pub(crate) const PREFERENCES_WRITES: [u32; 3] = [
+    0x321dd5d8, // CFPreferencesSetAppValue
+    0x321dd69c, // CFPreferencesSetValue (the shared cache entry)
+    0x32246b40, // CFPreferencesSetMultiple
+];
+
+pub(crate) fn call_save_preferences(cpu: &mut Cpu, return_address: u32) -> io::Result<()> {
+    const CF_PREFERENCES_APP_SYNCHRONIZE: u32 = 0x321d1f0d;
+    const CURRENT_APPLICATION: u32 = 0x3997fbec;
+    let mut application = [0; 4];
+    if !cpu.mem.read_raw(CURRENT_APPLICATION, &mut application) {
+        return Err(io::Error::other("cannot read the guest preferences domain"));
+    }
+    GuestStack::from_cpu(cpu)?.call(
+        cpu,
+        CF_PREFERENCES_APP_SYNCHRONIZE,
+        &[u32::from_le_bytes(application)],
+        return_address,
+    )
+}
 
 /// UIKit's `_UIApp` pointer and its interaction-suppression count in 10A403.
 pub(crate) fn blocks_interaction(cpu: &Cpu) -> bool {

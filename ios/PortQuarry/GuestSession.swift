@@ -28,6 +28,7 @@ final class GuestSession: ObservableObject {
 
     private var started = false
     private var rustGuest: RustGuest?
+    private var preferencesTask = UIBackgroundTaskIdentifier.invalid
     private let frameLock = NSLock()
     private let displayColorSpace = CGColorSpaceCreateDeviceRGB()
     private var pendingFrame: (image: CGImage, jitActive: Bool)?
@@ -66,8 +67,24 @@ final class GuestSession: ObservableObject {
     private var rustDataDirectory: URL { support.appendingPathComponent("RustDevice-ios6", isDirectory: true) }
     private(set) var runsHome = false
 
-    func putAway() {
-        rustGuest?.setActive(false)
+    @MainActor func putAway() {
+        guard let rustGuest else { return }
+        if preferencesTask == .invalid {
+            preferencesTask = UIApplication.shared.beginBackgroundTask(withName: "Save guest preferences") { [weak self] in
+                self?.endPreferencesTask()
+            }
+        }
+        let task = preferencesTask
+        rustGuest.setActive(false) { [weak self] in
+            guard let self, self.preferencesTask == task else { return }
+            self.endPreferencesTask()
+        }
+    }
+
+    @MainActor private func endPreferencesTask() {
+        guard preferencesTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(preferencesTask)
+        preferencesTask = .invalid
     }
 
     @MainActor func takeUp() {
@@ -513,6 +530,7 @@ final class GuestSession: ObservableObject {
         } finished: { [weak self] error in
             if let benchmarkData { try? FileManager.default.removeItem(at: benchmarkData) }
             guard let self else { return }
+            self.endPreferencesTask()
             self.rustGuest = nil
             self.jitActive = false
             let start = self.pendingStart

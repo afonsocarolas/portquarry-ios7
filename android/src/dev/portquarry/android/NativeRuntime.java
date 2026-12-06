@@ -34,5 +34,6 @@ final class NativeRuntime {
     static native void nativeClearCamera();
     static native boolean nativeReturnHome() throws IOException;
     static native void nativeSetSound(boolean enabled);
+    static native void nativeSavePreferences();
     static native void nativeClose();
 }

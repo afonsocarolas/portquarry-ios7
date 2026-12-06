@@ -32,6 +32,7 @@ final class RustGuest {
     private var stopping = false
     private var returningHome = false
     private var pendingShortcut: Shortcut?
+    private var pauseCompletion: (@MainActor () -> Void)?
     private var active = true
     private var sound: Bool
     private var liveCameraFrames = 0
@@ -43,7 +44,7 @@ final class RustGuest {
     }
 
     func start(firmware: URL, data: URL, legacyData: URL, source: Source,
-               removalRequested: @escaping (URL) -> Void, finished: @escaping (String?) -> Void) {
+               removalRequested: @escaping (URL) -> Void, finished: @escaping @MainActor (String?) -> Void) {
         let thread = Thread { [self] in
             let error = run(firmware: firmware, data: data, legacyData: legacyData, source: source,
                             removalRequested: removalRequested)
@@ -93,9 +94,10 @@ final class RustGuest {
         lock.unlock()
     }
 
-    func setActive(_ active: Bool) {
+    func setActive(_ active: Bool, onPause: (@MainActor () -> Void)? = nil) {
         lock.lock()
         self.active = active
+        if let onPause { pauseCompletion = onPause }
         lock.signal()
         lock.unlock()
     }
@@ -167,7 +169,14 @@ final class RustGuest {
         var playingSound: Bool?
         var cameraPixels: [UInt8] = []
         var nextCameraFrame = TimeInterval.zero
+        var wasActive = true
         var removalPath = [CChar](repeating: 0, count: Int(PATH_MAX))
+        func deliverTouches(_ input: [Touch]) {
+            for touch in input {
+                let age = max(0, ProcessInfo.processInfo.systemUptime - touch.time)
+                _ = pq_guest_touch(touch.phase, touch.x, touch.y, UInt64(age * 1000))
+            }
+        }
         defer {
             if !cameraPixels.isEmpty { CameraFeed.shared.stop() }
         }
@@ -176,15 +185,24 @@ final class RustGuest {
             let stop = stopping
             let home = returningHome
             let active = self.active
+            let pauseCompletion = self.pauseCompletion
+            self.pauseCompletion = nil
+            let save = stop || (!active && wasActive) || pauseCompletion != nil
+            wasActive = active
             let playSound = sound && active
             let shortcut = active ? pendingShortcut : nil
-            let input = active ? touches : []
+            let input = touches
+            touches.removeAll(keepingCapacity: true)
             if active {
                 returningHome = false
                 pendingShortcut = nil
-                touches.removeAll(keepingCapacity: true)
             }
             lock.unlock()
+            if save {
+                deliverTouches(input)
+                pq_guest_save_preferences()
+            }
+            if let pauseCompletion { DispatchQueue.main.async { pauseCompletion() } }
             if stop { return nil }
             if playingSound != playSound {
                 if playSound {
@@ -205,11 +223,15 @@ final class RustGuest {
                 playingSound = playSound
             }
             if active {
-                if home { _ = pq_guest_return_home() }
+                if home {
+                    if !save { deliverTouches(input) }
+                    _ = pq_guest_return_home()
+                }
                 if let shortcut, !pq_guest_open_shortcut(shortcut.identifier, shortcut.network, shortcut.url, &error, error.count) {
                     let reason = String(cString: error)
                     DispatchQueue.main.async { shortcut.failed(reason) }
                 }
+                if !home && !save { deliverTouches(input) }
             }
             if active && pq_guest_wants_camera() {
                 if cameraPixels.isEmpty {
@@ -237,13 +259,9 @@ final class RustGuest {
             if !active {
                 frameDeadline = 0
                 lock.lock()
-                while !self.active && !stopping { lock.wait() }
+                while !self.active && !stopping && self.pauseCompletion == nil { lock.wait() }
                 lock.unlock()
                 continue
-            }
-            for touch in input {
-                let age = max(0, ProcessInfo.processInfo.systemUptime - touch.time)
-                _ = pq_guest_touch(touch.phase, touch.x, touch.y, UInt64(age * 1000))
             }
             let started = ProcessInfo.processInfo.systemUptime
             let result = autoreleasepool { pq_guest_render(20, draw, context, &error, error.count) }

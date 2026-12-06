@@ -9,6 +9,7 @@ pub use portquarry_runtime::DisplayFrame as ScreenFrame;
 const GUEST_BUDGET: u64 = 600_000_000;
 const HOME_BUDGET: u64 = 4_000_000_000;
 const WORKSPACE_LAUNCH_TRANSITION: Duration = Duration::from_millis(600);
+const PREFERENCES_SAVE_TIMEOUT: Duration = Duration::from_millis(300);
 const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBoard";
 
 pub struct GuestSession {
@@ -301,12 +302,25 @@ impl GuestSession {
         self.leave_foreground()
     }
 
+    pub fn save_preferences(&mut self) {
+        let process = self
+            .foreground
+            .as_mut()
+            .map_or(&mut self.process, |app| &mut app.process);
+        if let Err(error) = process.save_preferences(PREFERENCES_SAVE_TIMEOUT) {
+            Self::log_application_error(&format!("Saving guest preferences: {error}"));
+        }
+    }
+
     #[cfg(target_os = "ios")]
     pub(crate) fn take_application_removal(&mut self) -> Option<PathBuf> {
         self.process.take_application_removal()
     }
 
     fn leave_foreground(&mut self) -> io::Result<bool> {
+        if self.foreground.is_some() && self.returning_home.is_none() {
+            self.save_preferences();
+        }
         let Some(app) = self.foreground.as_mut() else {
             #[cfg(target_os = "android")]
             if self.process.coalescing_workspace_home() {
@@ -351,6 +365,9 @@ impl GuestSession {
         if self.returning_home.is_some() {
             self.pending_shortcut = Some(shortcut);
         } else {
+            if self.foreground.is_some() {
+                self.save_preferences();
+            }
             let keep_workspace_running = self
                 .foreground
                 .as_ref()

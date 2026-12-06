@@ -451,7 +451,10 @@ public final class MainActivity extends Activity {
             frameDeadline = 0;
             worker.removeCallbacks(tick);
             camera.stop();
-            if (guestOpen) NativeRuntime.nativeSetSound(false);
+            if (guestOpen) {
+                NativeRuntime.nativeSetSound(false);
+                NativeRuntime.nativeSavePreferences();
+            }
         });
         super.onPause();
     }

@@ -390,6 +390,15 @@ extern "C" fn pq_guest_set_sound(enabled: bool) {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_save_preferences() {
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.save_preferences();
+        }
+    });
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_wants_camera() -> bool {
     SESSION.with(|session| {
         session

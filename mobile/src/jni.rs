@@ -461,8 +461,24 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetSound(
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSavePreferences(
+    _: JNIEnv,
+    _: JClass,
+) {
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.save_preferences();
+        }
+    });
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeClose(_: JNIEnv, _: JClass) {
-    SESSION.with(|session| session.replace(None));
+    SESSION.with(|session| {
+        if let Some(mut guest) = session.take() {
+            guest.save_preferences();
+        }
+    });
 }
 
 fn string(env: &mut JNIEnv, value: &JString) -> io::Result<String> {
