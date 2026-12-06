@@ -246,6 +246,7 @@ pub struct Process {
     photo_session: Option<PhotoSession>,
     camera: Option<Camera>,
     pattern_tiles: Option<PatternTiles>,
+    guest_pvrtc: bool,
     network_online: bool,
     parked: bool,
 }
@@ -441,6 +442,7 @@ impl Process {
             .as_ref()
             .filter(|_| workspace)
             .map(WallpaperUpdates::new);
+        let guest_pvrtc = crate::guest_pvrtc::install(&mut cpu, image);
         Ok(Self {
             cpu,
             mach,
@@ -472,6 +474,7 @@ impl Process {
             photo_session,
             camera: None,
             pattern_tiles: None,
+            guest_pvrtc,
             network_online,
             parked: false,
         })
@@ -1559,6 +1562,14 @@ impl Process {
                 if address == crate::guest_inflate::ENTRY {
                     if let Some(result) = crate::guest_inflate::prepare(&self.cpu) {
                         result.apply(&mut self.cpu.mem)?;
+                        self.return_from_break(self.cpu.st.r[0]);
+                    } else {
+                        self.cpu.skip_break = true;
+                    }
+                    continue;
+                }
+                if self.guest_pvrtc && address == crate::guest_pvrtc::ENTRY {
+                    if crate::guest_pvrtc::run(&mut self.cpu).is_some() {
                         self.return_from_break(self.cpu.st.r[0]);
                     } else {
                         self.cpu.skip_break = true;

@@ -21,6 +21,7 @@ mod hash;
 mod guest_call;
 mod icons;
 mod guest_inflate;
+mod guest_pvrtc;
 mod input;
 mod launch_services;
 mod lifecycle;
