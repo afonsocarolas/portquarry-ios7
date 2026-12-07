@@ -25,10 +25,12 @@ PQ_ANDROID_JIT=0 make android-apk # Interpreter-only comparison build
 
 Android arm64 builds compile frequently executed blocks of guest ARM and Thumb integer and memory instructions to AArch64 by default. The interpreter handles system calls, unsupported instructions, memory faults, and breakpoints. Each block retires at most 16 guest instructions. Generated code is writable during compilation and read-only while executing.
 
-Physical iPhone and iPad builds include the same backend. For optional JIT, install it with development signing that grants `get-task-allow`.
+Physical iPhone and iPad builds include the same backend. For optional JIT, install PortQuarry as a standalone app with development signing that grants `get-task-allow`, and enable Developer Mode. [iOS installation guide](ios-sideload.md)
 
 - On devices that support debugger-only JIT, launch under Xcode or LLDB or use StikDebug without a script. PortQuarry also recognizes a debugger that has already detached.
-- On devices that require a script (TXM), set up StikDebug for your device, then open PortQuarry from the Home Screen. In the gear menu, select **Enable JIT with StikDebug**. Confirm the request in StikDebug if prompted, then return to PortQuarry. This action requests the bundled `universal.js` for the running PortQuarry process. Repeat it after quitting PortQuarry. [StikDebug setup](https://github.com/StikDebug/StikDebug#how-to-enable-jit)
+- On iOS 26 or later, pair StikDebug and connect LocalDevVPN. Open PortQuarry from the iOS Home Screen, go to the gear menu, and select **Enable JIT with StikDebug**. Confirm **Enable and Run Script** for StikDebug’s bundled `universal.js` when prompted, then switch back to the same PortQuarry session. Repeat the request after quitting PortQuarry. [StikDebug setup](https://github.com/StikDebug/StikDebug#how-to-enable-jit) · [Pairing by iOS version](https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md)
+
+On the tested iPhone 11 with iOS 26.0.1 and StikDebug 3.2.2, the script ran after enabling **Settings → Behavior → Always Run Scripts** in StikDebug. A debugger-only session on that phone left the interpreter active. [iPhone 11 and Pixel 6 measurements](compatibility.md#dungeon-hunter-3-jit-comparison)
 
 A regular launch uses the interpreter. The FPS display shows `JIT` once the visible guest has executed a compiled block. Set `PQ_IOS_JIT=0` to force the interpreter for a comparison. **Share JIT Log…** in the JIT settings exports `Documents/Diagnostics/jit.log`, which records the StikDebug handoff, debugger state, executable memory checks, and the first compiled block that actually executed. The log keeps recent launches so you can share it after reopening the app. `PQ_CAPTURE=1` starts a fresh log for automated checks.
 

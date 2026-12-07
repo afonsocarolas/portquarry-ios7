@@ -1,5 +1,18 @@
 # Compatibility
 
+## Dungeon Hunter 3 JIT comparison
+
+PortQuarry 0.5.9 ran Dungeon Hunter 3 (DH3-140) on an iPhone 11 with iOS 26.0.1. Both modes used the same standalone development-signed build, firmware, and save. Each row averages two runs. Loading ended when the first arena became playable. The gameplay measurement covered about 13.5 seconds of scripted movement in each run.
+
+| iPhone 11 mode | Mean load time | Mean gameplay FPS |
+| --- | ---: | ---: |
+| Interpreter | 90.1 s | 36.9 |
+| JIT | 46.3 s | 59.8 |
+
+JIT was enabled with StikDebug 3.2.2, LocalDevVPN, and StikDebug’s bundled `universal.js`. The phone used an imported USB pairing file and required **Always Run Scripts** in StikDebug’s Behavior settings for this test. PortQuarry’s log confirmed that the first compiled ARMv7 block executed. Occasional long frames still occurred with JIT enabled.
+
+On a Pixel 6 with Android 17, the official PortQuarry 0.5.9 arm64 APK used its default JIT and reached the first playable arena in 46.5 seconds. In a separate PortQuarry 0.5.8 test on the same phone, the default JIT build loaded the arena in 46.7 seconds and the interpreter-only build took 110.0 seconds. [JIT setup and diagnostics](interpreter.md#arm64-jit)
+
 ## Gameplay checks for PortQuarry 0.5.0
 
 Eleven games reached gameplay and responded to input on iPhone 14 (iOS 17.3.1) with JIT and on Pixel 6 (Android 17) with the default JIT-enabled APK. All eleven also reached gameplay on iPhone 14 in interpreter mode. The checks covered opening games and exercising their controls.

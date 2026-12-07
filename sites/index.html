@@ -177,6 +177,11 @@
     margin: 8px 12px 0; font-size: 14px; line-height: 1.45; color: var(--group-header);
     text-shadow: 0 1px 0 #fff; text-align: center;
   }
+  .guide-copy { padding: 12px 14px; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+  .guide-copy p, .guide-copy ol { margin: 0; }
+  .guide-copy ol { padding-inline-start: 1.4em; }
+  .guide-copy li + li, .guide-copy ol ~ p { margin-top: 8px; }
+  .guide-copy a { color: var(--detail); }
   .icon {
     flex: none; width: 29px; height: 29px; border-radius: 6px; position: relative;
     display: grid; place-items: center; font-size: 15px; color: #fff; font-weight: bold;
@@ -344,6 +349,7 @@
     </div>
     <div class="hero-links">
       <a class="star-link" href="https://github.com/atomsprout/portquarry"><span class="star-icon" aria-hidden="true">★</span><span data-lang="en">Star on GitHub</span><span data-lang="zh">去 GitHub 点 Star</span></a>
+      <a href="#jit"><span data-lang="en">Enable JIT</span><span data-lang="zh">如何开启 JIT</span></a>
       <a href="#android-demo"><span data-lang="en">Watch the Android demo</span><span data-lang="zh">观看安卓演示</span></a>
       <a href="https://github.com/atomsprout/portquarry/releases"><span data-lang="en">Release notes and checksums</span><span data-lang="zh">发布说明与校验值</span></a>
     </div>
@@ -494,8 +500,8 @@
           <div class="sub" data-lang="en">Swipe left to the second Home page and tap the bee; tap the screen to fly through the gaps. Your own decrypted iOS 6 games go under the gear button → Your apps → Add App.</div>
           <div class="sub" data-lang="zh">在主屏向左滑到第二页，点蜜蜂图标，点屏幕让蜜蜂从空隙里飞过去。自己的未加密 iOS 6 游戏在右上角齿轮 → Your apps → Add App 里添加。</div></div></li>
     </ul>
-    <div class="group-footer" data-lang="en">A free Apple ID signs for seven days at a time. <a href="https://atomsprout.com/portquarry/altstore.json">AltStore source</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">Full iOS instructions</a></div>
-    <div class="group-footer" data-lang="zh">免费 Apple ID 每次签名有效 7 天。<a href="https://atomsprout.com/portquarry/altstore.json">AltStore 安装源</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">完整 iOS 步骤</a></div>
+    <div class="group-footer" data-lang="en">A free Apple ID signs for seven days at a time. <a href="https://atomsprout.com/portquarry/altstore.json">AltStore source</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">Full iOS instructions</a> · <a href="#jit">Enable JIT</a></div>
+    <div class="group-footer" data-lang="zh">免费 Apple ID 每次签名有效 7 天。<a href="https://atomsprout.com/portquarry/altstore.json">AltStore 安装源</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">完整 iOS 步骤</a> · <a href="#jit">开启 JIT</a></div>
 
     <div class="group-header" id="install-android"><span data-lang="en">Install on Android</span><span data-lang="zh">装到 Android 手机上</span></div>
     <ul class="group">
@@ -514,6 +520,72 @@
     </ul>
     <div class="group-footer" data-lang="en"><a href="https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw">Download the IPSW from Apple</a> · <a href="https://theapplewiki.com/wiki/Keys:Sundance_10A403_%28iPhone3,1%29">Firmware key reference</a></div>
     <div class="group-footer" data-lang="zh"><a href="https://secure-appldnld.apple.com/iOS6/Restore/041-7175.20120919.wvv7Y/iPhone3,1_6.0_10A403_Restore.ipsw">从 Apple 下载 IPSW</a> · <a href="https://theapplewiki.com/wiki/Keys:Sundance_10A403_%28iPhone3,1%29">固件密钥资料</a></div>
+
+    <section aria-labelledby="jit">
+      <h2 class="group-header" id="jit"><span data-lang="en">JIT on iOS and Android</span><span data-lang="zh">在 iOS 和 Android 上使用 JIT</span></h2>
+      <div class="group guide-copy">
+        <p data-lang="en">JIT compiles frequently used iOS 6 code as it runs, which can shorten loading times and improve frame rates. The official Android arm64 APK enables JIT by default. On iPhone and iPad, JIT is optional, and a normal launch uses the interpreter.</p>
+        <p data-lang="zh">JIT 会在运行时编译频繁执行的 iOS 6 代码，可能缩短加载时间、提高游戏帧率。官方 Android arm64 APK 默认开启 JIT，安装后直接运行即可。iPhone 和 iPad 可以不开 JIT，普通启动会使用解释器。</p>
+      </div>
+
+      <h3 class="group-header"><span data-lang="en">Enable JIT with StikDebug on iOS 26 or later</span><span data-lang="zh">在 iOS 26 及以上用 StikDebug 开启 JIT</span></h3>
+      <div class="group guide-copy">
+        <ol data-lang="en">
+          <li>Install PortQuarry directly with a development signature that includes <code>get-task-allow</code>, and turn on Developer Mode. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">iOS installation guide</a></li>
+          <li>Install StikDebug and pair it with your device. On iOS 27 or later, follow its in-app pairing instructions. On iOS 26, import a pairing file. Connect LocalDevVPN before requesting JIT so StikDebug can reach the local debugging service. <a href="https://github.com/StikDebug/StikDebug#how-to-enable-jit">StikDebug setup</a> · <a href="https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md">Pairing instructions</a> · <a href="https://apps.apple.com/us/app/localdevvpn/id6755608044">LocalDevVPN</a></li>
+          <li>Open PortQuarry from the iPhone or iPad Home Screen. Tap the gear, then <strong>Enable JIT with StikDebug</strong>. When StikDebug asks, tap <strong>Enable and Run Script</strong> for its bundled <code>universal.js</code>.</li>
+          <li>Switch back to the same PortQuarry session and open a game or app. <strong>JIT</strong> appears beside the FPS counter once the app runs compiled code. Repeat the JIT request after a full quit. If the label never appears, export <strong>Share JIT Log…</strong> from PortQuarry’s gear menu. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">JIT troubleshooting</a></li>
+        </ol>
+        <ol data-lang="zh">
+          <li>用包含 <code>get-task-allow</code> 调试权限的开发签名独立安装 PortQuarry，并开启系统的「开发者模式」。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md">iOS 安装指南</a></li>
+          <li>安装 StikDebug 并与本机配对。iOS 27 及以上可按 StikDebug 的说明在应用内配对，iOS 26 需要导入配对文件。请求 JIT 前先连接 LocalDevVPN，供 StikDebug 访问本机调试服务。<a href="https://github.com/StikDebug/StikDebug#how-to-enable-jit">StikDebug 配置</a> · <a href="https://github.com/StikDebug/StikDebug/blob/main/PAIRING.md">配对指南</a> · <a href="https://apps.apple.com/us/app/localdevvpn/id6755608044">LocalDevVPN</a></li>
+          <li>从 iPhone 或 iPad 的主屏幕打开 PortQuarry。点齿轮，再点 <strong>Enable JIT with StikDebug</strong>。StikDebug 弹出确认时，点 <strong>Enable and Run Script</strong>，运行它自带的 <code>universal.js</code>。</li>
+          <li>直接切回刚才打开的 PortQuarry，进入一个游戏或应用。实际执行到编译后的代码时，帧率旁会显示 <strong>JIT</strong>。完全退出后需要重新开启。如果一直没有显示，可在 PortQuarry 的齿轮菜单点 <strong>Share JIT Log…</strong> 导出日志。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">JIT 排查说明</a></li>
+        </ol>
+        <p data-lang="en">On iOS 17.4 through 18, follow StikDebug’s instructions to select PortQuarry from inside StikDebug. For older systems that support debugger-only JIT, you can run a development build on your device from Xcode. We verified that route on iOS 17.3.1. <a href="https://github.com/StikDebug/StikDebug#how-to-enable-jit">StikDebug instructions</a> · <a href="https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices">Run on a device from Xcode</a></p>
+        <p data-lang="zh">iOS 17.4 到 18 可按 StikDebug 的指引，在 StikDebug 里选择 PortQuarry。支持仅用调试器开启 JIT 的较早系统，可以用 Xcode 在真机上运行开发版。我们在 iOS 17.3.1 验证了这种方式。<a href="https://github.com/StikDebug/StikDebug#how-to-enable-jit">StikDebug 使用说明</a> · <a href="https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices">Xcode 真机运行指南</a></p>
+      </div>
+
+      <h3 class="group-header"><span data-lang="en">Three ways to launch on iOS</span><span data-lang="zh">iOS 上的三种启动方式</span></h3>
+      <ul class="group">
+        <li class="cell"><div class="text">
+          <div class="title"><span data-lang="en">Standalone install</span><span data-lang="zh">独立安装</span></div>
+          <div class="sub" data-lang="en">Open PortQuarry from its own Home Screen icon. You can run it without JIT or use the StikDebug steps above on a supported device. Gnoix’s <strong>Sign to Home Screen</strong> also installs a standalone app. JIT still requires development signing with debug permission.</div>
+          <div class="sub" data-lang="zh">点主屏幕上的 PortQuarry 图标直接打开。可以不开 JIT，也可以在支持的设备上按上面的 StikDebug 步骤开启。Gnoix 的 <strong>Sign to Home Screen</strong> 也属于独立安装，开 JIT 仍需要带调试权限的开发签名。</div>
+        </div></li>
+        <li class="cell"><div class="text">
+          <div class="title">LiveContainer</div>
+          <div class="sub" data-lang="en">Import the IPA and open it from the LiveContainer app list. LiveContainer provides a JIT-less mode and has its own optional JIT setup. PortQuarry’s JIT results below come from a standalone install. <a href="https://livecontainer.github.io/">LiveContainer documentation</a> · <a href="https://github.com/StikDebug/StikDebug/blob/main/SUPPORTED_APPS.md">StikDebug’s LiveContainer notes</a></div>
+          <div class="sub" data-lang="zh">把 IPA 导入 LiveContainer，从它的应用列表打开。LiveContainer 提供无 JIT 模式，也有自己的可选 JIT 设置。下方 PortQuarry 的 iOS JIT 实测使用独立安装。<a href="https://livecontainer.github.io/">LiveContainer 文档</a> · <a href="https://github.com/StikDebug/StikDebug/blob/main/SUPPORTED_APPS.md">StikDebug 的 LiveContainer 说明</a></div>
+        </div></li>
+        <li class="cell"><div class="text">
+          <div class="title">Gnoix Sandbox Container</div>
+          <div class="sub" data-lang="en">Choose <strong>Sandbox Container</strong> when importing the IPA, then open PortQuarry from Gnoix’s Containers list. Gnoix uses an integrated LiveContainer sandbox in JIT-less mode. PortQuarry compatibility in this mode is still being tested. <a href="https://gnoix.com/">Gnoix website</a></div>
+          <div class="sub" data-lang="zh">导入 IPA 时选择 <strong>Sandbox Container</strong>，然后从 Gnoix 的 Containers 列表启动 PortQuarry。这个模式使用 Gnoix 集成的 LiveContainer 沙盒，以无 JIT 方式运行。PortQuarry 在此模式下的兼容性仍在验证。<a href="https://gnoix.com/">Gnoix 官网</a></div>
+        </div></li>
+      </ul>
+
+      <h3 class="group-header"><span data-lang="en">JIT tested on real devices</span><span data-lang="zh">JIT 真机实测</span></h3>
+      <ul class="group">
+        <li class="cell"><div class="text">
+          <div class="title">iPhone 11 · iOS 26.0.1</div>
+          <div class="sub" data-lang="en">Standalone PortQuarry 0.5.9 with StikDebug 3.2.2, a pairing file generated over USB, LocalDevVPN, and the bundled <code>universal.js</code>. This setup also needed StikDebug’s <strong>Settings → Behavior → Always Run Scripts</strong> option. With the same Dungeon Hunter 3 save, average load time went from <strong>90.1 s to 46.3 s</strong> and average gameplay rose from <strong>36.9 to 59.8 FPS</strong>. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">Test details</a></div>
+          <div class="sub" data-lang="zh">独立安装 PortQuarry 0.5.9，使用 StikDebug 3.2.2，通过 USB 生成配对文件，再连接 LocalDevVPN 并运行内置 <code>universal.js</code>。这台设备上还需要在 StikDebug 打开 <strong>Settings → Behavior → Always Run Scripts</strong>。用同一份《地牢猎手 3》存档，平均加载时间从 <strong>90.1 秒降到 46.3 秒</strong>，实战平均帧率从 <strong>36.9 升到 59.8 FPS</strong>。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">测试详情</a></div>
+        </div></li>
+        <li class="cell"><div class="text">
+          <div class="title">iPhone 14 · iOS 17.3.1</div>
+          <div class="sub" data-lang="en">Standalone development build launched with Xcode/LLDB attached. In Fruit Ninja: Puss in Boots, average gameplay rose from <strong>25.3 to 60.0 FPS</strong> during the sampled segment. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#iphone-14-jit-comparison">Test details</a></div>
+          <div class="sub" data-lang="zh">独立安装开发签名版，通过 Xcode/LLDB 调试启动。《水果忍者：穿靴子的猫》测试片段的实战平均帧率从 <strong>25.3 升到 60.0 FPS</strong>。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#iphone-14-jit-comparison">测试详情</a></div>
+        </div></li>
+        <li class="cell"><div class="text">
+          <div class="title">Pixel 6 · Android 17</div>
+          <div class="sub" data-lang="en">The official PortQuarry 0.5.9 arm64 APK used JIT automatically. Dungeon Hunter 3 reached the first playable arena in about <strong>47 seconds</strong>. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">Test details</a></div>
+          <div class="sub" data-lang="zh">官方 PortQuarry 0.5.9 arm64 APK 自动使用 JIT。《地牢猎手 3》约 <strong>47 秒</strong>进入首个可操作的战斗场景。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">测试详情</a></div>
+        </div></li>
+      </ul>
+      <p class="group-footer" data-lang="en">We also tested standalone installation and app launch on an iPhone 17 Pro with iOS 27.0.1. JIT performance on that device remains unverified. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md#troubleshooting">Installation test notes</a></p>
+      <p class="group-footer" data-lang="zh">iPhone 17 Pro（iOS 27.0.1）也做过独立安装和启动测试。这台设备的 JIT 性能还有待验证。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md#troubleshooting">安装测试记录</a></p>
+    </section>
 
     <div class="group-header"><span data-lang="en">Feedback</span><span data-lang="zh">反馈</span></div>
     <ul class="group">
@@ -538,8 +610,8 @@
     <ul class="group">
       <li class="cell"><div class="icon i-teal">λ</div>
         <div class="text"><div class="title"><span data-lang="en">Rust ARMv7 CPU core</span><span data-lang="zh">Rust ARMv7 CPU 核心</span></div>
-          <div class="sub" data-lang="en">Both hosts share an ARMv7 interpreter and an arm64 JIT. On iPhone and iPad, regular launches use the interpreter. A development-signed launch with Xcode or LLDB attached can use JIT. The FPS display shows JIT after the guest runs compiled code. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">JIT details</a></div>
-          <div class="sub" data-lang="zh">两端共用 ARMv7 解释器和 arm64 JIT。iPhone 和 iPad 普通启动时使用解释器，开发签名版本在启动时已连接 Xcode 或 LLDB 调试器可使用 JIT。来宾实际执行编译后的代码后，帧率旁会显示 JIT。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">JIT 说明</a></div></div></li>
+          <div class="sub" data-lang="en">Both hosts share an ARMv7 interpreter and an arm64 JIT. <a href="#jit">JIT setup and device tests</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">CPU documentation</a></div>
+          <div class="sub" data-lang="zh">两端共用 ARMv7 解释器和 arm64 JIT。<a href="#jit">JIT 开启方法和真机实测</a> · <a href="https://github.com/atomsprout/portquarry/blob/main/docs/interpreter.md#arm64-jit">CPU 技术文档</a></div></div></li>
       <li class="cell"><div class="icon i-red">⌁</div>
         <div class="text"><div class="title"><span data-lang="en">Darwin compatibility layer</span><span data-lang="zh">Darwin 兼容层</span></div>
           <div class="sub" data-lang="en">Rust handles the Darwin interfaces used by the original SpringBoard, UIKit, and system apps.</div>

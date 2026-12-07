@@ -97,6 +97,10 @@ When the app opens, it reads the public installation source at `https://atomspro
 
 To update, download the new IPA, sign it, and install it as before. The firmware and imported apps are preserved with the same bundle identifier. If you installed from the AltStore or SideStore source, update there.
 
+## Optional JIT
+
+To use JIT with an independently installed app, sign PortQuarry for development with the `get-task-allow` debug permission. See the [JIT setup and diagnostics](interpreter.md#arm64-jit) for StikDebug, LocalDevVPN, and Xcode/LLDB.
+
 ## Troubleshooting
 
 | Symptom | Steps |
