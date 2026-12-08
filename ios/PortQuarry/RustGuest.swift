@@ -13,13 +13,6 @@ final class RustGuest {
         case application(URL, network: Bool, autoplay: Bool, continuous: Bool)
     }
 
-    private struct Touch {
-        let phase: UInt32
-        let x: Float
-        let y: Float
-        let time: TimeInterval
-    }
-
     private struct Shortcut {
         let identifier: String
         let network: Bool
@@ -28,7 +21,6 @@ final class RustGuest {
     }
 
     private let lock = NSCondition()
-    private var touches: [Touch] = []
     private var stopping = false
     private var returningHome = false
     private var pendingShortcut: Shortcut?
@@ -55,7 +47,8 @@ final class RustGuest {
         thread.start()
     }
 
-    func touch(_ phase: String, x: Int, y: Int, at time: TimeInterval) {
+    /// Reaches the guest at once, also while it is drawing a frame or waiting.
+    func touch(_ phase: String, x: CGFloat, y: CGFloat, at time: TimeInterval) {
         let code: UInt32
         switch phase {
         case "down": code = 1
@@ -64,14 +57,8 @@ final class RustGuest {
         case "cancel": code = 8
         default: return
         }
-        let touch = Touch(phase: code, x: Float(x), y: Float(y), time: time)
-        lock.lock()
-        if code == 2, touches.last?.phase == code {
-            touches[touches.count - 1] = touch
-        } else {
-            touches.append(touch)
-        }
-        lock.unlock()
+        let age = max(0, ProcessInfo.processInfo.systemUptime - time)
+        pq_guest_touch(code, Float(x), Float(y), UInt64(age * 1000))
     }
 
     func stop() {
@@ -176,12 +163,6 @@ final class RustGuest {
         var nextCameraFrame = TimeInterval.zero
         var wasActive = true
         var removalPath = [CChar](repeating: 0, count: Int(PATH_MAX))
-        func deliverTouches(_ input: [Touch]) {
-            for touch in input {
-                let age = max(0, ProcessInfo.processInfo.systemUptime - touch.time)
-                _ = pq_guest_touch(touch.phase, touch.x, touch.y, UInt64(age * 1000))
-            }
-        }
         defer {
             if !cameraPixels.isEmpty { CameraFeed.shared.stop() }
         }
@@ -197,17 +178,12 @@ final class RustGuest {
             wasActive = active
             let playSound = sound && active
             let shortcut = active ? pendingShortcut : nil
-            let input = touches
-            touches.removeAll(keepingCapacity: true)
             if active {
                 returningHome = false
                 pendingShortcut = nil
             }
             lock.unlock()
-            if save {
-                deliverTouches(input)
-                pq_guest_set_foreground(false)
-            }
+            if save { pq_guest_set_foreground(false) }
             if let pauseCompletion { DispatchQueue.main.async { pauseCompletion() } }
             if stop { return nil }
             if resume { pq_guest_set_foreground(true) }
@@ -230,15 +206,11 @@ final class RustGuest {
                 playingSound = playSound
             }
             if active {
-                if home {
-                    if !save { deliverTouches(input) }
-                    _ = pq_guest_return_home()
-                }
+                if home { _ = pq_guest_return_home() }
                 if let shortcut, !pq_guest_open_shortcut(shortcut.identifier, shortcut.network, shortcut.url, &error, error.count) {
                     let reason = String(cString: error)
                     DispatchQueue.main.async { shortcut.failed(reason) }
                 }
-                if !home && !save { deliverTouches(input) }
             }
             if active && pq_guest_wants_camera() {
                 if cameraPixels.isEmpty {

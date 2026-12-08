@@ -2,13 +2,18 @@ use crate::mach::Mach;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPhase {
     Down = 1,
     Move = 2,
     Up = 6,
     Cancel = 8,
 }
+
+/// The original digitizer reports a moving finger about 60 times a second.
+const MOVE_SPACING: Duration = Duration::from_millis(14);
+/// How long a busy guest may take to draw a move before it gets the next one anyway.
+const MOVE_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy)]
 struct Touch {
@@ -42,9 +47,13 @@ impl Touch {
 pub(crate) struct Input {
     pending: VecDeque<Touch>,
     active: bool,
+    position: Option<(f32, f32)>,
     identity: u8,
     down_delivered: bool,
     down_taken: Option<Instant>,
+    last_posted: Option<TouchPhase>,
+    last_move: Option<Instant>,
+    drawing_move: bool,
     wake: Option<Instant>,
     home_button: Option<Option<Instant>>,
     pending_url: Option<Vec<u8>>,
@@ -94,6 +103,14 @@ impl Input {
             || (phase == TouchPhase::Down) == self.active
         {
             return false;
+        }
+        self.position = Some((x, y));
+        if let Some(last) = self.pending.back_mut().filter(|last| {
+            phase == TouchPhase::Move && last.phase == phase && last.time.is_some() && time.is_some()
+        }) {
+            // A slow guest continues from where the finger is now, not through a backlog.
+            (last.x, last.y, last.time) = (x, y, time);
+            return true;
         }
         if phase == TouchPhase::Down {
             self.active = true;
@@ -166,6 +183,20 @@ impl Input {
                 }
                 self.down_delivered = false;
             }
+            if touch.phase == TouchPhase::Move && touch.time.is_some() {
+                // Each move makes the guest lay out and draw again. Keep the next one here, where
+                // a later position can replace it, until the guest has drawn the last.
+                let spacing = if self.drawing_move { MOVE_TIMEOUT } else { MOVE_SPACING };
+                let ready = self.last_move.map_or(now, |last| last + spacing);
+                if now < ready {
+                    self.wake = Some(ready);
+                    return;
+                }
+                if !mach.input_queue_empty() {
+                    self.wake = Some(now + Duration::from_millis(2));
+                    return;
+                }
+            }
             let now_tick = mach.monotonic_ticks();
             let elapsed = touch
                 .time
@@ -177,6 +208,11 @@ impl Input {
                 return;
             }
             self.pending.pop_front();
+            self.last_posted = Some(touch.phase);
+            if touch.phase == TouchPhase::Move {
+                self.last_move = Some(now);
+                self.drawing_move = true;
+            }
             if touch.phase == TouchPhase::Down {
                 self.down_delivered = true;
                 self.down_taken = None;
@@ -189,6 +225,26 @@ impl Input {
             && self.home_button.is_none()
             && self.pending_url.is_none()
             && mach.input_queue_idle()
+    }
+
+    /// The guest presented a frame or ran out of work, so it is ready for the finger's next position.
+    pub(crate) fn finish_move(&mut self) -> bool {
+        std::mem::take(&mut self.drawing_move)
+    }
+
+    /// Whether the only outstanding input is the movement of a finger the guest already follows.
+    pub(crate) fn only_moving(&self) -> bool {
+        self.home_button.is_none()
+            && self.pending_url.is_none()
+            && self.last_posted == Some(TouchPhase::Move)
+            && self.pending.iter().all(|touch| touch.phase == TouchPhase::Move)
+    }
+
+    /// Ends a touch that the guest would otherwise wait for forever.
+    pub(crate) fn cancel(&mut self) {
+        if let Some((x, y)) = self.position.filter(|_| self.active) {
+            self.touch(TouchPhase::Cancel, x, y, Some(Instant::now()));
+        }
     }
 
     #[cfg(target_os = "android")]
@@ -225,6 +281,33 @@ mod tests {
             (word(&down, 16), word(&down, 20)),
             (118f32.to_bits(), 363f32.to_bits())
         );
+    }
+
+    #[test]
+    fn a_slow_guest_gets_the_latest_position_of_a_moving_finger() {
+        let now = Some(Instant::now());
+        let mut input = Input::default();
+        assert!(input.touch(TouchPhase::Down, 40.0, 180.0, now));
+        for index in 1..200 {
+            assert!(input.touch(TouchPhase::Move, 40.0 + index as f32 / 2.0, 180.0, now));
+        }
+        assert!(input.touch(TouchPhase::Up, 139.5, 180.0, now));
+        assert_eq!(input.pending.len(), 3);
+        assert_eq!((input.pending[1].phase, input.pending[1].x), (TouchPhase::Move, 139.5));
+    }
+
+    #[test]
+    fn leaving_an_app_ends_its_touch_once() {
+        let now = Some(Instant::now());
+        let mut input = Input::default();
+        input.cancel();
+        assert!(input.pending.is_empty());
+        assert!(input.touch(TouchPhase::Down, 40.0, 180.0, now));
+        input.cancel();
+        input.cancel();
+        assert_eq!(input.pending.len(), 2);
+        assert_eq!(input.pending[1].phase, TouchPhase::Cancel);
+        assert!(input.touch(TouchPhase::Down, 41.0, 180.0, now));
     }
 
     #[test]

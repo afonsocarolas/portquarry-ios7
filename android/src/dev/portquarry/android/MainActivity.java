@@ -76,6 +76,8 @@ public final class MainActivity extends Activity {
     private static final int TOP_BEZEL = 48;
     private static final int BOTTOM_BEZEL = 70;
     private static final long FRAME_INTERVAL_NS = 1_000_000_000L / 60;
+    // "adb shell setprop log.tag.PortQuarryTouch VERBOSE" logs touches and changed frames from the next resume.
+    private static final String TOUCH_TAG = "PortQuarryTouch";
 
     private final HandlerThread guestThread = new HandlerThread("PortQuarry guest");
     private final Runnable tick = this::renderNext;
@@ -431,6 +433,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        screen.logsTouches = Log.isLoggable(TOUCH_TAG, Log.VERBOSE);
         if (firmwareDownload.active() && (!busy || waitingForDownload)) checkFirmwareDownload();
         worker.post(() -> {
             foreground = true;
@@ -948,13 +951,12 @@ public final class MainActivity extends Activity {
     private final class ScreenView extends View {
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final RectF bounds = new RectF();
-        private final Runnable moveFrame = this::flushMove;
         private Bitmap frame;
         private int pointer = -1;
-        private boolean movePending;
         private float lastX;
         private float lastY;
-        private long lastEventTime;
+        private boolean logsTouches;
+        private long lastFingerprint;
 
         ScreenView() {
             super(MainActivity.this);
@@ -969,6 +971,20 @@ public final class MainActivity extends Activity {
             }
             frame.setPixels(pixels, 0, PIXEL_WIDTH, 0, 0, PIXEL_WIDTH, PIXEL_HEIGHT);
             invalidate();
+            if (logsTouches) logChange(pixels);
+        }
+
+        /** Samples the picture below the status bar, whose clock changes by itself. */
+        private void logChange(int[] pixels) {
+            long hash = 0xcbf29ce484222325L;
+            for (int y = PIXEL_HEIGHT / 16; y < PIXEL_HEIGHT; y += 3) {
+                for (int x = y % 5; x < PIXEL_WIDTH; x += 5) {
+                    hash = (hash ^ pixels[y * PIXEL_WIDTH + x]) * 0x100000001b3L;
+                }
+            }
+            if (hash == lastFingerprint) return;
+            lastFingerprint = hash;
+            Log.v(TOUCH_TAG, "change " + SystemClock.uptimeMillis());
         }
 
         void clear() {
@@ -1005,15 +1021,10 @@ public final class MainActivity extends Activity {
             } else if (action == MotionEvent.ACTION_MOVE) {
                 int active = event.findPointerIndex(pointer);
                 if (active >= 0) {
-                    updateTouch(event.getX(active), event.getY(active), event.getEventTime());
-                    if (!movePending) {
-                        movePending = true;
-                        postOnAnimation(moveFrame);
-                    }
+                    sendTouch(2, event.getX(active), event.getY(active), event.getEventTime());
                 }
             } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
                 && event.getPointerId(index) == pointer) {
-                flushMove();
                 sendTouch(6, event.getX(index), event.getY(index), event.getEventTime());
                 pointer = -1;
                 performClick();
@@ -1030,17 +1041,8 @@ public final class MainActivity extends Activity {
 
         void cancelTouch() {
             if (pointer == -1) return;
-            removeCallbacks(moveFrame);
-            movePending = false;
             pointer = -1;
             postTouch(8, lastX, lastY, SystemClock.uptimeMillis());
-        }
-
-        private void flushMove() {
-            if (!movePending) return;
-            movePending = false;
-            removeCallbacks(moveFrame);
-            postTouch(2, lastX, lastY, lastEventTime);
         }
 
         private void sendTouch(int phase, float x, float y, long time) {
@@ -1049,16 +1051,14 @@ public final class MainActivity extends Activity {
         }
 
         private void updateTouch(float x, float y, long time) {
+            if (logsTouches) Log.v(TOUCH_TAG, "touch " + time);
             lastX = Math.max(0, Math.min(GUEST_WIDTH - 0.001f, (x - bounds.left) * GUEST_WIDTH / bounds.width()));
             lastY = Math.max(0, Math.min(GUEST_HEIGHT - 0.001f, (y - bounds.top) * GUEST_HEIGHT / bounds.height()));
-            lastEventTime = time;
         }
 
         private void postTouch(int phase, float x, float y, long time) {
-            worker.post(() -> {
-                if (!guestOpen) return;
-                NativeRuntime.nativeTouch(phase, x, y, Math.max(0, SystemClock.uptimeMillis() - time));
-            });
+            // The guest takes this while it runs. Its worker thread may be in the middle of a frame.
+            NativeRuntime.nativeTouch(phase, x, y, Math.max(0, SystemClock.uptimeMillis() - time));
         }
     }
 }

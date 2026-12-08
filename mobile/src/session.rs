@@ -1,6 +1,7 @@
-use portquarry_runtime::{prepare_launch_services, DisplayFrame, Firmware, Process, TouchPhase};
+use portquarry_runtime::{prepare_launch_services, DisplayFrame, Firmware, Process, TouchInbox, TouchPhase};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -15,6 +16,7 @@ const SPRINGBOARD: &str = "/System/Library/CoreServices/SpringBoard.app/SpringBo
 
 pub struct GuestSession {
     process: Process,
+    touches: Arc<TouchInbox>,
     foreground: Option<Foreground>,
     _bundles: Vec<TempDir>,
     frames: FrameSource,
@@ -229,6 +231,7 @@ impl GuestSession {
         )?;
         Ok(Self {
             process,
+            touches: Arc::default(),
             foreground: None,
             frames,
             _bundles: bundles,
@@ -245,15 +248,25 @@ impl GuestSession {
         self.input_process().queue_touch(phase, x, y)
     }
 
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    pub(crate) fn touch_with_age(
-        &mut self,
-        phase: TouchPhase,
-        x: f32,
-        y: f32,
-        age: Duration,
-    ) -> bool {
-        self.input_process().queue_touch_with_age(phase, x, y, age)
+    /// The host's UI thread posts touches here while the session runs on its own thread.
+    pub fn touch_inbox(&self) -> Arc<TouchInbox> {
+        Arc::clone(&self.touches)
+    }
+
+    /// Only the guest in front takes the host's touches.
+    fn route_touches(&mut self) {
+        let workspace_in_front = self.returning_home.is_some() || self.foreground.is_none();
+        let touches = &self.touches;
+        self.process.listen_for_touches(workspace_in_front.then_some(touches));
+        if let Some(app) = self.foreground.as_mut() {
+            app.process.listen_for_touches((!workspace_in_front).then_some(touches));
+        }
+    }
+
+    /// Hands over what the host posted before an event that must come after it.
+    fn receive_touches(&mut self) {
+        self.route_touches();
+        self.input_process().receive_touches();
     }
 
     fn input_process(&mut self) -> &mut Process {
@@ -299,6 +312,7 @@ impl GuestSession {
     }
 
     pub fn return_home(&mut self) -> io::Result<bool> {
+        self.receive_touches();
         self.pending_shortcut = None;
         self.leave_foreground()
     }
@@ -320,6 +334,7 @@ impl GuestSession {
     pub(crate) fn set_foreground_with_output(
         &mut self, foreground: bool, stdout: &mut dyn Write, stderr: &mut dyn Write,
     ) {
+        self.receive_touches();
         let process = self.foreground.as_mut()
             .map_or(&mut self.process, |app| &mut app.process);
         if let Err(error) = process.set_application_foreground(foreground, LIFECYCLE_TIMEOUT, stdout, stderr) {
@@ -431,6 +446,7 @@ impl GuestSession {
                 }
             }
         }
+        self.route_touches();
         if std::mem::take(&mut self.present_home_frame) && !self.settling_home {
             if let Some(frame) = &self.home_frame {
                 return Ok(Some(frame.clone()));

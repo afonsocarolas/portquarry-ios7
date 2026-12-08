@@ -73,6 +73,10 @@ set -- -I "$platform" --manifest android/AndroidManifest.xml \
     --version-name "$version" --version-code "$version_code" -o "$stage/base.apk"
 if [[ "$release" == false ]]; then
     set -- --debug-mode "$@"
+    # A test copy under another package name installs next to the released app.
+    if [[ -n ${PQ_ANDROID_PACKAGE:-} ]]; then
+        set -- --rename-manifest-package "$PQ_ANDROID_PACKAGE" "$@"
+    fi
 fi
 "$tools/aapt2" link "$@" "$stage/resources.zip"
 cp LICENSE THIRD-PARTY-NOTICES.txt "$stage/package/assets/"

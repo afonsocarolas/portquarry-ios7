@@ -12,6 +12,7 @@ use crate::process_info::ProcessInfo;
 use crate::semaphore;
 use crate::springboard_uninstall::SpringBoardUninstall;
 use crate::threads::{Action, Scheduler};
+use crate::touch_inbox::TouchInbox;
 use crate::vm::Vm;
 use crate::wallpaper::{self, WallpaperUpdates};
 use crate::workspace_snapshot::WorkspaceSnapshot;
@@ -23,6 +24,7 @@ use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const STACK_TOP: u32 = 0x2fd00000;
@@ -239,6 +241,7 @@ pub struct Process {
     uikit_observer: Option<UIKitObserver>,
     capturing_uikit_display: bool,
     input: Input,
+    touches: Option<Arc<TouchInbox>>,
     workspace_snapshot: Option<WorkspaceSnapshot>,
     springboard_uninstall: Option<SpringBoardUninstall>,
     wallpaper: Option<WallpaperUpdates>,
@@ -468,6 +471,7 @@ impl Process {
             uikit_observer: None,
             capturing_uikit_display: false,
             input: Input::default(),
+            touches: None,
             workspace_snapshot: workspace.then(WorkspaceSnapshot::default),
             springboard_uninstall: None,
             wallpaper,
@@ -496,6 +500,23 @@ impl Process {
 
     pub fn queue_touch_with_age(&mut self, phase: TouchPhase, x: f32, y: f32, age: Duration) -> bool {
         self.input.touch(phase, x, y, Instant::now().checked_sub(age))
+    }
+
+    /// Takes the host's touches while running, or none when another guest is in front.
+    pub fn listen_for_touches(&mut self, touches: Option<&Arc<TouchInbox>>) {
+        self.touches = touches.cloned();
+    }
+
+    pub fn receive_touches(&mut self) {
+        if let Some(touches) = &self.touches {
+            for touch in touches.take() {
+                self.input.touch(touch.phase, touch.x, touch.y, Some(touch.time));
+            }
+        }
+    }
+
+    pub fn cancel_touch(&mut self) {
+        self.input.cancel();
     }
 
     pub fn wants_camera(&self) -> bool {
@@ -632,7 +653,9 @@ impl Process {
     }
 
     fn can_capture_uikit(&self) -> bool {
-        self.input.drained(&self.mach)
+        // A moving finger always has another event on its way. UIKit has handled the earlier ones
+        // when its run loop gets here, so the picture is worth showing.
+        (self.input.drained(&self.mach) || self.input.only_moving())
             && (self.info.process_name() != b"Preferences" || !self.uikit_blocks_interaction())
     }
 
@@ -984,6 +1007,7 @@ impl Process {
                 Completion::Address => (),
                 _ => return Err(io::Error::other("guest exited before drawing a frame")),
             }
+            self.input.finish_move();
             // The bitmap hook is a Thumb NOP. Resume at the following instruction to close the context.
             self.cpu.st.r[15] += 2;
             if !self.can_capture_uikit() {
@@ -1364,6 +1388,7 @@ impl Process {
             ) && (self.gles.has_frame()
                 || self.gles.latest_frame().is_none() && self.mach.has_display_frame())
             {
+                self.input.finish_move();
                 return Ok(Completion::Display);
             }
             if let Boundary::ServiceReply {
@@ -2396,12 +2421,20 @@ impl Process {
             if matches!(boundary, Boundary::DaemonSlice(_)) {
                 return Err(io::Error::from(io::ErrorKind::TimedOut));
             }
+            if self.input.finish_move() {
+                // The guest handled the last move without a new frame. Send the next one now.
+                continue;
+            }
             let wake = match (self.next_deadline(), wall_deadline) {
                 (Some(guest), Some(wall)) => guest.min(wall),
                 (Some(deadline), None) | (None, Some(deadline)) => deadline,
                 (None, None) => return Ok(false),
             };
-            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+            let idle = wake.saturating_duration_since(Instant::now());
+            match &self.touches {
+                Some(touches) => touches.wait(idle),
+                None => std::thread::sleep(idle),
+            }
         }
     }
 
@@ -2451,6 +2484,7 @@ impl Process {
         self.mach.refresh_wifi(&mut self.cpu.mem, &mut self.vm);
         self.mach
             .refresh_status_bar(&mut self.cpu.mem, &mut self.vm);
+        self.receive_touches();
         self.input.deliver(&mut self.mach);
         self.scheduler.resume_sleeping();
         self.scheduler

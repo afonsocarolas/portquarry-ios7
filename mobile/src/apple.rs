@@ -1,5 +1,5 @@
 use crate::{install_firmware, install_ipsw, GuestSession, InstallStage};
-use portquarry_runtime::{Firmware, TouchPhase};
+use portquarry_runtime::Firmware;
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, OsStr};
 use std::fs::File;
@@ -275,6 +275,7 @@ unsafe fn open_session(
                 Some((output.try_clone().ok()?, output))
             });
             GUEST_LOG.with(|current| current.replace(log));
+            crate::host_touch::connect(Some(guest.touch_inbox()));
             SESSION.with(|session| session.replace(Some(guest)));
             true
         }
@@ -369,20 +370,8 @@ unsafe extern "C" fn pq_guest_render(
 }
 
 #[no_mangle]
-extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32, age_millis: u64) -> bool {
-    let phase = match phase {
-        1 => TouchPhase::Down,
-        2 => TouchPhase::Move,
-        6 => TouchPhase::Up,
-        8 => TouchPhase::Cancel,
-        _ => return false,
-    };
-    SESSION.with(|session| {
-        session
-            .borrow_mut()
-            .as_mut()
-            .is_some_and(|guest| guest.touch_with_age(phase, x, y, Duration::from_millis(age_millis)))
-    })
+extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32, age_millis: u64) {
+    crate::host_touch::post(phase, x, y, Duration::from_millis(age_millis));
 }
 
 #[no_mangle]
@@ -477,6 +466,7 @@ unsafe extern "C" fn pq_guest_take_application_removal(path: *mut c_char, capaci
 
 #[no_mangle]
 extern "C" fn pq_guest_close() {
+    crate::host_touch::connect(None);
     SESSION.with(|session| session.replace(None));
     GUEST_LOG.with(|log| log.replace(None));
 }
