@@ -12,6 +12,8 @@ struct SettingsView: View {
     @ObservedObject private var jit = IOSJIT.shared
     @AppStorage("guestNetwork") private var network = false
     @AppStorage("sound") private var sound = true
+    @AppStorage("bitmapAcceleration") private var bitmapAcceleration = true
+    @AppStorage("uikitWindowServer") private var uikitWindowServer = true
     @AppStorage("safariAddress") private var safariAddress = "http://info.cern.ch/"
     @State private var showsAppPicker = false
     @State private var pickerError: String?
@@ -102,6 +104,20 @@ struct SettingsView: View {
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 Toggle("Guest network access", isOn: $network)
                 Toggle("Game sound", isOn: $sound)
+            }
+            Section {
+                Toggle("Accelerated bitmap drawing", isOn: $bitmapAcceleration)
+                    .onChange(of: bitmapAcceleration) { _, enabled in
+                        pq_guest_set_bitmap_acceleration(enabled)
+                    }
+                Toggle("Window server rendering (experimental)", isOn: $uikitWindowServer)
+                    .onChange(of: uikitWindowServer) { _, enabled in
+                        pq_guest_set_uikit_window_server(enabled)
+                    }
+            } header: {
+                Text("Rendering")
+            } footer: {
+                Text("On: system apps use the original iOS window server. Off: system apps use bitmap rendering. The app does not switch automatically; turn this off if a page looks wrong.")
             }
             if jit.showsStikDebug {
                 Section {

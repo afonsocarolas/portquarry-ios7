@@ -15,6 +15,11 @@ type FrameHandler = extern "C" fn(*mut c_void, *const u32, u32, u32, *mut c_void
 type ImportProgress = extern "C" fn(*mut c_void, f64);
 type IpswProgress = extern "C" fn(*mut c_void, u32, f64);
 
+#[no_mangle]
+extern "C" fn pq_guest_set_uikit_window_server(enabled: bool) {
+    portquarry_runtime::set_uikit_window_server(enabled);
+}
+
 thread_local! {
     static SESSION: RefCell<Option<GuestSession>> = const { RefCell::new(None) };
     static GUEST_LOG: RefCell<Option<(File, File)>> = const { RefCell::new(None) };
@@ -378,6 +383,11 @@ extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32, age_millis: u64) -> boo
             .as_mut()
             .is_some_and(|guest| guest.touch_with_age(phase, x, y, Duration::from_millis(age_millis)))
     })
+}
+
+#[no_mangle]
+extern "C" fn pq_guest_set_bitmap_acceleration(enabled: bool) {
+    portquarry_runtime::set_bitmap_acceleration(enabled);
 }
 
 #[no_mangle]

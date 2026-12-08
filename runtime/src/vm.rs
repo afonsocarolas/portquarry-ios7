@@ -550,11 +550,29 @@ impl Vm {
         }
         let end = source + length;
         let from = source as u32;
-        let (_, _, protection) = memory
-            .regions()
-            .into_iter()
-            .find(|&(first, last, _)| u64::from(first) <= source && end <= u64::from(last) + 1)
-            .ok_or(1u32)?;
+        // A contiguous image may span a borrowed file mapping and its owned
+        // final page, or regions split by an earlier protection change. Region
+        // boundaries alone do not make that source range invalid. Keep the
+        // existing uniform-permission restriction and reject genuine holes.
+        let mut next = source;
+        let mut protection = None;
+        for (first, last, allowed) in memory.regions() {
+            if u64::from(last) < next {
+                continue;
+            }
+            if u64::from(first) > next || protection.is_some_and(|current| current != allowed) {
+                return Err(1);
+            }
+            protection = Some(allowed);
+            next = u64::from(last) + 1;
+            if next >= end {
+                break;
+            }
+        }
+        if next < end {
+            return Err(1);
+        }
+        let protection = protection.ok_or(1u32)?;
         let maximum = (source..end)
             .step_by(PAGE_SIZE as usize)
             .fold(7, |result, page| {
@@ -826,6 +844,80 @@ mod tests {
         let mut bytes = [1; 5];
         assert!(memory.read_raw(last, &mut bytes));
         assert_eq!(bytes, [0; 5]);
+    }
+
+    #[test]
+    fn remap_reads_adjacent_readonly_borrowed_and_owned_regions() {
+        // A file-backed image can end in an owned partial page. Its complete
+        // backing store is contiguous even though Memory records two regions.
+        let mut owner = Memory::new();
+        assert!(owner.map(PAGE_SIZE, PAGE, 3));
+        assert!(owner.write_raw(PAGE_SIZE, &vec![0x35; PAGE_SIZE as usize]));
+        let borrowed = owner.host_page(PAGE_SIZE).unwrap().0 as *mut u8;
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        let size = 2 * PAGE_SIZE;
+        let source = vm.allocate(&mut memory, size, 3).unwrap();
+        assert!(memory.write_raw(source + PAGE_SIZE, &vec![0xa7; PAGE_SIZE as usize]));
+        assert!(memory.unmap(source, PAGE));
+        // `owner` stays alive until after `memory` is dropped.
+        assert!(memory.map_ptr(source, PAGE, 1, borrowed));
+        assert!(memory.protect(source + PAGE_SIZE, PAGE, 1));
+        assert!(!memory.host_page(source).unwrap().1);
+        assert!(memory.host_page(source + PAGE_SIZE).unwrap().1);
+        assert_eq!(memory.regions().iter().filter(|&&(first, last, _)|
+            first <= source + PAGE_SIZE && last >= source).count(), 2);
+
+        for copy in [false, true] {
+            let [target, protection, _] = vm.remap(
+                &mut memory, [0, u64::from(size), 0], 1, u64::from(source), copy,
+            ).unwrap();
+            assert_eq!(protection, 1);
+            assert!(!range_allows(&memory, target, u64::from(size), 2));
+            assert!(memory.write32(target, 0).is_err());
+            let mut bytes = vec![0; size as usize];
+            assert!(memory.read_raw(target, &mut bytes));
+            assert_eq!(&bytes[..PAGE_SIZE as usize], &vec![0x35; PAGE_SIZE as usize]);
+            assert_eq!(&bytes[PAGE_SIZE as usize..], &vec![0xa7; PAGE_SIZE as usize]);
+        }
+    }
+
+    #[test]
+    fn remap_preserves_sharing_across_same_permission_fragments() {
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        let size = 3 * PAGE_SIZE;
+        let source = vm.allocate(&mut memory, size, 3).unwrap();
+        assert!(memory.protect(source + PAGE_SIZE, PAGE, 3));
+        assert_eq!(memory.regions().len(), 3);
+        let [alias, protection, _] = vm.remap(
+            &mut memory, [0, u64::from(size), 0], 1, u64::from(source), false,
+        ).unwrap();
+        assert_eq!(protection, 3);
+        for index in 0..3 {
+            memory.write32(source + index * PAGE_SIZE, index + 17).unwrap();
+            assert_eq!(memory.read32(alias + index * PAGE_SIZE).unwrap(), index + 17);
+        }
+        memory.write32(alias + PAGE_SIZE, 91).unwrap();
+        assert_eq!(memory.read32(source + PAGE_SIZE).unwrap(), 91);
+    }
+
+    #[test]
+    fn remap_rejects_holes_and_mixed_permissions() {
+        for hole in [false, true] {
+            let mut vm = Vm::default();
+            let mut memory = Memory::new();
+            let size = 3 * PAGE_SIZE;
+            let source = vm.allocate(&mut memory, size, 3).unwrap();
+            if hole {
+                vm.deallocate(&mut memory, source + PAGE_SIZE, PAGE_SIZE).unwrap();
+            } else {
+                assert!(memory.protect(source + PAGE_SIZE, PAGE, 1));
+            }
+            assert_eq!(vm.remap(
+                &mut memory, [0, u64::from(size), 0], 1, u64::from(source), false,
+            ), Err(1));
+        }
     }
 
     #[test]
