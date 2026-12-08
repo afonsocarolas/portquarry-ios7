@@ -23,7 +23,7 @@ make release-with-ios6   # Build an IPA with the iOS 6 firmware archive, about 7
 
 `make ios-ipa` and `make ios-simulator` use the same Rust runtime.
 
-Since 0.2.1, the Rust runtime has displayed frames submitted by the original window server on the Lock Screen and Home Screen. The iOS host forwards UIKit touch coordinates, timestamps, and cancellations to the guest. Use `make rust-springboard-smoke FIRMWARE_ROOT=…` to verify unlocking, opening Settings from the Home Screen, and returning with Home.
+Since 0.2.1, the Rust runtime has displayed frames submitted by the original window server on the Lock Screen and Home Screen. The iOS host forwards UIKit touch coordinates, timestamps, and cancellations to the guest. Since 0.5.10 on iOS and 0.5.12 on Android, system apps use the same output. `Window server rendering` in the host settings switches them back to bitmaps. Use `make rust-springboard-smoke FIRMWARE_ROOT=…` to verify unlocking, opening Settings from the Home Screen, and returning with Home.
 
 ### Planned work
 
