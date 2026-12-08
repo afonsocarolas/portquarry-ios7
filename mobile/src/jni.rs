@@ -453,6 +453,15 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetSound(
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetWindowServer(
+    _: JNIEnv,
+    _: JClass,
+    enabled: jboolean,
+) {
+    portquarry_runtime::set_uikit_window_server(enabled != 0);
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetForeground(
     _: JNIEnv,
     _: JClass,
