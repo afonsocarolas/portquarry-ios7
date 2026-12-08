@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
     private static final int OPEN_IPA = 2;
     private static final String FIRMWARE_KEY = "firmware";
     private static final String NETWORK_KEY = "guestNetwork";
+    private static final String WINDOW_SERVER_KEY = "uikitWindowServer";
     private static final String SAFARI_ADDRESS = "safariAddress";
     private static final int PIXEL_WIDTH = 640;
     private static final int PIXEL_HEIGHT = 960;
@@ -114,6 +115,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle state) {
         super.onCreate(state);
         preferences = getSharedPreferences("portquarry", MODE_PRIVATE);
+        NativeRuntime.nativeSetWindowServer(preferences.getBoolean(WINDOW_SERVER_KEY, true));
         firmwareDownload = new FirmwareDownload(this, preferences);
         guestThread.start();
         worker = new Handler(guestThread.getLooper());
@@ -372,6 +374,16 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "Applies when iOS 6 is restarted", Toast.LENGTH_SHORT).show();
             });
             panel.addView(network, new LinearLayout.LayoutParams(-1, -2));
+            android.widget.Switch windowServer = new android.widget.Switch(this);
+            windowServer.setText("Window server rendering");
+            windowServer.setTextColor(TEXT);
+            windowServer.setMinHeight(dp(48));
+            windowServer.setChecked(preferences.getBoolean(WINDOW_SERVER_KEY, true));
+            windowServer.setOnCheckedChangeListener((button, checked) -> {
+                preferences.edit().putBoolean(WINDOW_SERVER_KEY, checked).apply();
+                NativeRuntime.nativeSetWindowServer(checked);
+            });
+            panel.addView(windowServer, new LinearLayout.LayoutParams(-1, -2));
         }
         addHeading(panel, "Community");
         addAction(panel, "Discord", null, view -> openLink("https://discord.gg/eGzEaP6TzR"));

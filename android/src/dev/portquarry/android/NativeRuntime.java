@@ -35,6 +35,8 @@ final class NativeRuntime {
     static native void nativeClearCamera();
     static native boolean nativeReturnHome() throws IOException;
     static native void nativeSetSound(boolean enabled);
+    /** Any thread. Selects the original window server or bitmaps for system apps. */
+    static native void nativeSetWindowServer(boolean enabled);
     static native void nativeSetForeground(boolean foreground);
     /** Ends the app that waits behind the Home screen, to give its memory back. */
     static native void nativeReleaseSuspended();

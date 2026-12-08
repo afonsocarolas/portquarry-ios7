@@ -1,5 +1,18 @@
 # Compatibility
 
+## PortQuarry 0.5.12 system apps on Android
+
+Android system apps now use the original window server, as on iOS. We compared 0.5.11 with 0.5.12 on a Pixel 6 with Android 17 and the default JIT, alternating the two builds twice. Each run made four slow scripted drags in the Settings list with 60 Hz and again with 120 Hz touches. The table gives the range of the four run medians. Catch-up is how long the screen kept moving after the finger stopped while still held down.
+
+| Pixel 6, Settings list | 0.5.11 | 0.5.12 |
+| --- | ---: | ---: |
+| FPS during the drag | 4.8 | 32.5 to 33.0 |
+| Catch-up | 187 to 263 ms | 75 to 82 ms |
+
+Home page drags measured about the same in both versions. Nineteen stock apps on the first Home page and in the Dock opened and drew their interfaces on the Pixel 6. The camera preview was checked with the test pattern.
+
+Maps showed only a blank background with window server rendering, which 0.5.11 used on iOS. Its controls appear again on the iPhone 14 and the Pixel 6. Very short taps in lists could be missed in 0.5.11. On the Pixel 6, 5 of 12 near-instant taps on General opened it in 0.5.11 and 12 of 12 in 0.5.12. Taps of 80 ms worked every time in both.
+
 ## PortQuarry 0.5.11 touch and app switching
 
 We compared 0.5.11 with 0.5.10 on an iPhone 14 with iOS 17.3.1 and a Pixel 6 with Android 17, alternating the two builds twice. The 0.5.10 build added only timing records. The iPhone ran the interpreter and the Pixel its default JIT. Each run made four slow scripted drags. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
@@ -12,7 +25,7 @@ We compared 0.5.11 with 0.5.10 on an iPhone 14 with iOS 17.3.1 and a Pixel 6 wit
 | Pixel 6, Home pages, 120 Hz touches | 64 and 63 ms | 37 and 45 ms | 46.9 and 46.7 | 48.1 and 48.5 |
 | Pixel 6, Settings list | No movement until the finger stopped | 247 to 287 ms | None | 4.8 |
 
-Settings on the Pixel 6 now moves during a drag and is still slow, because system apps on Android draw through a bitmap.
+In 0.5.11, Settings on the Pixel 6 moved during a drag and was still slow, because system apps on Android drew through a bitmap.
 
 After Home, reopening the most recent app returned to the screen it was left on. This was checked with Settings and BuzzBee on both phones, and with Temple Run, Flappy Bird, and Subway Surfers on the iPhone 14.
 

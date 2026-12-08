@@ -12,6 +12,8 @@ pub enum TouchPhase {
 
 /// The original digitizer reports a moving finger about 60 times a second.
 const MOVE_SPACING: Duration = Duration::from_millis(14);
+/// A finger is down for at least one report of that digitizer, however short the host's tap.
+const SHORTEST_PRESS: Duration = Duration::from_micros(16_667);
 /// How long a busy guest may take to draw a move before it gets the next one anyway.
 const MOVE_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -51,6 +53,7 @@ pub(crate) struct Input {
     identity: u8,
     down_delivered: bool,
     down_taken: Option<Instant>,
+    down_tick: u64,
     last_posted: Option<TouchPhase>,
     last_move: Option<Instant>,
     drawing_move: bool,
@@ -201,9 +204,12 @@ impl Input {
             let elapsed = touch
                 .time
                 .map_or(0, |time| time.elapsed().as_nanos() as u64);
-            if !mach
-                .post_input(&touch.data(now_tick.saturating_sub(elapsed), mach.uses_ios6_input()))
-            {
+            let mut tick = now_tick.saturating_sub(elapsed);
+            if touch.phase != TouchPhase::Down {
+                // The host's clock can give a quick tap one time for both ends, or the wrong order.
+                tick = tick.max((self.down_tick + SHORTEST_PRESS.as_nanos() as u64).min(now_tick));
+            }
+            if !mach.post_input(&touch.data(tick, mach.uses_ios6_input())) {
                 self.wake = Some(now + Duration::from_millis(2));
                 return;
             }
@@ -215,6 +221,7 @@ impl Input {
             }
             if touch.phase == TouchPhase::Down {
                 self.down_delivered = true;
+                self.down_tick = tick;
                 self.down_taken = None;
             }
         }

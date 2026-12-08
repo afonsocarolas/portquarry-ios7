@@ -1760,6 +1760,33 @@ mod tests {
     }
 
     #[test]
+    fn a_very_short_tap_ends_one_digitizer_report_after_it_began() {
+        use crate::input::{Input, TouchPhase};
+
+        let mut mach = Mach::new(true);
+        mach.started = Instant::now() - Duration::from_secs(1);
+        let port = mach.allocate_receive().unwrap();
+        mach.services.insert(b"PurpleSystemAppPort".to_vec(), port);
+        let mut input = Input::default();
+        let now = Instant::now();
+        let pressed = now - Duration::from_millis(100);
+        // Rounding on the host can put the release before the press.
+        assert!(input.touch(TouchPhase::Down, 160.0, 361.0, Some(pressed)));
+        assert!(input.touch(TouchPhase::Up, 160.0, 361.0, Some(pressed - Duration::from_millis(1))));
+        let tick = |input: &mut Input, mach: &mut Mach, now| {
+            input.deliver_at(mach, now);
+            let message = mach.replies.get_mut(&port).unwrap().messages.pop_front().unwrap();
+            let time = HEADER_SIZE + 28;
+            u64::from_le_bytes(message.bytes[time..time + 8].try_into().unwrap())
+        };
+        let down = tick(&mut input, &mut mach, now);
+        // The guest has taken the press. Its release follows 50 ms later.
+        input.deliver_at(&mut mach, now);
+        let up = tick(&mut input, &mut mach, now + Duration::from_millis(60));
+        assert_eq!(up - down, 16_667_000);
+    }
+
+    #[test]
     fn a_move_waits_for_the_guest_and_then_carries_the_latest_position() {
         use crate::input::{Input, TouchPhase};
 
