@@ -1,10 +1,10 @@
 # Compatibility
 
-## System app drawing after PortQuarry 0.5.12
+## PortQuarry 0.5.13 system app drawing
 
-The development build after 0.5.12 draws the compositor's spans a row at a time and runs its polygon setup natively. We compared it with 0.5.12 on an iPhone 14 with iOS 17.3.1 in interpreter mode and on a Pixel 6 with Android 17 and the default JIT. The iPhone ran 0.5.12 twice and then the new build twice. The Pixel alternated the two builds. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
+PortQuarry 0.5.13 draws the compositor's spans a row at a time and runs its polygon setup natively. We compared it with 0.5.12 on an iPhone 14 with iOS 17.3.1 in interpreter mode and on a Pixel 6 with Android 17 and the default JIT. The iPhone ran 0.5.12 twice and then the 0.5.13 code twice. The Pixel alternated the two builds. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
 
-| Drag | FPS, 0.5.12 | FPS, new | Catch-up, 0.5.12 | Catch-up, new |
+| Drag | FPS, 0.5.12 | FPS, 0.5.13 | Catch-up, 0.5.12 | Catch-up, 0.5.13 |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone 14, Home pages | 43.1 and 42.5 | 55.9 and 56.2 | 43 and 40 ms | 16 and 16 ms |
 | iPhone 14, Settings list | 37.1 and 37.1 | 51.0 and 50.8 | 63 and 58 ms | 47 and 44 ms |
