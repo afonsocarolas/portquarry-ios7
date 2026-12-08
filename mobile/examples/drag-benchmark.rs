@@ -18,21 +18,25 @@ fn cpu_time() -> Duration {
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
-/// Moves the finger at 60 Hz on fixed deadlines and counts the frames drawn meanwhile.
+/// Moves the finger at 60 Hz on fixed deadlines and counts the frames drawn meanwhile. Checking
+/// the native routines takes seconds for a frame, so then the finger makes fewer, slower steps.
 fn drag(device: &mut Device, from: Point, to: Point, frames: &mut u32) -> io::Result<Duration> {
-    const STEPS: u32 = 100;
+    let (steps, interval) = match std::env::var_os("PQ_NATIVE_CHECK") {
+        Some(_) => (10, Duration::from_secs(2)),
+        None => (100, Duration::from_micros(16_667)),
+    };
     let cpu = cpu_time();
     let start = Instant::now();
     device.touch(TouchPhase::Down, from);
-    for step in 1..=STEPS {
-        let next = start + Duration::from_micros(16_667) * step;
+    for step in 1..=steps {
+        let next = start + interval * step;
         while Instant::now() < next {
             if let Some(frame) = device.session.render(next.saturating_duration_since(Instant::now()))? {
                 device.frame = Some(frame);
                 *frames += 1;
             }
         }
-        let part = step as f32 / STEPS as f32;
+        let part = step as f32 / steps as f32;
         device.touch(TouchPhase::Move, (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part));
     }
     let used = cpu_time() - cpu;

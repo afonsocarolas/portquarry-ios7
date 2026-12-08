@@ -3,6 +3,7 @@
 use crate::inst::*;
 use crate::mem::{Fault, Memory, CODE, PAGE_SHIFT};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Clone, Copy)]
@@ -135,6 +136,27 @@ struct Cached {
     inst: Inst,
 }
 
+/// Spreads a guest address over the hash table: the native routines are looked up thousands of
+/// times in a frame, and their addresses come from the program, not from an attacker.
+#[derive(Clone, Copy, Default)]
+pub struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u32(self.0 as u32 ^ u32::from(byte));
+        }
+    }
+
+    fn write_u32(&mut self, address: u32) {
+        self.0 = u64::from(address).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(32);
+    }
+}
+
 pub struct Cpu {
     pub st: State,
     pub mem: Memory,
@@ -143,7 +165,7 @@ pub struct Cpu {
     pub in_it: bool,
     pub breaks: HashSet<u32>,
     /// Entry addresses of guest routines that have a native equivalent, with its number.
-    pub natives: HashMap<u32, u32>,
+    pub natives: HashMap<u32, u32, BuildHasherDefault<AddressHasher>>,
     /// Per guest page, one more than the index in `mark_bits` of its bitmap; zero for a page
     /// without a breakpoint or native routine.
     mark_slot: Vec<u16>,
@@ -303,7 +325,7 @@ impl Cpu {
             npc: 0,
             in_it: false,
             breaks: HashSet::new(),
-            natives: HashMap::new(),
+            natives: HashMap::default(),
             mark_slot: vec![0; 1 << (32 - PAGE_SHIFT)],
             mark_bits: Vec::new(),
             skip_break: false,
