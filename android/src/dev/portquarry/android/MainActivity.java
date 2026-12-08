@@ -464,6 +464,16 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE) {
+            worker.post(() -> {
+                if (guestOpen) NativeRuntime.nativeReleaseSuspended();
+            });
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         destroyed = true;
         main.removeCallbacks(checkDownload);

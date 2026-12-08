@@ -110,7 +110,7 @@ $(GUEST): build/abi-probe.o
 
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
-	rust-springboard-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke
+	rust-springboard-smoke app-resume-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -143,6 +143,13 @@ rust-springboard-smoke:
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example springboard-smoke -- \
 		"$(FIRMWARE_ROOT)" build/rust-springboard
+
+# The app used last stays suspended behind Home and comes back where it was.
+.PHONY: app-resume-smoke
+app-resume-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path mobile/Cargo.toml --release --example app-resume-smoke -- \
+		"$(FIRMWARE_ROOT)" build/app-resume
 
 # The original Camera saves a picture through the original assetsd.
 .PHONY: camera-smoke rust-camera-smoke

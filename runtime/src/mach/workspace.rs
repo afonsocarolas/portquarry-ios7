@@ -266,6 +266,21 @@ impl Mach {
         self.workspace.as_mut()?.pending.take()
     }
 
+    /// Takes a pending launch of the application that SpringBoard suspended last.
+    pub(crate) fn workspace_resume_requested(&mut self, bundle: &str) -> Option<Launch> {
+        let workspace = self.workspace.as_mut()?;
+        let resumes = workspace.pending.as_ref().is_some_and(|launch| {
+            launch.bundle == bundle
+                && workspace.retired.as_ref()
+                    .is_some_and(|(channel, retired)| *channel == launch.channel && retired == bundle)
+        });
+        resumes.then(|| workspace.pending.take()).flatten()
+    }
+
+    pub(crate) fn workspace_launch_pending(&self) -> bool {
+        self.workspace.as_ref().is_some_and(|workspace| workspace.pending.is_some())
+    }
+
     pub(crate) fn workspace_application_active(&self) -> bool {
         self.workspace
             .as_ref()
@@ -460,6 +475,20 @@ impl Mach {
         Ok(())
     }
 
+    /// SpringBoard never heard that a suspended application ended, so it only comes to the front.
+    pub(crate) fn workspace_resumed(&mut self, launch: Launch) -> Result<(), u32> {
+        let bundle = xpc::string(launch.bundle.as_bytes());
+        self.workspace_emit(
+            launch.channel,
+            18,
+            &[(b"to", &bundle), (b"willResume", &xpc::boolean(false))],
+        )?;
+        let workspace = self.workspace.as_mut().unwrap();
+        workspace.retired = None;
+        workspace.foreground = Some((launch.channel, launch.bundle));
+        Ok(())
+    }
+
     pub(crate) fn workspace_closed(&mut self, status: i64) -> Result<(), u32> {
         let Some((channel, bundle)) = self
             .workspace
@@ -560,6 +589,29 @@ fn optional_object<'a>(data: &'a [u8], class: &[u8]) -> Result<Option<Fields<'a>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_application_suspended_last_resumes() {
+        let mut mach = Mach::new(true);
+        mach.install_workspace().unwrap();
+        let channel = mach.allocate_receive().unwrap();
+        let receiver = mach.allocate_receive().unwrap();
+        let launch = |bundle: &str| Launch { channel, bundle: bundle.to_owned(), token: Vec::new() };
+        let workspace = mach.workspace.as_mut().unwrap();
+        workspace.clients.insert(channel, Client { receiver, registered: true, ..Client::default() });
+        workspace.pending = Some(launch("com.apple.Preferences"));
+        assert!(mach.workspace_resume_requested("com.apple.Preferences").is_none());
+        mach.workspace.as_mut().unwrap().retired = Some((channel, "com.apple.Preferences".to_owned()));
+        assert!(mach.workspace_resume_requested("com.apple.mobilenotes").is_none());
+        assert!(mach.workspace_launch_pending());
+        let resumed = mach.workspace_resume_requested("com.apple.Preferences").unwrap();
+        assert!(!mach.workspace_launch_pending());
+        mach.workspace_resumed(resumed).unwrap();
+        // One activation message, and no exit for the next launch to report.
+        assert_eq!(mach.replies[&receiver].messages.len(), 1);
+        assert!(mach.workspace_application_active());
+        assert!(mach.workspace.as_ref().unwrap().retired.is_none());
+    }
 
     #[test]
     fn workspace_accepts_an_empty_local_alert_port() {

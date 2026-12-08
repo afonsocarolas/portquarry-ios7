@@ -36,5 +36,7 @@ final class NativeRuntime {
     static native boolean nativeReturnHome() throws IOException;
     static native void nativeSetSound(boolean enabled);
     static native void nativeSetForeground(boolean foreground);
+    /** Ends the app that waits behind the Home screen, to give its memory back. */
+    static native void nativeReleaseSuspended();
     static native void nativeClose();
 }

@@ -466,6 +466,15 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetForeground
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeReleaseSuspended(_: JNIEnv, _: JClass) {
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.release_suspended();
+        }
+    });
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeClose(_: JNIEnv, _: JClass) {
     crate::host_touch::connect(None);
     SESSION.with(|session| {

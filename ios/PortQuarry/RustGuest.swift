@@ -23,6 +23,7 @@ final class RustGuest {
     private let lock = NSCondition()
     private var stopping = false
     private var returningHome = false
+    private var releasingMemory = false
     private var pendingShortcut: Shortcut?
     private var pauseCompletion: (@MainActor () -> Void)?
     private var active = true
@@ -64,6 +65,13 @@ final class RustGuest {
     func stop() {
         lock.lock()
         stopping = true
+        lock.signal()
+        lock.unlock()
+    }
+
+    func releaseMemory() {
+        lock.lock()
+        releasingMemory = true
         lock.signal()
         lock.unlock()
     }
@@ -170,6 +178,8 @@ final class RustGuest {
             lock.lock()
             let stop = stopping
             let home = returningHome
+            let releaseMemory = releasingMemory
+            releasingMemory = false
             let active = self.active
             let pauseCompletion = self.pauseCompletion
             self.pauseCompletion = nil
@@ -186,6 +196,7 @@ final class RustGuest {
             if save { pq_guest_set_foreground(false) }
             if let pauseCompletion { DispatchQueue.main.async { pauseCompletion() } }
             if stop { return nil }
+            if releaseMemory { pq_guest_release_suspended() }
             if resume { pq_guest_set_foreground(true) }
             if playingSound != playSound {
                 if playSound {
@@ -238,7 +249,7 @@ final class RustGuest {
             if !active {
                 frameDeadline = 0
                 lock.lock()
-                while !self.active && !stopping && self.pauseCompletion == nil { lock.wait() }
+                while !self.active && !stopping && !releasingMemory && self.pauseCompletion == nil { lock.wait() }
                 lock.unlock()
                 continue
             }

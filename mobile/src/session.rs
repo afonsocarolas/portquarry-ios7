@@ -18,6 +18,8 @@ pub struct GuestSession {
     process: Process,
     touches: Arc<TouchInbox>,
     foreground: Option<Foreground>,
+    // The app used last, stopped where it was until SpringBoard opens it again.
+    suspended: Option<Suspended>,
     _bundles: Vec<TempDir>,
     frames: FrameSource,
     home: bool,
@@ -42,6 +44,12 @@ struct Foreground {
     snapshot: Option<DisplayFrame>,
     shortcut: bool,
     keep_workspace_running: bool,
+    failed: bool,
+}
+
+struct Suspended {
+    process: Process,
+    snapshot: Option<DisplayFrame>,
 }
 
 struct Shortcut {
@@ -233,6 +241,7 @@ impl GuestSession {
             process,
             touches: Arc::default(),
             foreground: None,
+            suspended: None,
             frames,
             _bundles: bundles,
             home,
@@ -348,8 +357,12 @@ impl GuestSession {
     }
 
     fn leave_foreground(&mut self) -> io::Result<bool> {
-        if self.foreground.is_some() && self.returning_home.is_none() {
-            self.set_foreground(false);
+        if self.returning_home.is_none() {
+            if let Some(app) = self.foreground.as_mut() {
+                // The finger may still be down. Its release goes to SpringBoard.
+                app.process.cancel_touch();
+                self.set_foreground(false);
+            }
         }
         let Some(app) = self.foreground.as_mut() else {
             #[cfg(target_os = "android")]
@@ -375,9 +388,9 @@ impl GuestSession {
         if self.returning_home.is_none() {
             app.process.set_sound(false);
             #[cfg(target_os = "android")]
-            self.process.press_single_workspace_home(app.snapshot.take());
+            self.process.press_single_workspace_home(app.snapshot.clone());
             #[cfg(not(target_os = "android"))]
-            self.process.press_home_button(app.snapshot.take());
+            self.process.press_home_button(app.snapshot.clone());
             self.returning_home = Some(Instant::now() + Duration::from_secs(10));
             self.settling_home = true;
         }
@@ -408,6 +421,7 @@ impl GuestSession {
     }
 
     fn launch_shortcut(&mut self, shortcut: Shortcut, keep_workspace_running: bool) -> io::Result<()> {
+        self.suspended = None;
         let process = self.process.open_system_shortcut(&shortcut.identifier, shortcut.network, shortcut.url.as_deref())?;
         self.foreground = Some(Foreground {
             process,
@@ -416,6 +430,7 @@ impl GuestSession {
             snapshot: None,
             shortcut: true,
             keep_workspace_running,
+            failed: false,
         });
         self.present_home_frame = false;
         Ok(())
@@ -462,7 +477,7 @@ impl GuestSession {
                 None
             };
             if !self.process.workspace_application_active() {
-                self.foreground = None;
+                self.suspend_foreground();
                 self.returning_home = None;
                 // After the handoff, present the zoom frames. Only the settled desktop is cached.
                 return Ok(frame.and_then(|frame| self.present_workspace_frame(frame)));
@@ -479,7 +494,10 @@ impl GuestSession {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     app.launch_transition_until = None;
-                    return Ok(app.snapshot.clone());
+                    let snapshot = app.snapshot.clone();
+                    // An app that was suspended hears that it is back. For a new one this does nothing.
+                    self.set_foreground_with_output(true, stdout, stderr);
+                    return Ok(snapshot);
                 }
                 return Self::capture_workspace_frame(
                     &mut self.process,
@@ -558,6 +576,7 @@ impl GuestSession {
                 }
                 Err(error) => {
                     Self::log_application_error(&error.to_string());
+                    app.failed = true;
                     self.return_home()?;
                     return Ok(None);
                 }
@@ -571,6 +590,9 @@ impl GuestSession {
             };
             capture(&mut self.process, budget, timeout, stdout, stderr, false)
         };
+        if self.foreground.is_none() && self.process.workspace_launch_pending() {
+            self.resume_suspended()?;
+        }
         if self.foreground.is_none() {
             let mut diagnostics = Vec::new();
             self.foreground = self
@@ -583,6 +605,7 @@ impl GuestSession {
                     snapshot: None,
                     shortcut: false,
                     keep_workspace_running: false,
+                    failed: false,
                 });
             if !diagnostics.is_empty() {
                 let message = String::from_utf8_lossy(&diagnostics);
@@ -604,6 +627,39 @@ impl GuestSession {
             Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn suspend_foreground(&mut self) {
+        self.suspended = self.foreground.take()
+            .filter(|app| !app.failed && app.process.can_be_suspended())
+            .map(|mut app| {
+                app.process.listen_for_touches(None);
+                Suspended { process: app.process, snapshot: app.snapshot }
+            });
+    }
+
+    /// SpringBoard opens an app: bring the suspended one back, or make room for another.
+    fn resume_suspended(&mut self) -> io::Result<()> {
+        let Some(mut app) = self.suspended.take() else {
+            return Ok(());
+        };
+        if self.process.resume_workspace_application(&mut app.process)? {
+            self.foreground = Some(Foreground {
+                process: app.process,
+                startup_remaining: None,
+                launch_transition_until: Some(Instant::now() + WORKSPACE_LAUNCH_TRANSITION),
+                snapshot: app.snapshot,
+                shortcut: false,
+                keep_workspace_running: false,
+                failed: false,
+            });
+        }
+        Ok(())
+    }
+
+    /// Ends the suspended app when the host is short of memory. It starts afresh the next time.
+    pub fn release_suspended(&mut self) {
+        self.suspended = None;
     }
 
     fn capture_workspace_frame(

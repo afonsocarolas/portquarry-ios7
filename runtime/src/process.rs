@@ -246,6 +246,7 @@ pub struct Process {
     springboard_uninstall: Option<SpringBoardUninstall>,
     wallpaper: Option<WallpaperUpdates>,
     workspace_launch: Option<WorkspaceLaunch>,
+    workspace_bundle: Option<String>,
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
     camera: Option<Camera>,
@@ -476,6 +477,7 @@ impl Process {
             springboard_uninstall: None,
             wallpaper,
             workspace_launch: None,
+            workspace_bundle: None,
             next_workspace_pid: PID + 1,
             photo_session,
             camera: None,
@@ -668,6 +670,7 @@ impl Process {
         };
         match self.load_workspace_application(&launch.bundle, None) {
             Ok(mut app) => {
+                app.workspace_bundle = Some(launch.bundle.clone());
                 app.workspace_launch = Some(launch);
                 Ok(Some(app))
             }
@@ -679,6 +682,33 @@ impl Process {
                 Ok(None)
             }
         }
+    }
+
+    /// Whether SpringBoard waits for an application to open.
+    pub fn workspace_launch_pending(&self) -> bool {
+        self.mach.workspace_launch_pending()
+    }
+
+    /// Brings a suspended application back if SpringBoard has asked for that one.
+    pub fn resume_workspace_application(&mut self, app: &mut Self) -> io::Result<bool> {
+        let Some(launch) = app.workspace_bundle.as_deref()
+            .and_then(|bundle| self.mach.workspace_resume_requested(bundle))
+        else {
+            return Ok(false);
+        };
+        #[cfg(target_os = "android")]
+        self.clear_single_workspace_home();
+        self.mach.workspace_resumed(launch).map_err(workspace_error)?;
+        app.set_sound(self.sound_enabled);
+        Ok(true)
+    }
+
+    /// Whether the application stays in memory after Home, as its property list says.
+    pub fn can_be_suspended(&self) -> bool {
+        self.workspace_bundle.is_some()
+            && self.firmware.as_ref().is_some_and(|firmware| {
+                !firmware.exits_on_suspend(Path::new(OsStr::from_bytes(self.info.executable())))
+            })
     }
 
     #[cfg(target_os = "ios")]

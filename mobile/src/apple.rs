@@ -401,6 +401,15 @@ extern "C" fn pq_guest_set_foreground(foreground: bool) {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_release_suspended() {
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.release_suspended();
+        }
+    });
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_wants_camera() -> bool {
     SESSION.with(|session| {
         session

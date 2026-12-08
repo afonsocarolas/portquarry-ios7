@@ -181,6 +181,20 @@ impl Firmware {
         Ok(Path::new(property("Path")?).join(property("CFBundleExecutable")?))
     }
 
+    /// `UIApplicationExitsOnSuspend`, which some property lists hold as text.
+    pub(crate) fn exits_on_suspend(&self, executable: &Path) -> bool {
+        executable.parent()
+            .and_then(|bundle| self.resolve(&bundle.join("Info.plist")).ok())
+            .and_then(|path| plist::Value::from_file(path).ok())
+            .and_then(plist::Value::into_dictionary)
+            .and_then(|mut info| info.remove("UIApplicationExitsOnSuspend"))
+            .is_some_and(|value| match value {
+                plist::Value::Boolean(exits) => exits,
+                plist::Value::String(text) => matches!(text.to_ascii_lowercase().as_str(), "yes" | "true" | "1"),
+                _ => false,
+            })
+    }
+
     /// Allows the guest to use the host's TCP and UDP stack for this session.
     pub fn enable_network(&mut self) {
         self.network_enabled = true;

@@ -122,6 +122,10 @@ final class GuestSession: ObservableObject {
         try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
         refreshFirmware()
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.rustGuest?.releaseMemory()
+        }
         IOSJIT.shared.startDiagnostics(in: diagnosticsDirectory)
         IOSJIT.shared.refresh()
         // No guest is running yet. Clear bundles left by a terminated session.
