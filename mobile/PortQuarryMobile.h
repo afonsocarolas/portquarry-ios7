@@ -37,6 +37,8 @@ int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *conte
 void pq_guest_release_frame(void *owner);
 bool pq_guest_touch(uint32_t phase, float x, float y, uint64_t age_millis);
 void pq_guest_set_sound(bool enabled);
+void pq_guest_set_bitmap_acceleration(bool enabled);
+void pq_guest_set_uikit_window_server(bool enabled);
 void pq_guest_set_foreground(bool foreground);
 bool pq_guest_wants_camera(void);
 /// Offers a 480 × 640 BGRA frame. A null pointer clears the last frame.

@@ -12,6 +12,20 @@
 use crate::cpu::Cpu;
 use crate::mem::{Fault, CODE, PAGE_SHIFT, PROT_R, PROT_W, WATCH};
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+// One choice per bitmap call, never per pixel. The UI may change it while a
+// frame is running: each call still finishes entirely on the selected path.
+static BITMAP_ACCELERATION: AtomicBool = AtomicBool::new(true);
+
+pub fn set_bitmap_acceleration(enabled: bool) {
+    BITMAP_ACCELERATION.store(enabled, Ordering::Relaxed);
+}
+
+pub fn bitmap_acceleration_enabled() -> bool {
+    cfg!(any(target_os = "android", feature = "bitmap-accel"))
+        && BITMAP_ACCELERATION.load(Ordering::Relaxed)
+}
 
 pub const SPAN_NEAREST: u32 = 1;
 pub const SPAN_BILINEAR_OPAQUE: u32 = 2;
@@ -36,15 +50,10 @@ pub const IMAGE_CHANNELS: u32 = 20;
 pub const BITMAP_SOURCE_OVER: u32 = 21;
 pub const GUEST_MEMMOVE: u32 = 25;
 pub const GUEST_MEMCMP: u32 = 26;
-#[cfg(target_os = "android")]
 pub const TILED_SOURCE_OVER: u32 = 24;
 pub const BITMAP_RECTANGLE_FILL: u32 = 22;
-#[cfg(target_os = "android")]
 pub const BITMAP_GRAY: u32 = 23;
-#[cfg(target_os = "android")]
 pub const LAST: u32 = TILED_SOURCE_OVER;
-#[cfg(not(target_os = "android"))]
-pub const LAST: u32 = BITMAP_RECTANGLE_FILL;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -92,20 +101,18 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         ROW_END => return row_end(cpu).ok().flatten(),
         MODULATE => return modulate(cpu).ok().flatten(),
         GRAY_BILINEAR => return gray_bilinear(cpu).ok().flatten(),
-        #[cfg(not(target_os = "android"))]
-        BITMAP_ARGB => return bitmap_draw::<false>(cpu).ok().flatten(),
-        #[cfg(not(target_os = "android"))]
-        BITMAP_RGB => return bitmap_draw::<true>(cpu).ok().flatten(),
-        #[cfg(target_os = "android")]
-        BITMAP_ARGB => return bitmap_draw::<ARGB_BYTES>(cpu).ok().flatten(),
-        #[cfg(target_os = "android")]
-        BITMAP_RGB => return bitmap_draw::<RGB_BYTES>(cpu).ok().flatten(),
+        BITMAP_ARGB => {
+            return bitmap_draw::<ARGB_BYTES>(cpu, bitmap_acceleration_enabled()).ok().flatten();
+        }
+        BITMAP_RGB => return bitmap_draw::<RGB_BYTES>(cpu, false).ok().flatten(),
         BITMAP_RECTANGLE_FILL => return crate::rectangle_fill::fill_rectangle(cpu).then_some(Next::Return),
-        #[cfg(target_os = "android")]
-        BITMAP_GRAY => return bitmap_draw::<GRAY_BYTES>(cpu).ok().flatten(),
+        BITMAP_GRAY if bitmap_acceleration_enabled() => {
+            return bitmap_draw::<GRAY_BYTES>(cpu, false).ok().flatten();
+        }
         IMAGE_CHANNELS => return image_channels(cpu).ok().flatten(),
-        #[cfg(target_os = "android")]
-        TILED_SOURCE_OVER => return tiled_source_over(cpu).ok().flatten(),
+        TILED_SOURCE_OVER if bitmap_acceleration_enabled() => {
+            return tiled_source_over(cpu).ok().flatten();
+        }
         BITMAP_SOURCE_OVER => return bitmap_source_over(cpu).ok().flatten(),
         GUEST_MEMMOVE => return crate::guest_bytes::move_bytes(cpu).then_some(Next::Return),
         GUEST_MEMCMP => return crate::guest_bytes::compare_bytes(cpu).then_some(Next::Return),
@@ -311,7 +318,6 @@ fn bitmap_source_over(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
 }
 
 /// The tiled premultiplied-ARGB source-over compositor in CoreGraphics 10A403.
-#[cfg(target_os = "android")]
 fn tiled_source_over(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     use crate::mem::FLAG_MASK;
 
@@ -483,30 +489,17 @@ fn bitmap_extents(samples: &[BitmapSample]) -> (i64, i64) {
         })
 }
 
-#[cfg(target_os = "android")]
 const ARGB_BYTES: u8 = 4;
-#[cfg(target_os = "android")]
 const RGB_BYTES: u8 = 3;
-#[cfg(target_os = "android")]
 const GRAY_BYTES: u8 = 1;
 
 #[inline(always)]
-fn bitmap_pixel<
-    #[cfg(target_os = "android")] const PIXEL_BYTES: u8,
-    #[cfg(not(target_os = "android"))] const RGB: bool,
->(
-    cpu: &mut Cpu,
-    address: i64,
-) -> Result<u32, Fault> {
+fn bitmap_pixel<const PIXEL_BYTES: u8>(cpu: &mut Cpu, address: i64) -> Result<u32, Fault> {
     let address = address as u32;
-    #[cfg(target_os = "android")]
     if PIXEL_BYTES == GRAY_BYTES {
         return Ok(u32::from(cpu.mem.read8(address)?));
     }
-    #[cfg(target_os = "android")]
     let rgb = PIXEL_BYTES == RGB_BYTES;
-    #[cfg(not(target_os = "android"))]
-    let rgb = RGB;
     if rgb {
         let r = cpu.mem.read8(address)?;
         let g = cpu.mem.read8(address + 1)?;
@@ -519,14 +512,10 @@ fn bitmap_pixel<
 
 /// CoreGraphics has clipped the destination and prepared the horizontal sample offsets.
 /// The RGB, ARGB and grayscale routines use the same geometry and opacity arithmetic.
-fn bitmap_draw<
-    #[cfg(target_os = "android")] const PIXEL_BYTES: u8,
-    #[cfg(not(target_os = "android"))] const RGB: bool,
->(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
-    #[cfg(target_os = "android")]
+fn bitmap_draw<const PIXEL_BYTES: u8>(cpu: &mut Cpu, use_packed: bool) -> Result<Option<Next>, Fault> {
     let (rgb, gray) = (PIXEL_BYTES == RGB_BYTES, PIXEL_BYTES == GRAY_BYTES);
-    #[cfg(not(target_os = "android"))]
-    let (rgb, gray) = (RGB, false);
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = use_packed;
     let [image, draw, x, y] = std::array::from_fn(|index| cpu.st.r[index]);
     let sp = cpu.st.r[13];
     if gray
@@ -651,8 +640,9 @@ fn bitmap_draw<
         return Ok(None);
     }
 
-    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
-    if PIXEL_BYTES == ARGB_BYTES
+    #[cfg(target_arch = "aarch64")]
+    if use_packed
+        && PIXEL_BYTES == ARGB_BYTES
         && !filtered
         && !copy
         && alpha == 0
@@ -667,10 +657,7 @@ fn bitmap_draw<
         let source = i64::from(input) + row.offset;
         let mut target = output + index as u32 * pitch * 4;
         for &column in &samples {
-            #[cfg(target_os = "android")]
             let read = bitmap_pixel::<PIXEL_BYTES>;
-            #[cfg(not(target_os = "android"))]
-            let read = bitmap_pixel::<RGB>;
             let sample = |cpu: &mut Cpu, address| {
                 let base = read(cpu, address)?;
                 if row.shift == 0 {
@@ -684,7 +671,6 @@ fn bitmap_draw<
             if column.shift != 0 {
                 pixel = column.mix(pixel, sample(cpu, address + column.neighbor)?);
             }
-            #[cfg(target_os = "android")]
             if gray {
                 pixel = pixel | pixel << 8 | pixel << 16;
             }
@@ -711,11 +697,16 @@ fn bitmap_draw<
     Ok(Some(Next::Return))
 }
 
-#[cfg(all(target_arch = "aarch64", any(target_os = "android", test)))]
+#[cfg(target_arch = "aarch64")]
 mod argb_linear_over {
     use super::{bitmap_scale, BitmapSample, Cpu, Range};
     use crate::mem::{FLAG_MASK, PAGE_SHIFT, PAGE_SIZE};
     use core::arch::aarch64::*;
+
+    #[cfg(test)]
+    std::thread_local! {
+        pub(super) static CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
 
     pub(super) fn draw(
         cpu: &mut Cpu,
@@ -733,7 +724,7 @@ mod argb_linear_over {
             || input.end - input.start != size
             || output.end - output.start != size
             || (input.start | output.start) & 3 != 0
-            || !(1..255).contains(&opacity)
+            || !(1..=255).contains(&opacity)
             || cpu.side
             || !cpu.link.is_null()
             || cpu.mem.write_log.is_some()
@@ -775,6 +766,8 @@ mod argb_linear_over {
             unsafe { blend(source, destination, bytes as usize, opacity) };
             consumed += bytes;
         }
+        #[cfg(test)]
+        CALLS.with(|count| count.set(count.get() + 1));
         true
     }
 
@@ -798,8 +791,9 @@ mod argb_linear_over {
             if vmaxvq_u32(source_alpha) == 0 {
                 continue;
             }
-            // For nonzero opacity the original rounded-up source scale keeps a
-            // nonzero alpha nonzero. Transparent lanes must retain the full dst
+            // Full opacity uses a zero source-scale factor and still blends the
+            // pixels' own alpha. For nonzero opacity the original rounded-up
+            // source scale keeps a nonzero alpha nonzero. Transparent lanes must retain the full dst
             // word even if the otherwise transparent source has nonzero colors.
             let source_scale = vreinterpretq_u32_u8(scale(src, inverse_opacity));
             let pixel = vsubq_u32(src_words, source_scale);
@@ -1738,7 +1732,7 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     Ok(Some(Next::Return))
 }
 
-#[cfg(all(test, target_arch = "aarch64", not(target_os = "android")))]
+#[cfg(all(test, target_arch = "aarch64"))]
 mod argb_linear_over_tests {
     use super::*;
     use crate::mem::PAGE_SIZE;
@@ -1815,9 +1809,6 @@ mod argb_linear_over_tests {
             let height = 16_384 / (width * 4) + 2;
             let input = INPUT + 4092;
             let output = OUTPUT + 4080 - case as u32 * 4;
-            let size = height * width * 4;
-            let rows = samples(height, width * 4);
-            let columns = samples(width, 4);
             let mut cpu = fixture(width, height, input, output);
             let mut foreground: Vec<_> = (0..MAPPED).map(|_| random(&mut seed)).collect();
             let original: Vec<_> = (0..MAPPED).map(|_| random(&mut seed)).collect();
@@ -1835,32 +1826,95 @@ mod argb_linear_over_tests {
                 }
             }
             assert!(cpu.mem.write_raw(INPUT, &foreground));
-            let (source, destination) = ranges(input, output, size);
             for opacity in [0u32, 1, 2, 102, 191, 253, 254, 255] {
                 cpu.mem.write32(DRAW + 8, opacity).unwrap();
                 assert!(cpu.mem.write_raw(OUTPUT, &original));
                 let registers = cpu.st.r;
                 let flags = cpu.st.cpsr();
                 let vectors = cpu.st.d;
-                assert!(matches!(bitmap_draw::<false>(&mut cpu), Ok(Some(Next::Return))));
+                assert!(matches!(bitmap_draw::<ARGB_BYTES>(&mut cpu, false), Ok(Some(Next::Return))));
                 let mut expected = vec![0; MAPPED];
                 assert!(cpu.mem.read_raw(OUTPUT, &mut expected));
                 assert!(cpu.mem.write_raw(OUTPUT, &original));
-                let used = argb_linear_over::draw(
-                    &mut cpu, &source, &destination, &rows, &columns, width, opacity,
-                );
-                assert_eq!(used, (1..255).contains(&opacity));
-                if !used {
-                    assert!(matches!(bitmap_draw::<false>(&mut cpu), Ok(Some(Next::Return))));
-                }
+                let before = argb_linear_over::CALLS.with(|count| count.get());
+                // Exercise the bitmap call site, not just the vector leaf.
+                assert!(matches!(bitmap_draw::<ARGB_BYTES>(&mut cpu, true), Ok(Some(Next::Return))));
+                let used = argb_linear_over::CALLS.with(|count| count.get()) != before;
+                assert_eq!(used, (1..=255).contains(&opacity));
                 let mut actual = vec![0; MAPPED];
                 assert!(cpu.mem.read_raw(OUTPUT, &mut actual));
-                assert_eq!(expected, actual, "width={width}, opacity={opacity}");
+                assert!(expected == actual, "width={width}, opacity={opacity}, first difference={:?}",
+                    expected.iter().zip(&actual).position(|(a, b)| a != b));
                 assert_eq!((cpu.st.r, cpu.st.cpsr(), cpu.st.d), (registers, flags, vectors));
                 assert!(cpu.mem.read_raw(INPUT, &mut actual));
                 assert_eq!(actual, foreground);
+
+                // Also prove the production native dispatcher selects the packed
+                // path when the same feature as the iOS app is compiled in.
+                assert!(cpu.mem.write_raw(OUTPUT, &original));
+                let before = argb_linear_over::CALLS.with(|count| count.get());
+                assert!(matches!(call(&mut cpu, BITMAP_ARGB), Some(Next::Return)));
+                let used = argb_linear_over::CALLS.with(|count| count.get()) != before;
+                assert_eq!(used, bitmap_acceleration_enabled() && (1..=255).contains(&opacity));
+                assert!(cpu.mem.read_raw(OUTPUT, &mut actual));
+                assert!(actual == expected, "dispatcher: width={width}, opacity={opacity}");
             }
         }
+    }
+
+    #[cfg(feature = "bitmap-accel")]
+    #[test]
+    fn grayscale_dispatch_expands_luminance_without_changing_registers() {
+        let mut cpu = fixture(4, 1, INPUT, OUTPUT);
+        cpu.mem.write32(DRAW, 1).unwrap();
+        cpu.mem.write32(DRAW + 8, 255).unwrap();
+        cpu.mem.write32(DRAW + 0x40, 4).unwrap();
+        for x in 0..4 {
+            cpu.mem.write32(COLUMNS + x * 4, x << 4).unwrap();
+        }
+        assert!(cpu.mem.write_raw(INPUT, &[0, 64, 128, 255]));
+        let before = (cpu.st.r, cpu.st.cpsr(), cpu.st.d);
+        assert!(matches!(call(&mut cpu, BITMAP_GRAY), Some(Next::Return)));
+        let actual: Vec<_> = (0..4).map(|x| cpu.mem.read32(OUTPUT + x * 4).unwrap()).collect();
+        assert_eq!(actual, [0xff00_0000, 0xff40_4040, 0xff80_8080, 0xffff_ffff]);
+        assert_eq!((cpu.st.r, cpu.st.cpsr(), cpu.st.d), before);
+    }
+
+    #[cfg(feature = "bitmap-accel")]
+    #[test]
+    fn tiled_dispatch_wraps_both_axes_preserving_padding_and_declines_aliases() {
+        let mut cpu = fixture(5, 3, INPUT, OUTPUT);
+        let background = 0xff11_2233;
+        for x in 0..21 {
+            cpu.mem.write32(OUTPUT + x * 4, background).unwrap();
+        }
+        for (i, color) in [0xffff_0000, 0xffff_ffff, 0xff00_0000, 0xff00_00ff, 0, 0xff00_ff00].into_iter().enumerate() {
+            cpu.mem.write32(INPUT + i as u32 * 4, color).unwrap();
+        }
+        for (i, value) in [3, 2, INPUT, 3, 2, 1].into_iter().enumerate() {
+            cpu.mem.write32(STACK + i as u32 * 4, value).unwrap();
+        }
+        cpu.st.r[..4].copy_from_slice(&[5, 3, OUTPUT, 7]);
+        assert!(matches!(call(&mut cpu, TILED_SOURCE_OVER), Some(Next::Return)));
+        let actual: Vec<_> = (0..21).map(|x| cpu.mem.read32(OUTPUT + x * 4).unwrap()).collect();
+        assert_eq!(actual, [
+            0xff00_ff00, 0xff00_00ff, background, 0xff00_ff00, 0xff00_00ff, background, background,
+            0xff00_0000, 0xffff_0000, 0xffff_ffff, 0xff00_0000, 0xffff_0000, background, background,
+            0xff00_ff00, 0xff00_00ff, background, 0xff00_ff00, 0xff00_00ff, background, background,
+        ]);
+        assert_eq!(&cpu.st.r[..4], &[2, 0, OUTPUT + 3 * 7 * 4, 7]);
+        assert_eq!(cpu.st.r[12], 1);
+        assert!(!cpu.st.n && cpu.st.z && cpu.st.c && !cpu.st.v);
+
+        let page = cpu.mem.host_page(OUTPUT).unwrap().0;
+        assert!(cpu.mem.map_ptr(ALIAS, PAGE_SIZE as u64, RW, page as *mut u8));
+        cpu.mem.write32(STACK + 8, ALIAS).unwrap();
+        cpu.st.r[..4].copy_from_slice(&[5, 3, OUTPUT, 7]);
+        let before = (cpu.st.r, cpu.st.cpsr(), cpu.st.d);
+        assert!(call(&mut cpu, TILED_SOURCE_OVER).is_none());
+        let unchanged: Vec<_> = (0..21).map(|x| cpu.mem.read32(OUTPUT + x * 4).unwrap()).collect();
+        assert_eq!(unchanged, actual);
+        assert_eq!((cpu.st.r, cpu.st.cpsr(), cpu.st.d), before);
     }
 
     #[test]
@@ -1896,7 +1950,7 @@ mod argb_linear_over_tests {
         assert_eq!(read_back, raw);
         assert!(cpu.mem.protect(OUTPUT + PAGE_SIZE, PAGE_SIZE as u64, PROT_R as u32));
         cpu.mem.write32(DRAW + 8, 191).unwrap();
-        assert!(matches!(bitmap_draw::<false>(&mut cpu), Ok(None)));
+        assert!(matches!(bitmap_draw::<ARGB_BYTES>(&mut cpu, false), Ok(None)));
         assert!(cpu.mem.read_raw(OUTPUT, &mut read_back));
         assert_eq!(read_back, raw);
     }

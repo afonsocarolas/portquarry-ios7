@@ -237,6 +237,7 @@ pub struct Process {
     signals: [[u32; 4]; 32],
     window_server_started: bool,
     uikit_observer: Option<UIKitObserver>,
+    capturing_uikit_display: bool,
     input: Input,
     workspace_snapshot: Option<WorkspaceSnapshot>,
     springboard_uninstall: Option<SpringBoardUninstall>,
@@ -465,6 +466,7 @@ impl Process {
             signals: [[0, 0, 0, 2]; 32], // Default handler, trampoline, mask, and SA_RESTART.
             window_server_started: false,
             uikit_observer: None,
+            capturing_uikit_display: false,
             input: Input::default(),
             workspace_snapshot: workspace.then(WorkspaceSnapshot::default),
             springboard_uninstall: None,
@@ -952,6 +954,18 @@ impl Process {
         else {
             return self.take_display_frame();
         };
+        // UIKit system apps can opt into the same original display-server path as
+        // SpringBoard. Keep the observer for lifecycle/preferences callbacks, but
+        // suppress its extra bitmap rasterization while waiting for display output.
+        if !allow_surfaces && crate::uikit_output::uikit_window_server_enabled() {
+            self.capturing_uikit_display = true;
+            let result = self.run_to_display_frame(
+                limit.saturating_sub(self.cpu.executed - start),
+                deadline.saturating_duration_since(Instant::now()), stdout, stderr, trace,
+            );
+            self.capturing_uikit_display = false;
+            return result;
+        }
         let bitmap_ready = if self.capture_all_windows() {
             ALL_WINDOWS_BITMAP_READY
         } else {
@@ -1214,7 +1228,8 @@ impl Process {
                 "dyld did not map the iOS 6 window server at its expected address",
             ));
         }
-        let optimize_notes = cfg!(target_os = "android") && self.info.process_name() == b"MobileNotes";
+        let optimize_notes = cfg!(any(target_os = "android", feature = "bitmap-accel"))
+            && self.info.process_name() == b"MobileNotes";
         crate::uikit::install_compositor_routines(&mut self.cpu, optimize_notes);
         pqcpu::native::install_guest_libc(&mut self.cpu);
         if crate::guest_inflate::recognized(&self.cpu.mem) {
@@ -1581,7 +1596,9 @@ impl Process {
                         address == observer.address + crate::uikit::OBSERVER_ENTRY
                     })
                 {
-                    if self.can_capture_uikit() {
+                    if self.capturing_uikit_display {
+                        self.return_from_break(0);
+                    } else if self.can_capture_uikit() {
                         self.cpu.skip_break = true;
                     } else {
                         // Let UIKit handle queued events and finish its interaction-blocking

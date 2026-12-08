@@ -38,7 +38,8 @@ targets:
         CODE_SIGN_STYLE: Automatic
         "PQ_RUST_TARGET[sdk=iphonesimulator*]": aarch64-apple-ios-sim
         "PQ_RUST_TARGET[sdk=iphoneos*]": aarch64-apple-ios
-        "PQ_RUST_FEATURES[sdk=iphoneos*]": "--features ios-jit"
+        "PQ_RUST_FEATURES[sdk=iphoneos*]": "--features ios-jit,bitmap-accel"
+        "PQ_RUST_FEATURES[sdk=iphonesimulator*]": "--features bitmap-accel"
         OTHER_LDFLAGS:
           - "$(inherited)"
           - '"$(PROJECT_DIR)/../mobile/target/$(PQ_RUST_TARGET)/release/libportquarry_mobile.a"'

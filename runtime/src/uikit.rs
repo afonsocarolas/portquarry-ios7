@@ -80,7 +80,7 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu, optimize_notes: bool) {
     let notes_routines = [
         (0x363d4f7c, native::IMAGE_CHANNELS),
         (0x32ca3904, native::BITMAP_SOURCE_OVER),
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", feature = "bitmap-accel"))]
         (0x32ce_b8b4, native::BITMAP_GRAY),
     ];
     let notes_routines: &[_] = if optimize_notes { &notes_routines } else { &[] };
@@ -94,7 +94,7 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu, optimize_notes: bool) {
             cpu.mark(addr);
         }
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", feature = "bitmap-accel"))]
     {
         let address = 0x32ce_a24c;
         let mut signature = [0; 16];

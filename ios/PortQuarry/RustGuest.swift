@@ -117,6 +117,11 @@ final class RustGuest {
     private func run(firmware: URL, data: URL, legacyData: URL, source: Source,
                      removalRequested: @escaping (URL) -> Void) -> String? {
         var error = [CChar](repeating: 0, count: 512)
+        let bitmapAcceleration = ProcessInfo.processInfo.environment["PQ_BITMAP_ACCEL"]
+            .map { $0 != "0" }
+            ?? (UserDefaults.standard.object(forKey: "bitmapAcceleration") as? Bool ?? true)
+        pq_guest_set_bitmap_acceleration(bitmapAcceleration)
+        pq_guest_set_uikit_window_server(UserDefaults.standard.object(forKey: "uikitWindowServer") as? Bool ?? true)
         let files = FileManager.default
         if !files.fileExists(atPath: data.path), files.fileExists(atPath: legacyData.path) {
             guard pq_guest_migrate_data(firmware.path, data.path, legacyData.path, &error, error.count) else {

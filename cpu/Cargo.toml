@@ -11,6 +11,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [features]
 android-jit = ["jit"]
 jit = []
+bitmap-accel = []
 
 [profile.release]
 opt-level = 3
