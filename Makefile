@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.10
+PACKAGE_VERSION ?= 0.5.11
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20031
+ANDROID_VERSION_CODE ?= 20032
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:

@@ -84,7 +84,7 @@ make ios-simulator IOS_SIMULATOR=<UDID> \
 make ios-device-check IOS_DEVICE=<UDID>
 ```
 
-Run this on a device with the current build and firmware already installed. The Rust runtime runs fifteen scenarios covering Settings navigation, scrolling, the original keyboard, Calculator, editing in Notes, Contacts, Mail, Camera, Photos, Safari, unlocking, opening an app, and returning with Home. The imported game scenario requires an imported game. The bundled BuzzBee scenario requires at least 30 frames per second and a score of 5.
+Run this on a device with the current build and firmware already installed. The Rust runtime runs sixteen scenarios covering Settings navigation, scrolling, the original keyboard, Calculator, editing in Notes, Contacts, Mail, Camera, Photos, Safari, unlocking, opening an app, returning with Home, and resuming a suspended app. The imported game scenario requires an imported game. The bundled BuzzBee scenario requires at least 30 frames per second and a score of 5.
 
 The Rust checker collects status, key frames, and guest logs for each run under `build/ios-device-check/` by default. Run individual scenarios with a command such as `ios/scripts/device-check.sh <UDID> build/device-settings settings settings-scroll`. Set `IOS_BUNDLE_ID` if the test package uses a different bundle identifier. The Camera scenario requires camera permission.
 
@@ -103,7 +103,7 @@ On macOS, `make notes-smoke FIRMWARE_ROOT=/path/to/10A403/mount` checks persiste
 | `PQ_SCRIPT` | Script inputs in guest coordinates, such as `wait-frame:60;tap:87,366,500;capture:settings`, where `500` is the press duration in milliseconds. |
 | `PQ_CAPTURE` | Write status, screenshots, and guest logs to `Documents/Diagnostics`. |
 | `PQ_IOS_JIT=0` | Use the interpreter during a debugger-attached launch for a matched [JIT comparison](interpreter.md#arm64-jit). |
-| `PQ_BENCHMARK=1` | With `PQ_CAPTURE=1`, use fresh guest data and record OpenAL stream events. Script inputs such as `benchmark:menu;wait:30;benchmark:end` save frame timestamps and sample boundaries. |
+| `PQ_BENCHMARK=1` | With `PQ_CAPTURE=1`, use fresh guest data and record OpenAL stream events. Script inputs such as `benchmark:menu;wait:30;benchmark:end` save frame timestamps, touch and screen change times, and sample boundaries. |
 
 ```sh
 ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings \
@@ -114,7 +114,11 @@ ios/scripts/device-run.sh <UDID> 45 build/device-settings PQ_AUTORUN=settings \
 
 The app starts on the original Lock Screen. Slide to unlock, tap an icon to open an app, and press the round Home button to return to the Home Screen. BuzzBee and imported apps appear on the second page. Changes to the list refresh the guest LaunchServices cache.
 
-The Rust session forwards touches to the foreground guest. Settings, Safari, and Photos in the gear menu share the current Home Screen session, preserving its unlock state and page when you return. Rendering pauses while the host is in the background and resumes in the foreground. SpringBoard restarts when you quit and relaunch the host. [Device performance results](compatibility.md#portquarry-023-performance-retest)
+The Rust session forwards touches to the foreground guest. Settings, Safari, and Photos in the gear menu share the current Home Screen session, preserving its unlock state and page when you return. Touches are delivered while the guest is running, and moves during a drag are combined until the guest has drawn the previous one.
+
+After you press Home, the most recent app stays suspended in memory. Tapping its icon again returns to the screen you left. Opening a different app or a shortcut from the gear menu closes the suspended one, as does a low-memory warning from the host. Apps that declare `UIApplicationExitsOnSuspend` always start again. `make app-resume-smoke FIRMWARE_ROOT=…` verifies this on macOS.
+
+Rendering pauses while the host is in the background and resumes in the foreground. SpringBoard restarts when you quit and relaunch the host. [Device performance results](compatibility.md#portquarry-023-performance-retest)
 
 ## Camera
 
