@@ -18,21 +18,29 @@ struct PortQuarryApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(session)
-                .onAppear { session.start() }
+                .onAppear {
+                    session.start()
+                    UIApplication.shared.isIdleTimerDisabled = keepsScreenOn
+                    updateScenePhase(scenePhase)
+                }
         }
-        .onChange(of: keepsScreenOn, initial: true) { _, keepsScreenOn in
+        .onChange(of: keepsScreenOn) { keepsScreenOn in
             UIApplication.shared.isIdleTimerDisabled = keepsScreenOn
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            // Flush pending guest preferences before pausing in the background.
-            switch phase {
-            case .background: session.putAway()
-            case .active:
-                session.start()
-                session.takeUp()
-                IOSJIT.shared.startAutomatedRequest()
-            default: break
-            }
+        .onChange(of: scenePhase) { phase in
+            updateScenePhase(phase)
+        }
+    }
+
+    private func updateScenePhase(_ phase: ScenePhase) {
+        // Flush pending guest preferences before pausing in the background.
+        switch phase {
+        case .background: session.putAway()
+        case .active:
+            session.start()
+            session.takeUp()
+            IOSJIT.shared.startAutomatedRequest()
+        default: break
         }
     }
 }
@@ -95,53 +103,56 @@ struct ContentView: View {
             .environmentObject(session)
         }
         .onAppear { UpdateChecker.shared.check() }
-        .onChange(of: sound) { _, enabled in session.setSound(enabled) }
-        .onChange(of: session.phase) { phase in
-            guard phase == .idle else { return }
-            let environment = ProcessInfo.processInfo.environment
-            if !autorunDone {
-                // Lets automated runs open a guest without touching the screen.
-                if session.firmware == nil {
-                    // A bundled firmware unpacks itself; anything else waits for a button unless automation asks.
-                    let automatic = environment["PQ_AUTOIMPORT"] != nil ? session.firmwareArchives.first : nil
-                    if let archive = session.bundledFirmware ?? automatic {
-                        session.importFirmware(archive)
-                        return
-                    }
-                    if environment["PQ_AUTOINSTALL"] != nil, !installer.isWorking {
-                        if let package = session.firmwarePackages.first {
-                            installer.install(package: package, removeWhenDone: false)
-                        } else {
-                            installer.download()
-                        }
-                        return
-                    }
+        .onChange(of: sound) { enabled in session.setSound(enabled) }
+        .task { startIdleSession() }
+        .onChange(of: session.phase) { _ in startIdleSession() }
+    }
+
+    @MainActor private func startIdleSession() {
+        guard session.phase == .idle else { return }
+        let environment = ProcessInfo.processInfo.environment
+        if !autorunDone {
+            // Lets automated runs open a guest without touching the screen.
+            if session.firmware == nil {
+                // A bundled firmware unpacks itself; anything else waits for a button unless automation asks.
+                let automatic = environment["PQ_AUTOIMPORT"] != nil ? session.firmwareArchives.first : nil
+                if let archive = session.bundledFirmware ?? automatic {
+                    session.importFirmware(archive)
+                    return
                 }
-                autorunDone = true
-                if let script = environment["PQ_SCRIPT"] { session.runScript(script, network: network, sound: sound) }
-                switch environment["PQ_AUTORUN"] {
-                case "home": session.runHome(network: network, sound: sound)
-                case "settings": session.runSettings(network: network)
-                case "safari": session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true, url: environment["PQ_URL"])
-                case "photos": session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network)
-                case "app": if let application = session.applications.first { session.runApplication(application, network: network, sound: sound) }
-                case "buzzbee": if let game = session.includedGames.first { session.runApplication(game, network: network, sound: sound) }
-                case let other?:
-                    // system:<bundle identifier> opens any app of the firmware, for automated checks.
-                    if other.hasPrefix("system:") {
-                        let identifier = String(other.dropFirst("system:".count))
-                        session.runSystemApp(identifier, title: identifier, network: network)
+                if environment["PQ_AUTOINSTALL"] != nil, !installer.isWorking {
+                    if let package = session.firmwarePackages.first {
+                        installer.install(package: package, removeWhenDone: false)
+                    } else {
+                        installer.download()
                     }
-                default: break
+                    return
                 }
             }
-            // Once per launch, and again right after the firmware has been installed: straight to the
-            // Home screen. A guest that stops later leaves the start page, so it cannot loop.
-            let automated = environment["PQ_AUTORUN"] != nil || environment["PQ_SCRIPT"] != nil
-            if !homeStarted, !automated, session.firmware != nil, !session.hasPendingStart {
-                homeStarted = true
-                session.runHome(network: network, sound: sound)
+            autorunDone = true
+            if let script = environment["PQ_SCRIPT"] { session.runScript(script, network: network, sound: sound) }
+            switch environment["PQ_AUTORUN"] {
+            case "home": session.runHome(network: network, sound: sound)
+            case "settings": session.runSettings(network: network)
+            case "safari": session.runSystemApp("com.apple.mobilesafari", title: "Safari", network: true, url: environment["PQ_URL"])
+            case "photos": session.runSystemApp("com.apple.mobileslideshow", title: "Photos", network: network)
+            case "app": if let application = session.applications.first { session.runApplication(application, network: network, sound: sound) }
+            case "buzzbee": if let game = session.includedGames.first { session.runApplication(game, network: network, sound: sound) }
+            case let other?:
+                // system:<bundle identifier> opens any app of the firmware, for automated checks.
+                if other.hasPrefix("system:") {
+                    let identifier = String(other.dropFirst("system:".count))
+                    session.runSystemApp(identifier, title: identifier, network: network)
+                }
+            default: break
             }
+        }
+        // Once per launch, and again right after the firmware has been installed: straight to the
+        // Home screen. A guest that stops later leaves the start page, so it cannot loop.
+        let automated = environment["PQ_AUTORUN"] != nil || environment["PQ_SCRIPT"] != nil
+        if !homeStarted, !automated, session.firmware != nil, !session.hasPendingStart {
+            homeStarted = true
+            session.runHome(network: network, sound: sound)
         }
     }
 }

@@ -76,8 +76,14 @@ final class CameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             session.addInput(input)
             session.addOutput(output)
             // Portrait, as the guest holds its viewfinder.
-            if let connection = output.connection(with: .video), connection.isVideoRotationAngleSupported(90) {
-                connection.videoRotationAngle = 90
+            if let connection = output.connection(with: .video) {
+                if #available(iOS 17, *) {
+                    if connection.isVideoRotationAngleSupported(90) {
+                        connection.videoRotationAngle = 90
+                    }
+                } else if connection.isVideoOrientationSupported {
+                    connection.videoOrientation = .portrait
+                }
             }
             session.commitConfiguration()
         }

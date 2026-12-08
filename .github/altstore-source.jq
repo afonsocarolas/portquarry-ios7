@@ -18,7 +18,7 @@ def ios_version($min_os):
       version: $version,
       date: $release.published_at[0:10],
       size,
-      minOSVersion: $min_os,
+      minOSVersion: (if ($version | version_parts) >= [0, 5, 10] then "16.0" else $min_os end),
       downloadURL: .browser_download_url,
       localizedDescription: ($release | release_summary)
     };

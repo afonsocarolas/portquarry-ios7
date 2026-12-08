@@ -15,7 +15,7 @@ Choose a release on GitHub and expand **Assets** for the installers and SHA-256 
 | iPhone and iPad | Android |
 | --- | --- |
 | **[Get iOS IPA](https://github.com/atomsprout/portquarry/releases)** | **[Get Android APK](https://github.com/atomsprout/portquarry/releases)** |
-| iOS or iPadOS 17+. Sign the IPA before sideloading. | Android 7+ on arm64. Open the signed APK to install. |
+| iOS or iPadOS 16+. Sign the IPA before sideloading. | Android 7+ on arm64. Open the signed APK to install. |
 | [iOS installation steps](#iphone-and-ipad-setup) | [Android installation steps](#android-setup) |
 
 ### iPhone and iPad setup

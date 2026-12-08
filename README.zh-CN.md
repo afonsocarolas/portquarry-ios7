@@ -15,7 +15,7 @@
 | iPhone 和 iPad | Android |
 | --- | --- |
 | **[获取 iOS IPA](https://github.com/atomsprout/portquarry/releases)** | **[获取 Android APK](https://github.com/atomsprout/portquarry/releases)** |
-| iOS 或 iPadOS 17 及以上。IPA 需签名后侧载。 | Android 7 及以上的 arm64 设备。打开已签名的 APK 即可安装。 |
+| iOS 或 iPadOS 16 及以上。IPA 需签名后侧载。 | Android 7 及以上的 arm64 设备。打开已签名的 APK 即可安装。 |
 | [iOS 安装步骤](#iphone-和-ipad-安装步骤) | [Android 安装步骤](#android-安装步骤) |
 
 ### iPhone 和 iPad 安装步骤

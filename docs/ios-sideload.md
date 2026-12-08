@@ -2,7 +2,7 @@
 
 The PortQuarry IPA is unsigned and distributed through GitHub Releases. To install it, sign it with your own Apple ID using a process called sideloading. A free Apple ID works.
 
-You need an arm64 iPhone or iPad running iOS 17 or later, an Apple ID, a Mac or Windows computer, and a USB cable.
+You need an arm64 iPhone or iPad running iOS or iPadOS 16 or later, an Apple ID, a Mac or Windows computer, and a USB cable.
 
 ## Download the IPA
 
