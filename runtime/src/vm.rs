@@ -596,18 +596,14 @@ impl Vm {
                     .host_page(page as u32)
                     .is_some_and(|(_, owned)| owned)
             });
-        // The firmware's read-only image pages can be read independently. A range
-        // crossing existing shared views cannot be remapped as a snapshot, even
-        // if the source itself is read-only: another alias could still write to it.
+        // Reject a new writable mapping when it cannot share the entire source.
+        // Read-only firmware images can combine independent file-backed pages
+        // with parts of existing shared mappings.
         if spans_regions
             && !copy
+            && protection != 1
             && shared.is_none()
             && !can_share_owned_pages
-            && (protection != 1
-                || self
-                    .shared
-                    .iter()
-                    .any(|view| view.range.start < end && source < view.range.end))
         {
             return Err(1);
         }
@@ -643,10 +639,29 @@ impl Vm {
                         )?;
                         self.replace_with_view(memory, source..end, backing, 0, protection)
                     })
-            } else if memory.write_raw(target, &bytes) {
-                Ok(())
-            } else {
+            } else if !memory.write_raw(target, &bytes) {
                 Err(1)
+            } else if spans_regions && !copy && protection == 1 {
+                // Preserve existing aliases in the copied range. They may
+                // still be writable through a different virtual address.
+                let sections: Vec<_> = self
+                    .shared
+                    .iter()
+                    .filter_map(|view| {
+                        let start = source.max(view.range.start);
+                        let stop = end.min(view.range.end);
+                        (start < stop).then(|| {
+                            let target_page = target_start + start - source;
+                            let offset = view.offset + start - view.range.start;
+                            (target_page..target_page + stop - start, Rc::clone(&view.backing), offset)
+                        })
+                    })
+                    .collect();
+                sections.into_iter().try_for_each(|(range, backing, offset)| {
+                    self.replace_with_view(memory, range, backing, offset, protection)
+                })
+            } else {
+                Ok(())
             }
         };
         if let Err(error) = result {
@@ -939,27 +954,47 @@ mod tests {
         memory.write32(first_alias, 17).unwrap();
         memory.write32(second_alias, 29).unwrap();
 
-        for protection in [3, 1] {
-            assert!(memory.protect(source, PAGE, protection));
-            assert!(memory.protect(source + PAGE_SIZE, PAGE, protection));
-            let regions = memory.regions();
-            let request = [0, 2 * PAGE, 0];
-            assert_eq!(
-                vm.remap(&mut memory, request, 1, u64::from(source), false),
-                Err(1)
-            );
-            assert_eq!(memory.regions(), regions);
+        let regions = memory.regions();
+        let request = [0, 2 * PAGE, 0];
+        assert_eq!(
+            vm.remap(&mut memory, request, 1, u64::from(source), false),
+            Err(1)
+        );
+        assert_eq!(memory.regions(), regions);
 
-            let [snapshot, _, _] = vm
-                .remap(&mut memory, request, 1, u64::from(source), true)
-                .unwrap();
-            assert_eq!(memory.read32(snapshot).unwrap(), 17);
-            assert_eq!(memory.read32(snapshot + PAGE_SIZE).unwrap(), 29);
-            memory.write32(first_alias, 18).unwrap();
-            assert_eq!(memory.read32(source).unwrap(), 18);
-            assert_eq!(memory.read32(snapshot).unwrap(), 17);
-            memory.write32(first_alias, 17).unwrap();
-        }
+        let [snapshot, _, _] = vm
+            .remap(&mut memory, request, 1, u64::from(source), true)
+            .unwrap();
+        assert_eq!(memory.read32(snapshot).unwrap(), 17);
+        assert_eq!(memory.read32(snapshot + PAGE_SIZE).unwrap(), 29);
+        memory.write32(first_alias, 18).unwrap();
+        assert_eq!(memory.read32(source).unwrap(), 18);
+        assert_eq!(memory.read32(snapshot).unwrap(), 17);
+    }
+
+    #[test]
+    fn remap_keeps_the_shared_section_of_a_readonly_image_range() {
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        let source = vm.allocate(&mut memory, 3 * PAGE_SIZE, 3).unwrap();
+        let [existing_alias, _, _] = vm
+            .remap(&mut memory, [0, 2 * PAGE, 0], 1, u64::from(source), false)
+            .unwrap();
+        let shared_page = source + PAGE_SIZE;
+        let image_tail = source + 2 * PAGE_SIZE;
+        memory.write32(existing_alias + PAGE_SIZE, 17).unwrap();
+        memory.write32(image_tail, 29).unwrap();
+        assert!(memory.protect(shared_page, 2 * PAGE, 1));
+
+        let [image, protection, _] = vm
+            .remap(&mut memory, [0, 2 * PAGE, 0], 1, u64::from(shared_page), false)
+            .unwrap();
+        assert_eq!(protection, 1);
+        assert_eq!(memory.read32(image).unwrap(), 17);
+        assert_eq!(memory.read32(image + PAGE_SIZE).unwrap(), 29);
+        assert!(memory.write32(image, 0).is_err());
+        memory.write32(existing_alias + PAGE_SIZE, 18).unwrap();
+        assert_eq!(memory.read32(image).unwrap(), 18);
     }
 
     #[test]
