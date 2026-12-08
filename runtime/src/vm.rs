@@ -556,6 +556,7 @@ impl Vm {
         // existing uniform-permission restriction and reject genuine holes.
         let mut next = source;
         let mut protection = None;
+        let mut spans_regions = false;
         for (first, last, allowed) in memory.regions() {
             if u64::from(last) < next {
                 continue;
@@ -563,6 +564,7 @@ impl Vm {
             if u64::from(first) > next || protection.is_some_and(|current| current != allowed) {
                 return Err(1);
             }
+            spans_regions |= protection.is_some();
             protection = Some(allowed);
             next = u64::from(last) + 1;
             if next >= end {
@@ -573,14 +575,6 @@ impl Vm {
             return Err(1);
         }
         let protection = protection.ok_or(1u32)?;
-        let maximum = (source..end)
-            .step_by(PAGE_SIZE as usize)
-            .fold(7, |result, page| {
-                result & self.maximum.get(&(page as u32)).copied().unwrap_or(7)
-            });
-        let target = self.mach_map(memory, request, [flags, protection, maximum])?;
-        let target_start = u64::from(target);
-        // Borrowed cache mappings retain their original backing. A remap of their bytes can be read independently.
         let shared = if copy || protection & 4 != 0 {
             None
         } else {
@@ -594,6 +588,36 @@ impl Vm {
                     )
                 })
         };
+        let can_share_owned_pages = !copy
+            && protection & 4 == 0
+            && shared.is_none()
+            && (source..end).step_by(PAGE_SIZE as usize).all(|page| {
+                memory
+                    .host_page(page as u32)
+                    .is_some_and(|(_, owned)| owned)
+            });
+        // The firmware's read-only image pages can be read independently. A range
+        // crossing existing shared views cannot be remapped as a snapshot, even
+        // if the source itself is read-only: another alias could still write to it.
+        if spans_regions
+            && !copy
+            && shared.is_none()
+            && !can_share_owned_pages
+            && (protection != 1
+                || self
+                    .shared
+                    .iter()
+                    .any(|view| view.range.start < end && source < view.range.end))
+        {
+            return Err(1);
+        }
+        let maximum = (source..end)
+            .step_by(PAGE_SIZE as usize)
+            .fold(7, |result, page| {
+                result & self.maximum.get(&(page as u32)).copied().unwrap_or(7)
+            });
+        let target = self.mach_map(memory, request, [flags, protection, maximum])?;
+        let target_start = u64::from(target);
         let result = if let Some((backing, offset)) = shared {
             self.replace_with_view(
                 memory,
@@ -606,14 +630,7 @@ impl Vm {
             let mut bytes = vec![0; length as usize];
             if !memory.read_raw(from, &mut bytes) {
                 Err(1)
-            } else if !copy
-                && protection & 4 == 0
-                && (source..end).step_by(PAGE_SIZE as usize).all(|page| {
-                    memory
-                        .host_page(page as u32)
-                        .is_some_and(|(_, owned)| owned)
-                })
-            {
+            } else if can_share_owned_pages {
                 Backing::new_with_contents(&bytes)
                     .map_err(|_| 3u32)
                     .and_then(|backing| {
@@ -900,6 +917,49 @@ mod tests {
         }
         memory.write32(alias + PAGE_SIZE, 91).unwrap();
         assert_eq!(memory.read32(source + PAGE_SIZE).unwrap(), 91);
+    }
+
+    #[test]
+    fn remap_rejects_noncopy_ranges_crossing_distinct_shared_views() {
+        let mut vm = Vm::default();
+        let mut memory = Memory::new();
+        let source = vm.allocate(&mut memory, 2 * PAGE_SIZE, 3).unwrap();
+        let [first_alias, _, _] = vm
+            .remap(&mut memory, [0, PAGE, 0], 1, u64::from(source), false)
+            .unwrap();
+        let [second_alias, _, _] = vm
+            .remap(
+                &mut memory,
+                [0, PAGE, 0],
+                1,
+                u64::from(source + PAGE_SIZE),
+                false,
+            )
+            .unwrap();
+        memory.write32(first_alias, 17).unwrap();
+        memory.write32(second_alias, 29).unwrap();
+
+        for protection in [3, 1] {
+            assert!(memory.protect(source, PAGE, protection));
+            assert!(memory.protect(source + PAGE_SIZE, PAGE, protection));
+            let regions = memory.regions();
+            let request = [0, 2 * PAGE, 0];
+            assert_eq!(
+                vm.remap(&mut memory, request, 1, u64::from(source), false),
+                Err(1)
+            );
+            assert_eq!(memory.regions(), regions);
+
+            let [snapshot, _, _] = vm
+                .remap(&mut memory, request, 1, u64::from(source), true)
+                .unwrap();
+            assert_eq!(memory.read32(snapshot).unwrap(), 17);
+            assert_eq!(memory.read32(snapshot + PAGE_SIZE).unwrap(), 29);
+            memory.write32(first_alias, 18).unwrap();
+            assert_eq!(memory.read32(source).unwrap(), 18);
+            assert_eq!(memory.read32(snapshot).unwrap(), 17);
+            memory.write32(first_alias, 17).unwrap();
+        }
     }
 
     #[test]

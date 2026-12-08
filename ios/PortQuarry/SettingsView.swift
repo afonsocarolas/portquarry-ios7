@@ -107,11 +107,11 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Accelerated bitmap drawing", isOn: $bitmapAcceleration)
-                    .onChange(of: bitmapAcceleration) { _, enabled in
+                    .onChange(of: bitmapAcceleration) { enabled in
                         pq_guest_set_bitmap_acceleration(enabled)
                     }
                 Toggle("Window server rendering (experimental)", isOn: $uikitWindowServer)
-                    .onChange(of: uikitWindowServer) { _, enabled in
+                    .onChange(of: uikitWindowServer) { enabled in
                         pq_guest_set_uikit_window_server(enabled)
                     }
             } header: {
