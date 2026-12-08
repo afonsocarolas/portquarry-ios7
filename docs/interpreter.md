@@ -16,6 +16,17 @@ make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 
 `cpu/src/native.rs` implements several common QuartzCore compositing pixel loops. After checking the firmware version, the runtime registers these routines at their corresponding guest addresses. The interpreter calls the Rust implementation when it reaches one of those addresses. The original firmware drawing code still renders the guest windows and app UI. [Home Screen and frame delivery on both platforms](compatibility.md#portquarry-023-performance-retest)
 
+`drag-benchmark` drags the Home pages and the Settings list on a Mac and prints the CPU time for each frame:
+
+```sh
+cargo run --locked --release --manifest-path mobile/Cargo.toml --example drag-benchmark \
+  --features bitmap-accel,android-jit -- FIRMWARE_ROOT OUTPUT_DIRECTORY
+```
+
+- `PQ_JIT=0` turns the JIT off on a Mac, which matches a regular launch on iOS.
+- `--features bitmap-accel,android-jit,profile` also writes how often each guest instruction ran and how long each native routine took.
+- `PQ_NATIVE_CHECK=1` runs every native routine and the guest code it replaces from the same state, and compares registers, flags, and memory. The last lines count the calls that differed. This takes several minutes.
+
 ## ARM64 JIT
 
 ```sh
