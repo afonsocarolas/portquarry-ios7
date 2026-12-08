@@ -50,6 +50,11 @@ pub const IMAGE_CHANNELS: u32 = 20;
 pub const BITMAP_SOURCE_OVER: u32 = 21;
 pub const GUEST_MEMMOVE: u32 = 25;
 pub const GUEST_MEMCMP: u32 = 26;
+pub const PLANE_DISTANCES: u32 = 27;
+pub const COPY_128: u32 = 28;
+pub const EDGE_START_FIRST: u32 = 29;
+pub const EDGE_START_SECOND: u32 = 30;
+pub const WORD_FILL: u32 = 31;
 pub const TILED_SOURCE_OVER: u32 = 24;
 pub const BITMAP_RECTANGLE_FILL: u32 = 22;
 pub const BITMAP_GRAY: u32 = 23;
@@ -94,10 +99,15 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         SPAN_SOURCE_OVER => span_source_over(cpu),
         EDGE_SETUP => return edge_setup(cpu).ok().flatten(),
         EDGE_STEP => return edge_step(cpu).ok().flatten(),
+        EDGE_START_FIRST => return edge_start_first(cpu).ok().flatten(),
+        EDGE_START_SECOND => return edge_start_second(cpu).ok().flatten(),
+        PLANE_DISTANCES => return plane_distances(cpu).ok().flatten(),
+        COPY_128 => return copy_128(cpu).ok().flatten(),
+        WORD_FILL => return word_fill(cpu).ok().flatten(),
         SPAN_OFFSET => return span_offset(cpu).ok().flatten(),
         SPAN_FILL => return span_fill(cpu).ok().flatten(),
         TEXTURE_SPAN => return texture_span(cpu).ok().flatten(),
-        ROW_SETUP => return row_setup(cpu).ok().flatten(),
+        ROW_SETUP => return rows(cpu),
         ROW_END => return row_end(cpu).ok().flatten(),
         MODULATE => return modulate(cpu).ok().flatten(),
         GRAY_BILINEAR => return gray_bilinear(cpu).ok().flatten(),
@@ -133,7 +143,7 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
 }
 
 #[inline(always)]
-fn clamp(value: i32, limit: i32) -> i32 {
+pub(crate) fn clamp(value: i32, limit: i32) -> i32 {
     let low = if value <= 0 { 0 } else { value };
     if low >= limit {
         limit
@@ -143,19 +153,19 @@ fn clamp(value: i32, limit: i32) -> i32 {
 }
 
 #[inline(always)]
-fn even(word: u32) -> u32 {
+pub(crate) fn even(word: u32) -> u32 {
     word & 0x00ff_00ff
 }
 
 /// The green byte with an opaque alpha above it, as the guest packs the odd bytes of a texel.
 #[inline(always)]
-fn odd_opaque(word: u32) -> u32 {
+pub(crate) fn odd_opaque(word: u32) -> u32 {
     (word >> 8 & 0xff) | 0x00ff_0000
 }
 
 /// The green and alpha bytes of a texel, packed like the even ones.
 #[inline(always)]
-fn odd(word: u32) -> u32 {
+pub(crate) fn odd(word: u32) -> u32 {
     word >> 8 & 0x00ff_00ff
 }
 
@@ -818,20 +828,20 @@ mod argb_linear_over {
 }
 
 #[derive(Clone, Copy)]
-struct Texture {
-    base: u32,
-    stride: u32,
-    max_x: i32,
-    max_y: i32,
-    u: i32,
-    du: i32,
-    v: i32,
-    dv: i32,
+pub(crate) struct Texture {
+    pub(crate) base: u32,
+    pub(crate) stride: u32,
+    pub(crate) max_x: i32,
+    pub(crate) max_y: i32,
+    pub(crate) u: i32,
+    pub(crate) du: i32,
+    pub(crate) v: i32,
+    pub(crate) dv: i32,
 }
 
 /// The four samplers the guest has for 32-bit textures.
 #[derive(Clone, Copy)]
-enum Sampler {
+pub(crate) enum Sampler {
     /// One texel per pixel; the value is OR-ed into every texel: zero, or the opaque byte for
     /// sources without alpha.
     Nearest(u32),
@@ -854,7 +864,7 @@ impl Sampler {
 
     /// Hands `count` pixels to `put`, in order.
     #[inline(always)]
-    fn run(self, cpu: &mut Cpu, texture: Texture, count: u32, put: impl FnMut(&mut Cpu, u32, u32) -> Result<(), Fault>) -> Result<(), Fault> {
+    pub(crate) fn run(self, cpu: &mut Cpu, texture: Texture, count: u32, put: impl FnMut(&mut Cpu, u32, u32) -> Result<(), Fault>) -> Result<(), Fault> {
         match self {
             Sampler::Nearest(alpha) => nearest(cpu, texture, count, alpha, put),
             Sampler::Bilinear(opaque) => bilinear(cpu, texture, count, opaque, put),
@@ -893,7 +903,7 @@ impl Texture {
     }
 
     #[inline(always)]
-    fn row(&self, y: i32) -> u32 {
+    pub(crate) fn row(&self, y: i32) -> u32 {
         ((y >> 16) as u32).wrapping_mul(self.stride)
     }
 }
@@ -955,7 +965,7 @@ fn bilinear(cpu: &mut Cpu, t: Texture, count: u32, opaque: bool, mut put: impl F
 
 /// Premultiplied source-over of one pixel.
 #[inline(always)]
-fn source_over(below: u32, above: u32) -> u32 {
+pub(crate) fn source_over(below: u32, above: u32) -> u32 {
     let keep = 0x100u32.wrapping_sub(above >> 24);
     let low = even(below).wrapping_mul(keep) >> 8 & 0x00ff_00ff;
     let high = (below >> 8 & 0x00ff_00ff).wrapping_mul(keep) & !0x00ff_00ff;
@@ -1023,21 +1033,19 @@ fn flags_equal(cpu: &mut Cpu) {
     cpu.st.v = false;
 }
 
-/// The loop at 0x314b7762: for every value in use, the slope between two edge ends and the
-/// value where the edge crosses the centre of the scanline.
-///
-/// r4 mask, r2 and r3 the two ends, lr the slopes, r0 the values; d0 holds the reciprocal of the
-/// edge's height and d16 the distance to the scanline.
-fn edge_setup(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
-    let st = &cpu.st;
-    let (mut mask, mut end, mut start, mut slopes, mut values) = (st.r[4], st.r[2], st.r[3], st.r[14], st.r[0]);
-    let (d0, mut d1, mut d2, d16, mut d17) = (st.d[0], st.d[1], st.d[2], st.d[16], st.d[17]);
+/// For every value in use, the slope between two edge ends and the value where the edge crosses
+/// the centre of the scanline. d0 holds the reciprocal of the edge's height and d16 the distance
+/// to the scanline. The arrays are the edge's start and end, the slopes and the values; returns
+/// the addresses after them, or `None` before anything has changed.
+fn edge_values(cpu: &mut Cpu, mut mask: u32, arrays: [u32; 4]) -> Result<Option<[u32; 4]>, Fault> {
+    let (d0, mut d1, mut d2, d16, mut d17) = (cpu.st.d[0], cpu.st.d[1], cpu.st.d[2], cpu.st.d[16], cpu.st.d[17]);
     let steps = mask_steps(mask);
-    for array in [end, start, slopes, values] {
+    for array in arrays {
         if !writable(cpu, array, steps) {
             return Ok(None);
         }
     }
+    let [mut start, mut end, mut slopes, mut values] = arrays;
     loop {
         if mask & 1 != 0 {
             d1 = low(d1, cpu.mem.read32(start)?);
@@ -1050,21 +1058,153 @@ fn edge_setup(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
             d1 = crate::simd::float_pair(d1, d17, |x, y| x + y);
             cpu.mem.write32(values, d1 as u32)?;
         }
+        start = start.wrapping_add(4);
+        end = end.wrapping_add(4);
         slopes = slopes.wrapping_add(4);
         values = values.wrapping_add(4);
-        end = end.wrapping_add(4);
-        start = start.wrapping_add(4);
         mask >>= 1;
         if mask == 0 {
             break;
         }
     }
+    (cpu.st.d[1], cpu.st.d[2], cpu.st.d[17]) = (d1, d2, d17);
+    flags_equal(cpu);
+    Ok(Some([start, end, slopes, values]))
+}
+
+/// The loop at 0x314b7762, at the first pixel of a scanline: r4 mask, r3 and r2 the two ends,
+/// lr the slopes, r0 the values.
+fn edge_setup(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let r = cpu.st.r;
+    let Some([start, end, slopes, values]) = edge_values(cpu, r[4], [r[3], r[2], r[14], r[0]])? else {
+        return Ok(None);
+    };
     let st = &mut cpu.st;
     (st.r[4], st.r[5], st.r[9]) = (0, 0, 0);
     (st.r[2], st.r[3], st.r[14], st.r[0]) = (end, start, slopes, values);
-    (st.d[1], st.d[2], st.d[17]) = (d1, d2, d17);
-    flags_equal(cpu);
     Ok(Some(Next::Continue(0x314b_77ae)))
+}
+
+/// The loop at 0x314b7920, when the rasterizer takes up its first edge: r4 mask, r0 and r1 the
+/// two ends, r3 the slopes, r2 the values.
+fn edge_start_first(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let r = cpu.st.r;
+    let Some([start, end, slopes, values]) = edge_values(cpu, r[4], [r[0], r[1], r[3], r[2]])? else {
+        return Ok(None);
+    };
+    let st = &mut cpu.st;
+    (st.r[4], st.r[5], st.r[14]) = (0, 0, 0);
+    (st.r[0], st.r[1], st.r[3], st.r[2]) = (start, end, slopes, values);
+    Ok(Some(Next::Continue(0x314b_796c)))
+}
+
+/// The loop at 0x314b7a3a, the same for its second edge: r4 mask, r1 and r2 the two ends, r3 the
+/// slopes, r0 the values.
+fn edge_start_second(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let r = cpu.st.r;
+    let Some([start, end, slopes, values]) = edge_values(cpu, r[4], [r[1], r[2], r[3], r[0]])? else {
+        return Ok(None);
+    };
+    let st = &mut cpu.st;
+    (st.r[4], st.r[5], st.r[12]) = (0, 0, 0);
+    (st.r[1], st.r[2], st.r[3], st.r[0]) = (start, end, slopes, values);
+    Ok(Some(Next::Continue(0x314b_7a86)))
+}
+
+/// The loop at 0x3149fe7e of the polygon clipper: how far each vertex lies from a clip plane, and
+/// how many lie outside.
+///
+/// r4 plane (x, y and w factors at +8, +12 and +20), r1 the w of the first vertex (x and y are 12
+/// and 8 bytes before it, the vertices 64 bytes apart), r2 the distances, r3 the vertex count,
+/// r0 the running count of vertices outside.
+fn plane_distances(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let r = cpu.st.r;
+    let (plane, mut vertex, mut output, count) = (r[4], r[1], r[2], r[3]);
+    // A clipped polygon has few vertices; anything else is left to the guest code. So is an output
+    // that overlaps the input, which a second run from the start could not repeat.
+    if !(1..=64).contains(&count) || output & 3 != 0 || vertex & 3 != 0 || plane & 3 != 0 {
+        return Ok(None);
+    }
+    let outputs = output as u64..output as u64 + count as u64 * 8;
+    let vertices = (vertex as u64).saturating_sub(12)..vertex as u64 + count as u64 * 64;
+    if bitmap_overlaps(&outputs, &vertices) || bitmap_overlaps(&outputs, &(plane as u64..plane as u64 + 24)) {
+        return Ok(None);
+    }
+    let st = &cpu.st;
+    let mut words = [0; 3];
+    for (word, offset) in words.iter_mut().zip([8, 12, 20]) {
+        *word = cpu.mem.read32(plane.wrapping_add(offset))?;
+    }
+    let [px, py, pw] = words.map(|word| crate::simd::vfp_to_double(st, word));
+    let mut outside = r[0];
+    let mut last = [0; 3];
+    let (mut sum, mut flags) = (0, 0);
+    let (mut x_term, mut w_term, mut x, mut w) = (0, 0, 0, 0);
+    for _ in 0..count {
+        for (word, offset) in last.iter_mut().zip([12, 8, 0]) {
+            *word = cpu.mem.read32(vertex.wrapping_sub(offset))?;
+        }
+        let y;
+        [x, y, w] = last.map(|word| crate::simd::vfp_to_double(&cpu.st, word));
+        let y_term = crate::simd::vfp64(&cpu.st, y, py, |a, b| a * b);
+        x_term = crate::simd::vfp64(&cpu.st, x, px, |a, b| a * b);
+        w_term = crate::simd::vfp64(&cpu.st, w, pw, |a, b| a * b);
+        sum = crate::simd::vfp64(&cpu.st, x_term, y_term, |a, b| a + b);
+        sum = crate::simd::vfp64(&cpu.st, sum, w_term, |a, b| a + b);
+        flags = crate::simd::vfp_compare64(&cpu.st, sum, 0);
+        cpu.mem.write64(output, sum)?;
+        // `lt` also holds for an unordered comparison.
+        outside = outside.wrapping_add((flags >> 3 ^ flags) & 1);
+        vertex = vertex.wrapping_add(64);
+        output = output.wrapping_add(8);
+    }
+    set_fpscr_flags(cpu, flags);
+    let st = &mut cpu.st;
+    st.d[0] = low(st.d[0], last[2]);
+    st.d[1] = low(st.d[1], words[2]);
+    st.d[2] = low(st.d[2], words[0]);
+    st.d[3] = low(st.d[3], words[1]);
+    st.d[4] = low(st.d[4], last[0]);
+    st.d[5] = low(st.d[5], last[1]);
+    (st.d[16], st.d[17], st.d[18], st.d[19], st.d[20], st.d[21]) = (sum, w_term, x_term, pw, x, w);
+    (st.r[0], st.r[1], st.r[2], st.r[3]) = (outside, vertex, output, 0);
+    st.r[6] = (flags >> 3 ^ flags) & 1;
+    flags_equal(cpu);
+    Ok(Some(Next::Continue(0x3149_fee0)))
+}
+
+/// The function at 0x31410858, which copies the 128 bytes of a matrix from r1 to r0.
+fn copy_128(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let (to, from) = (cpu.st.r[0], cpu.st.r[1]);
+    if to != from {
+        // The guest copies forwards in steps of eight bytes, which shows when the two overlap.
+        if (to | from) & 3 != 0 || to.abs_diff(from) < 128 {
+            return Ok(None);
+        }
+        for offset in (0..128).step_by(8) {
+            let value = cpu.mem.read64(from.wrapping_add(offset))?;
+            cpu.mem.write64(to.wrapping_add(offset), value)?;
+            cpu.st.d[16] = value;
+        }
+        (cpu.st.r[2], cpu.st.r[3]) = (128, to.wrapping_add(120));
+    }
+    flags_equal(cpu);
+    Ok(Some(Next::Return))
+}
+
+/// The loop at 0x314b6f22: stores r0 in the words from r1 until r6, which counts up, is zero.
+fn word_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let (value, address, count) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[6].wrapping_neg());
+    if !(1..=4096).contains(&count) || address & 3 != 0 {
+        return Ok(None);
+    }
+    let end = address.wrapping_add(count * 4);
+    for offset in 0..count {
+        cpu.mem.write32(address.wrapping_add(offset * 4), value)?;
+    }
+    (cpu.st.r[1], cpu.st.r[6]) = (end, 0);
+    flags_equal(cpu);
+    Ok(Some(Next::Continue(0x314b_6f2a)))
 }
 
 /// One pass of `values[i] += slopes[i]` over the values in use.
@@ -1121,7 +1261,7 @@ fn modulate(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
 
 /// One pixel as `modulate` computes it: each channel times its channel of `color` plus one, over 256.
 #[inline(always)]
-fn tinted(pixel: u32, color: u32) -> u32 {
+pub(crate) fn tinted(pixel: u32, color: u32) -> u32 {
     let b = (pixel & 0xff).wrapping_mul(1 + (color & 0xff));
     let g = (pixel >> 8 & 0xff).wrapping_mul(1 + (color >> 8 & 0xff));
     let r = (pixel >> 16 & 0xff).wrapping_mul(1 + (color >> 16 & 0xff));
@@ -1221,6 +1361,41 @@ fn compare(cpu: &mut Cpu, a: u32, b: u32) {
 fn set_fpscr_flags(cpu: &mut Cpu, flags: u32) {
     cpu.st.fpscr = (cpu.st.fpscr & 0x0fff_ffff) | flags << 28;
 }
+
+/// The scanlines of a polygon from 0x314b7678 on. Each is set up, drawn and ended by the three
+/// routines that stand for these parts, without going back to the interpreter in between. As soon
+/// as one of them declines, or the rasterizer leaves its loop, the guest goes on from there.
+fn rows(cpu: &mut Cpu) -> Option<Next> {
+    const SETUP: u32 = 0x314b_7678;
+    let mut next = row_setup(cpu).ok().flatten()?;
+    // The check compares one part at a time.
+    if cpu.check.is_some() {
+        return Some(next);
+    }
+    loop {
+        if !matches!(next, Next::Continue(SPAN_CALL)) || cpu.stop_requested.load(Ordering::Relaxed) {
+            return Some(next);
+        }
+        // The guest's `bl` at 0x314b7808.
+        cpu.st.r[14] = ROW_END_ENTRY | 1;
+        if !matches!(span_fill(cpu), Ok(Some(Next::Return))) {
+            return Some(Next::Continue(SPAN_ENTRY));
+        }
+        match row_end(cpu) {
+            Ok(Some(Next::Continue(SETUP))) => {}
+            Ok(Some(other)) => return Some(other),
+            _ => return Some(Next::Continue(ROW_END_ENTRY)),
+        }
+        next = match row_setup(cpu) {
+            Ok(Some(next)) => next,
+            _ => return Some(Next::Continue(SETUP)),
+        };
+    }
+}
+
+const SPAN_CALL: u32 = 0x314b_7808;
+const ROW_END_ENTRY: u32 = 0x314b_780c;
+const SPAN_ENTRY: u32 = 0x314b_6990;
 
 /// One scanline of the rasterizer at 0x314b7678, up to its call of the span routine at 0x314b7808.
 ///
@@ -1443,7 +1618,7 @@ const SOURCE_OVER: u32 = 0x314b_dddc;
 /// The span routine draws at most this many pixels before it moves its interpolated values on.
 const CHUNK: u32 = 0x100;
 /// Longest span the native span routine takes: eight chunks.
-const LONGEST: usize = 0x800;
+pub(crate) const LONGEST: usize = 0x800;
 
 fn less_or_unordered(a: f32, b: f32) -> bool {
     a < b || a.is_nan() || b.is_nan()
@@ -1566,6 +1741,13 @@ fn texture_span(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
 /// and a solid colour copied into such a surface. Everything else returns `None` before
 /// anything has been written.
 fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let mut spans = cpu.spans.take().unwrap_or_else(crate::span::Spans::new);
+    let result = fill(cpu, &mut spans);
+    cpu.spans = Some(spans);
+    result
+}
+
+fn fill(cpu: &mut Cpu, spans: &mut crate::span::Spans) -> Result<Option<Next>, Fault> {
     use crate::simd::neon32;
     let (shape, x, y, count, sp) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3], cpu.st.r[13]);
     let mut stack = [0u32; 5];
@@ -1623,6 +1805,13 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         let Some((sampler, texture)) = texture_plan(cpu, image, 0, mask, plain, count, &mut value)? else {
             return Ok(None);
         };
+        // A surface drawn onto itself keeps the order of single pixels.
+        let rows = (texture.max_y >> 16) as u64 + 1;
+        let (source, target) = (u64::from(texture.base), u64::from(output));
+        let apart = target + u64::from(count) * 4 <= source || source + rows * u64::from(texture.stride) <= target;
+        if apart && spans.sample(cpu, sampler, &texture, 0, count as usize) && spans.draw(cpu, output, count as usize, None, false) {
+            return Ok(Some(Next::Return));
+        }
         sampler.run(cpu, texture, count, |cpu, index, pixel| cpu.mem.write32(output.wrapping_add(index << 2), pixel))?;
         return Ok(Some(Next::Return));
     }
@@ -1651,7 +1840,6 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     if two_filters && row_values == 0 {
         return Ok(None);
     }
-    let mut pixels = [0u32; LONGEST];
     let mut done = 0u32;
     while done < count {
         let length = (count - done).min(CHUNK);
@@ -1659,11 +1847,13 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         let Some((sampler, texture)) = texture_plan(cpu, image, 0, mask, plain, length, &mut value)? else {
             return Ok(None);
         };
-        let chunk = &mut pixels[done as usize..];
-        sampler.run(cpu, texture, length, |_, index, pixel| {
-            chunk[index as usize] = pixel;
-            Ok(())
-        })?;
+        if !spans.sample(cpu, sampler, &texture, done as usize, length as usize) {
+            let chunk = &mut spans.pixels[done as usize..];
+            sampler.run(cpu, texture, length, |_, index, pixel| {
+                chunk[index as usize] = pixel;
+                Ok(())
+            })?;
+        }
         done += length;
         if done < count {
             let distance = (length as i32 as f32).to_bits();
@@ -1720,7 +1910,10 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
             }
         }
     }
-    for pixel in &pixels[..count as usize] {
+    if spans.draw(cpu, output, count as usize, tint, blended) {
+        return Ok(Some(Next::Return));
+    }
+    for pixel in &spans.pixels[..count as usize] {
         let above = match tint {
             Some(color) => tinted(*pixel, color),
             None => *pixel,

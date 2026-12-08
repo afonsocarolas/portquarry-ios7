@@ -3,6 +3,7 @@
 use crate::inst::*;
 use crate::mem::{Fault, Memory, CODE, PAGE_SHIFT};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::Ordering::Relaxed;
 
 #[derive(Clone, Copy)]
@@ -135,6 +136,27 @@ struct Cached {
     inst: Inst,
 }
 
+/// Spreads a guest address over the hash table: the native routines are looked up thousands of
+/// times in a frame, and their addresses come from the program, not from an attacker.
+#[derive(Clone, Copy, Default)]
+pub struct AddressHasher(u64);
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u32(self.0 as u32 ^ u32::from(byte));
+        }
+    }
+
+    fn write_u32(&mut self, address: u32) {
+        self.0 = u64::from(address).wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(32);
+    }
+}
+
 pub struct Cpu {
     pub st: State,
     pub mem: Memory,
@@ -143,7 +165,7 @@ pub struct Cpu {
     pub in_it: bool,
     pub breaks: HashSet<u32>,
     /// Entry addresses of guest routines that have a native equivalent, with its number.
-    pub natives: HashMap<u32, u32>,
+    pub natives: HashMap<u32, u32, BuildHasherDefault<AddressHasher>>,
     /// Per guest page, one more than the index in `mark_bits` of its bitmap; zero for a page
     /// without a breakpoint or native routine.
     mark_slot: Vec<u16>,
@@ -168,6 +190,7 @@ pub struct Cpu {
     pub cache_misses: u64,
     /// Set while native routines are being compared with the guest code they stand for.
     pub check: Option<Box<Check>>,
+    pub(crate) spans: Option<Box<crate::span::Spans>>,
 }
 
 /// How the first core stops the second one while it changes the memory map.
@@ -190,6 +213,16 @@ pub struct Check {
     reference: bool,
     pub counts: HashMap<u32, [u64; 3]>,
     reported: u32,
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        let mut counts: Vec<_> = self.counts.iter().collect();
+        counts.sort();
+        for (id, [ran, declined, differed]) in counts {
+            eprintln!("native routine {id}: ran {ran}, declined {declined}, differed {differed}");
+        }
+    }
 }
 
 #[inline(always)]
@@ -292,7 +325,7 @@ impl Cpu {
             npc: 0,
             in_it: false,
             breaks: HashSet::new(),
-            natives: HashMap::new(),
+            natives: HashMap::default(),
             mark_slot: vec![0; 1 << (32 - PAGE_SHIFT)],
             mark_bits: Vec::new(),
             skip_break: false,
@@ -307,7 +340,8 @@ impl Cpu {
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             jit: crate::jit::Jit::default(),
             cache_misses: 0,
-            check: None,
+            check: crate::mem::LOG_WRITES.load(Relaxed).then(Box::default),
+            spans: None,
         }
     }
 
@@ -324,7 +358,7 @@ impl Cpu {
         let new_mark = PACK_JIT_CACHE_TAGS && *bits & bit == 0;
         *bits |= bit;
         if new_mark {
-            self.mem.bump_epoch();
+            self.mem.bump_epoch("mark");
         }
     }
 
@@ -564,6 +598,19 @@ impl Cpu {
         Ok(())
     }
 
+    #[inline]
+    fn call_native(&mut self, id: u32) -> Option<crate::native::Next> {
+        #[cfg(feature = "profile")]
+        {
+            let start = std::time::Instant::now();
+            let next = crate::native::call(self, id);
+            crate::profile::native(id, next.is_some(), start.elapsed());
+            return next;
+        }
+        #[cfg(not(feature = "profile"))]
+        crate::native::call(self, id)
+    }
+
     pub fn run(&mut self, budget: u64, until: u32) -> Stop {
         #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
         if self.jit.enabled() && self.link.is_null() && !self.side
@@ -616,7 +663,7 @@ impl Cpu {
                                         Ok(false) => {}
                                         Err(stop) => break stop,
                                     }
-                                } else if let Some(next) = crate::native::call(self, id) {
+                                } else if let Some(next) = self.call_native(id) {
                                     match next {
                                         crate::native::Next::Return => {
                                             let link = self.st.r[14];
@@ -663,6 +710,8 @@ impl Cpu {
                     Err(trap) => break self.trap(trap),
                 };
                 self.cache_misses += 1;
+                #[cfg(feature = "profile")]
+                crate::profile::decoded();
                 // Writes to these pages now take the slow path, which bumps the epoch.
                 self.mem.set_page_flag(pc, inst.len as u64, CODE, true);
                 let inst = specialize(inst);
@@ -712,6 +761,8 @@ impl Cpu {
                     }
                 }
             }
+            #[cfg(feature = "profile")]
+            crate::profile::instruction(pc);
             if let Err(trap) = self.step(&inst) {
                 if matches!(trap, Trap::Svc) {
                     left -= 1;

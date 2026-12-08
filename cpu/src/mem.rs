@@ -146,7 +146,9 @@ impl Memory {
         unsafe { (*self.epoch).load(Ordering::Relaxed) }
     }
 
-    pub(crate) fn bump_epoch(&self) {
+    pub(crate) fn bump_epoch(&self, _reason: &'static str) {
+        #[cfg(feature = "profile")]
+        crate::profile::flush(_reason);
         unsafe { (*self.epoch).fetch_add(1, Ordering::SeqCst) };
     }
 
@@ -384,7 +386,7 @@ impl Memory {
             }
         }
         if invalidates_code {
-            self.bump_epoch();
+            self.bump_epoch("unmap");
         }
         let (start, end) = (address as u64, address as u64 + size);
         self.split_regions(start, end);
@@ -404,7 +406,7 @@ impl Memory {
         for page in first..first + count {
             let entry = self.entry(page);
             if entry & CODE != 0 && entry & 7 != prot as usize & 7 {
-                self.bump_epoch();
+                self.bump_epoch("protect");
             }
             self.set_entry(page, fast_bits((entry & !7) | (prot as usize & 7)));
         }
@@ -481,7 +483,7 @@ impl Memory {
     pub fn invalidate_page(&mut self, page: usize) {
         let old = self.update_entry(page, |entry| if entry & CODE != 0 { fast_bits(entry & !CODE) } else { entry });
         if old & CODE != 0 {
-            self.bump_epoch();
+            self.bump_epoch("write");
         }
     }
 
@@ -660,6 +662,60 @@ impl Memory {
             return Ok(());
         }
         self.write_slow(address, &value.to_le_bytes())
+    }
+
+    /// The host addresses behind `length` bytes from `address`, page by page, if every page allows
+    /// the fast access `flag`.
+    #[inline]
+    fn fast_span(&self, address: u32, length: usize, flag: usize) -> Option<impl Iterator<Item = (*mut u8, usize)> + '_> {
+        let end = address as u64 + length as u64;
+        if length == 0 || end > 1 << 32 {
+            return None;
+        }
+        let pages = (address >> PAGE_SHIFT) as usize..=((end - 1) >> PAGE_SHIFT) as usize;
+        if !pages.clone().all(|page| self.entry(page) & flag != 0) {
+            return None;
+        }
+        Some(pages.map(move |page| {
+            let start = (address as u64).max((page as u64) << PAGE_SHIFT);
+            let stop = end.min((page as u64 + 1) << PAGE_SHIFT);
+            let pointer = (self.entry(page) & !FLAG_MASK) + (start as usize & FLAG_MASK);
+            (pointer as *mut u8, (stop - start) as usize)
+        }))
+    }
+
+    /// Reads a span of little-endian words. `false`, with `out` undefined, when a page needs the
+    /// checks of `read32`.
+    #[inline]
+    pub fn read_words(&self, address: u32, out: &mut [u32]) -> bool {
+        let Some(parts) = self.fast_span(address, out.len() * 4, FAST_R) else { return false };
+        let mut target = out.as_mut_ptr().cast::<u8>();
+        for (source, length) in parts {
+            // Each part stays inside its guest page, and the parts add up to `out`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(source, target, length);
+                target = target.add(length);
+            }
+        }
+        cfg!(target_endian = "little")
+    }
+
+    /// Writes a span of little-endian words, or nothing and returns `false` when a page needs the
+    /// checks of `write32`.
+    #[inline]
+    pub fn write_words(&mut self, address: u32, data: &[u32]) -> bool {
+        if cfg!(target_endian = "big") {
+            return false;
+        }
+        let Some(parts) = self.fast_span(address, data.len() * 4, FAST_W) else { return false };
+        let mut source = data.as_ptr().cast::<u8>();
+        for (target, length) in parts {
+            unsafe {
+                core::ptr::copy_nonoverlapping(source, target, length);
+                source = source.add(length);
+            }
+        }
+        true
     }
 
     /// Reads instruction bytes, honouring execute permission.
