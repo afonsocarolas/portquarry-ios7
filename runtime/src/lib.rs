@@ -42,6 +42,7 @@ mod shared_memory;
 mod springboard_uninstall;
 mod system_sound;
 mod threads;
+mod time_zone;
 mod touch_inbox;
 mod uikit;
 mod uikit_output;
