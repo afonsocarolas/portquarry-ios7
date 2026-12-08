@@ -568,6 +568,11 @@
       <h3 class="group-header"><span data-lang="en">JIT tested on real devices</span><span data-lang="zh">JIT 真机实测</span></h3>
       <ul class="group">
         <li class="cell"><div class="text">
+          <div class="title">iPhone XR · iOS 16.1.1</div>
+          <div class="sub" data-lang="en">Standalone PortQuarry 0.5.10 with JIT enabled through a USB debugger. Using the same Dungeon Hunter 3 save, enabling JIT cut average load time from <strong>106.2 to 48.8 seconds</strong> and raised average gameplay from <strong>37.1 to 58.3 FPS</strong>. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#iphone-xr-jit-comparison">Test details</a></div>
+          <div class="sub" data-lang="zh">独立安装 PortQuarry 0.5.10，通过 USB 调试器开启 JIT。用同一份《地牢猎手 3》存档，开启 JIT 后平均加载时间从 <strong>106.2 秒降到 48.8 秒</strong>，实战平均帧率从 <strong>37.1 升到 58.3 FPS</strong>。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#iphone-xr-jit-comparison">测试详情</a></div>
+        </div></li>
+        <li class="cell"><div class="text">
           <div class="title">iPhone 11 · iOS 26.0.1</div>
           <div class="sub" data-lang="en">Standalone PortQuarry 0.5.9 with StikDebug 3.2.2, a pairing file generated over USB, LocalDevVPN, and the bundled <code>universal.js</code>. This setup also needed StikDebug’s <strong>Settings → Behavior → Always Run Scripts</strong> option. With the same Dungeon Hunter 3 save, average load time went from <strong>90.1 s to 46.3 s</strong> and average gameplay rose from <strong>36.9 to 59.8 FPS</strong>. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">Test details</a></div>
           <div class="sub" data-lang="zh">独立安装 PortQuarry 0.5.9，使用 StikDebug 3.2.2，通过 USB 生成配对文件，再连接 LocalDevVPN 并运行内置 <code>universal.js</code>。这台设备上还需要在 StikDebug 打开 <strong>Settings → Behavior → Always Run Scripts</strong>。用同一份《地牢猎手 3》存档，平均加载时间从 <strong>90.1 秒降到 46.3 秒</strong>，实战平均帧率从 <strong>36.9 升到 59.8 FPS</strong>。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">测试详情</a></div>
@@ -578,13 +583,16 @@
           <div class="sub" data-lang="zh">独立安装开发签名版，通过 Xcode/LLDB 调试启动。《水果忍者：穿靴子的猫》测试片段的实战平均帧率从 <strong>25.3 升到 60.0 FPS</strong>。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#iphone-14-jit-comparison">测试详情</a></div>
         </div></li>
         <li class="cell"><div class="text">
+          <div class="title">iPhone 17 Pro · iOS 27.0.1</div>
+          <div class="sub" data-lang="en">Standalone PortQuarry 0.5.9 with on-device StikDebug 3.2.2 pairing, LocalDevVPN, and the bundled <code>universal.js</code>. With the same Dungeon Hunter 3 save, enabling JIT reduced average load time from <strong>56.7 to 35.7 seconds</strong> and raised average gameplay from <strong>58.2 to 60.1 FPS</strong>. The LiveContainer comparison is pending signing setup. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#iphone-17-pro-standalone-comparison">Test details</a></div>
+          <div class="sub" data-lang="zh">独立安装 PortQuarry 0.5.9，在 StikDebug 3.2.2 内完成本机配对，连接 LocalDevVPN 并运行内置 <code>universal.js</code>。用同一份《地牢猎手 3》存档，开启 JIT 后平均加载时间从 <strong>56.7 秒降到 35.7 秒</strong>，实战平均帧率从 <strong>58.2 升到 60.1 FPS</strong>。LiveContainer 对照仍需完成签名配置。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#iphone-17-pro-standalone-comparison">测试详情</a></div>
+        </div></li>
+        <li class="cell"><div class="text">
           <div class="title">Pixel 6 · Android 17</div>
           <div class="sub" data-lang="en">The official PortQuarry 0.5.9 arm64 APK used JIT automatically. Dungeon Hunter 3 reached the first playable arena in about <strong>47 seconds</strong>. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">Test details</a></div>
           <div class="sub" data-lang="zh">官方 PortQuarry 0.5.9 arm64 APK 自动使用 JIT。《地牢猎手 3》约 <strong>47 秒</strong>进入首个可操作的战斗场景。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/compatibility.md#dungeon-hunter-3-jit-comparison">测试详情</a></div>
         </div></li>
       </ul>
-      <p class="group-footer" data-lang="en">We also tested standalone installation and app launch on an iPhone 17 Pro with iOS 27.0.1. JIT performance on that device remains unverified. <a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md#troubleshooting">Installation test notes</a></p>
-      <p class="group-footer" data-lang="zh">iPhone 17 Pro（iOS 27.0.1）也做过独立安装和启动测试。这台设备的 JIT 性能还有待验证。<a href="https://github.com/atomsprout/portquarry/blob/main/docs/ios-sideload.md#troubleshooting">安装测试记录</a></p>
     </section>
 
     <div class="group-header"><span data-lang="en">Feedback</span><span data-lang="zh">反馈</span></div>

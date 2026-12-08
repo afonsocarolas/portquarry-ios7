@@ -13,6 +13,32 @@ JIT was enabled with StikDebug 3.2.2, LocalDevVPN, and StikDebug’s bundled `un
 
 On a Pixel 6 with Android 17, the official PortQuarry 0.5.9 arm64 APK used its default JIT and reached the first playable arena in 46.5 seconds. In a separate PortQuarry 0.5.8 test on the same phone, the default JIT build loaded the arena in 46.7 seconds and the interpreter-only build took 110.0 seconds. [JIT setup and diagnostics](interpreter.md#arm64-jit)
 
+### iPhone 17 Pro standalone comparison
+
+On an iPhone 17 Pro with iOS 27.0.1, we ran DH3-140 twice per mode with the same standalone development-signed PortQuarry 0.5.9 build and save. Load time was measured to the arena’s “Touch screen to continue” prompt. Gameplay FPS covered about 13.5 seconds of scripted movement in the Quarry.
+
+| Mode | Mean load time | Mean gameplay FPS |
+| --- | ---: | ---: |
+| Interpreter | 56.7 s | 58.2 |
+| JIT | 35.7 s | 60.1 |
+
+StikDebug 3.2.2 used on-device pairing, LocalDevVPN, and its bundled `universal.js`. For both JIT runs, the log confirmed that executable memory was prepared and the first compiled ARMv7 block executed. The load was about 37% shorter in this test. Long frames still occurred in the gameplay sample.
+
+LiveContainer 3.8.0 imported the app and stopped at signing setup when launched without JIT. Both LiveContainer measurements are pending. [LiveContainer signing setup](https://livecontainer.github.io/docs/faq/jit-less-mode-setup)
+
+### iPhone XR JIT comparison
+
+On an iPhone XR with iOS 16.1.1, we ran Dungeon Hunter 3 1.4.0 (DH3-140) with a standalone development-signed PortQuarry 0.5.10 (build 39) and iPhone 4 firmware 10A403. We restored and verified the same Quarry save before each run. The runs used the same offline settings and scripted joystick movement, with JIT enabled, disabled, disabled, then enabled.
+
+| Mode | Load time by run | Mean load time | Gameplay FPS by run | Mean gameplay FPS |
+| --- | ---: | ---: | ---: | ---: |
+| Interpreter | 106.4 s, 106.1 s | 106.2 s | 38.6, 35.6 | 37.1 |
+| JIT | 47.3 s, 50.3 s | 48.8 s | 58.5, 58.2 | 58.3 |
+
+Load time ended at the Quarry’s “Touch screen to continue” prompt. Gameplay FPS is the number of frames delivered to the host UI during the approximately 12-second interval between the first and last samples within the scripted movement. A USB debugger enabled JIT on iOS 16. PortQuarry’s log confirmed that the first compiled ARMv7 block executed in both JIT runs.
+
+[Per-run measurements](benchmarks/iphone-xr-dh3-0.5.10/runs.csv) · [Frame samples](benchmarks/iphone-xr-dh3-0.5.10/frame-samples.csv) · [Screenshots from all four runs](benchmarks/iphone-xr-dh3-0.5.10/)
+
 ## Gameplay checks for PortQuarry 0.5.0
 
 Eleven games reached gameplay and responded to input on iPhone 14 (iOS 17.3.1) with JIT and on Pixel 6 (Android 17) with the default JIT-enabled APK. All eleven also reached gameplay on iPhone 14 in interpreter mode. The checks covered opening games and exercising their controls.
