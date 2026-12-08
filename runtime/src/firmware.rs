@@ -270,6 +270,9 @@ impl Firmware {
                 Err(error) => return Err(error),
             }
         }
+        if let Err(error) = crate::time_zone::follow_host(&self.root, &volume) {
+            eprintln!("time zone: {error}"); // The guest still runs, with the zone it had.
+        }
         let wifi = crate::wifi_state::WifiState::mount(&volume)?;
         let brightness = crate::brightness::Brightness::mount(&volume)?;
         self.wifi = Rc::new(wifi);
@@ -621,6 +624,9 @@ impl Firmware {
                 if let Ok(relative) = path.strip_prefix(prefix) {
                     if !follow && relative.as_os_str().is_empty() && prefix != "/private/var" {
                         break; // Preserve lstat and readlink on the firmware's /var and /tmp aliases.
+                    }
+                    if let Some(zone) = (follow && prefix != "/tmp").then(|| crate::time_zone::link_target(&data.root, relative)).flatten() {
+                        return resolve(&self.root, &zone, true);
                     }
                     let mount = if prefix == "/tmp" { "/tmp" } else { "/" };
                     return resolve(&data.root, &Path::new(mount).join(relative), follow);
