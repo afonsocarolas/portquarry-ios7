@@ -910,8 +910,21 @@ impl Process {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or_else(|| io::Error::other("display timeout exceeds the host clock range"))?;
-        self.mach.capture_display(true);
         self.gles.capture();
+        self.run_to_composited_frame(instruction_limit, deadline, stdout, stderr, trace)
+    }
+
+    /// Stops at the next display frame without starting to read back the guest's OpenGL layers.
+    /// An OpenGL layer such as the map in Maps would otherwise replace the controls around it.
+    fn run_to_composited_frame(
+        &mut self,
+        instruction_limit: u64,
+        deadline: Instant,
+        stdout: &mut dyn Write,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<DisplayFrame> {
+        self.mach.capture_display(true);
         match self.run_until(
             instruction_limit,
             stdout,
@@ -1012,9 +1025,8 @@ impl Process {
         // suppress its extra bitmap rasterization while waiting for display output.
         if !allow_surfaces && crate::uikit_output::uikit_window_server_enabled() {
             self.capturing_uikit_display = true;
-            let result = self.run_to_display_frame(
-                limit.saturating_sub(self.cpu.executed - start),
-                deadline.saturating_duration_since(Instant::now()), stdout, stderr, trace,
+            let result = self.run_to_composited_frame(
+                limit.saturating_sub(self.cpu.executed - start), deadline, stdout, stderr, trace,
             );
             self.capturing_uikit_display = false;
             return result;
