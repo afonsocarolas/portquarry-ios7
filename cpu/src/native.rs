@@ -133,7 +133,7 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
 }
 
 #[inline(always)]
-fn clamp(value: i32, limit: i32) -> i32 {
+pub(crate) fn clamp(value: i32, limit: i32) -> i32 {
     let low = if value <= 0 { 0 } else { value };
     if low >= limit {
         limit
@@ -143,19 +143,19 @@ fn clamp(value: i32, limit: i32) -> i32 {
 }
 
 #[inline(always)]
-fn even(word: u32) -> u32 {
+pub(crate) fn even(word: u32) -> u32 {
     word & 0x00ff_00ff
 }
 
 /// The green byte with an opaque alpha above it, as the guest packs the odd bytes of a texel.
 #[inline(always)]
-fn odd_opaque(word: u32) -> u32 {
+pub(crate) fn odd_opaque(word: u32) -> u32 {
     (word >> 8 & 0xff) | 0x00ff_0000
 }
 
 /// The green and alpha bytes of a texel, packed like the even ones.
 #[inline(always)]
-fn odd(word: u32) -> u32 {
+pub(crate) fn odd(word: u32) -> u32 {
     word >> 8 & 0x00ff_00ff
 }
 
@@ -818,20 +818,20 @@ mod argb_linear_over {
 }
 
 #[derive(Clone, Copy)]
-struct Texture {
-    base: u32,
-    stride: u32,
-    max_x: i32,
-    max_y: i32,
-    u: i32,
-    du: i32,
-    v: i32,
-    dv: i32,
+pub(crate) struct Texture {
+    pub(crate) base: u32,
+    pub(crate) stride: u32,
+    pub(crate) max_x: i32,
+    pub(crate) max_y: i32,
+    pub(crate) u: i32,
+    pub(crate) du: i32,
+    pub(crate) v: i32,
+    pub(crate) dv: i32,
 }
 
 /// The four samplers the guest has for 32-bit textures.
 #[derive(Clone, Copy)]
-enum Sampler {
+pub(crate) enum Sampler {
     /// One texel per pixel; the value is OR-ed into every texel: zero, or the opaque byte for
     /// sources without alpha.
     Nearest(u32),
@@ -854,7 +854,7 @@ impl Sampler {
 
     /// Hands `count` pixels to `put`, in order.
     #[inline(always)]
-    fn run(self, cpu: &mut Cpu, texture: Texture, count: u32, put: impl FnMut(&mut Cpu, u32, u32) -> Result<(), Fault>) -> Result<(), Fault> {
+    pub(crate) fn run(self, cpu: &mut Cpu, texture: Texture, count: u32, put: impl FnMut(&mut Cpu, u32, u32) -> Result<(), Fault>) -> Result<(), Fault> {
         match self {
             Sampler::Nearest(alpha) => nearest(cpu, texture, count, alpha, put),
             Sampler::Bilinear(opaque) => bilinear(cpu, texture, count, opaque, put),
@@ -893,7 +893,7 @@ impl Texture {
     }
 
     #[inline(always)]
-    fn row(&self, y: i32) -> u32 {
+    pub(crate) fn row(&self, y: i32) -> u32 {
         ((y >> 16) as u32).wrapping_mul(self.stride)
     }
 }
@@ -955,7 +955,7 @@ fn bilinear(cpu: &mut Cpu, t: Texture, count: u32, opaque: bool, mut put: impl F
 
 /// Premultiplied source-over of one pixel.
 #[inline(always)]
-fn source_over(below: u32, above: u32) -> u32 {
+pub(crate) fn source_over(below: u32, above: u32) -> u32 {
     let keep = 0x100u32.wrapping_sub(above >> 24);
     let low = even(below).wrapping_mul(keep) >> 8 & 0x00ff_00ff;
     let high = (below >> 8 & 0x00ff_00ff).wrapping_mul(keep) & !0x00ff_00ff;
@@ -1121,7 +1121,7 @@ fn modulate(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
 
 /// One pixel as `modulate` computes it: each channel times its channel of `color` plus one, over 256.
 #[inline(always)]
-fn tinted(pixel: u32, color: u32) -> u32 {
+pub(crate) fn tinted(pixel: u32, color: u32) -> u32 {
     let b = (pixel & 0xff).wrapping_mul(1 + (color & 0xff));
     let g = (pixel >> 8 & 0xff).wrapping_mul(1 + (color >> 8 & 0xff));
     let r = (pixel >> 16 & 0xff).wrapping_mul(1 + (color >> 16 & 0xff));
@@ -1443,7 +1443,7 @@ const SOURCE_OVER: u32 = 0x314b_dddc;
 /// The span routine draws at most this many pixels before it moves its interpolated values on.
 const CHUNK: u32 = 0x100;
 /// Longest span the native span routine takes: eight chunks.
-const LONGEST: usize = 0x800;
+pub(crate) const LONGEST: usize = 0x800;
 
 fn less_or_unordered(a: f32, b: f32) -> bool {
     a < b || a.is_nan() || b.is_nan()
@@ -1566,6 +1566,13 @@ fn texture_span(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
 /// and a solid colour copied into such a surface. Everything else returns `None` before
 /// anything has been written.
 fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let mut spans = cpu.spans.take().unwrap_or_else(crate::span::Spans::new);
+    let result = fill(cpu, &mut spans);
+    cpu.spans = Some(spans);
+    result
+}
+
+fn fill(cpu: &mut Cpu, spans: &mut crate::span::Spans) -> Result<Option<Next>, Fault> {
     use crate::simd::neon32;
     let (shape, x, y, count, sp) = (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3], cpu.st.r[13]);
     let mut stack = [0u32; 5];
@@ -1623,6 +1630,13 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         let Some((sampler, texture)) = texture_plan(cpu, image, 0, mask, plain, count, &mut value)? else {
             return Ok(None);
         };
+        // A surface drawn onto itself keeps the order of single pixels.
+        let rows = (texture.max_y >> 16) as u64 + 1;
+        let (source, target) = (u64::from(texture.base), u64::from(output));
+        let apart = target + u64::from(count) * 4 <= source || source + rows * u64::from(texture.stride) <= target;
+        if apart && spans.sample(cpu, sampler, &texture, 0, count as usize) && spans.draw(cpu, output, count as usize, None, false) {
+            return Ok(Some(Next::Return));
+        }
         sampler.run(cpu, texture, count, |cpu, index, pixel| cpu.mem.write32(output.wrapping_add(index << 2), pixel))?;
         return Ok(Some(Next::Return));
     }
@@ -1651,7 +1665,6 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     if two_filters && row_values == 0 {
         return Ok(None);
     }
-    let mut pixels = [0u32; LONGEST];
     let mut done = 0u32;
     while done < count {
         let length = (count - done).min(CHUNK);
@@ -1659,11 +1672,13 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         let Some((sampler, texture)) = texture_plan(cpu, image, 0, mask, plain, length, &mut value)? else {
             return Ok(None);
         };
-        let chunk = &mut pixels[done as usize..];
-        sampler.run(cpu, texture, length, |_, index, pixel| {
-            chunk[index as usize] = pixel;
-            Ok(())
-        })?;
+        if !spans.sample(cpu, sampler, &texture, done as usize, length as usize) {
+            let chunk = &mut spans.pixels[done as usize..];
+            sampler.run(cpu, texture, length, |_, index, pixel| {
+                chunk[index as usize] = pixel;
+                Ok(())
+            })?;
+        }
         done += length;
         if done < count {
             let distance = (length as i32 as f32).to_bits();
@@ -1720,7 +1735,10 @@ fn span_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
             }
         }
     }
-    for pixel in &pixels[..count as usize] {
+    if spans.draw(cpu, output, count as usize, tint, blended) {
+        return Ok(Some(Next::Return));
+    }
+    for pixel in &spans.pixels[..count as usize] {
         let above = match tint {
             Some(color) => tinted(*pixel, color),
             None => *pixel,

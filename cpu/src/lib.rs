@@ -8,7 +8,10 @@ pub mod inst;
 mod jit;
 pub mod mem;
 pub mod native;
+#[cfg(feature = "profile")]
+pub mod profile;
 mod rectangle_fill;
+mod span;
 pub mod simd;
 pub mod thumb;
 

@@ -12,6 +12,8 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 android-jit = ["jit"]
 jit = []
 bitmap-accel = []
+# Counts guest instructions by address for finding code worth a native routine.
+profile = []
 
 [profile.release]
 opt-level = 3

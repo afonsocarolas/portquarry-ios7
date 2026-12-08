@@ -1,0 +1,64 @@
+//! Counts interpreted guest instructions by address and times the native routines.
+//! Only in builds with the `profile` feature.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::time::Duration;
+
+const PAGE: usize = 12;
+
+#[derive(Default)]
+struct Profile {
+    on: bool,
+    /// One counter per two bytes of every guest page that ran.
+    pages: Vec<Option<Box<[u32; 1 << (PAGE - 1)]>>>,
+    natives: BTreeMap<u32, (u64, u64, Duration)>,
+}
+
+thread_local! {
+    static PROFILE: RefCell<Profile> = RefCell::default();
+}
+
+/// Starts counting on this thread from zero.
+pub fn start() {
+    PROFILE.with_borrow_mut(|profile| {
+        *profile = Profile { on: true, ..Profile::default() };
+        profile.pages.resize_with(1 << (32 - PAGE), || None);
+    });
+}
+
+#[inline]
+pub(crate) fn instruction(pc: u32) {
+    PROFILE.with_borrow_mut(|profile| {
+        if profile.on {
+            let page = profile.pages[(pc >> PAGE) as usize].get_or_insert_with(|| Box::new([0; 1 << (PAGE - 1)]));
+            page[(pc as usize & ((1 << PAGE) - 1)) >> 1] += 1;
+        }
+    });
+}
+
+pub(crate) fn native(id: u32, completed: bool, time: Duration) {
+    PROFILE.with_borrow_mut(|profile| {
+        if profile.on {
+            let entry = profile.natives.entry(id).or_default();
+            entry.0 += 1;
+            entry.1 += u64::from(!completed);
+            entry.2 += time;
+        }
+    });
+}
+
+/// Stops and writes `pc <address> <count>` and `native <id> <calls> <declined> <microseconds>` lines.
+pub fn finish(output: &mut dyn Write) -> io::Result<()> {
+    let profile = PROFILE.take();
+    for (number, page) in profile.pages.iter().enumerate() {
+        for (index, count) in page.iter().flat_map(|page| page.iter().enumerate()).filter(|(_, &count)| count != 0) {
+            writeln!(output, "pc {:08x} {count}", (number << PAGE) + index * 2)?;
+        }
+    }
+    for (id, (calls, declined, time)) in profile.natives {
+        writeln!(output, "native {id} {calls} {declined} {}", time.as_micros())?;
+    }
+    Ok(())
+}

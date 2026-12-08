@@ -58,6 +58,10 @@ pub use input::TouchPhase;
 pub use launch_services::prepare_launch_services;
 pub use photos::start_photo_daemon;
 pub use process::{DisplayFrame, Process};
+#[cfg(feature = "profile")]
+pub use pqcpu::profile;
+/// Compares every native drawing routine with the guest code it stands for, in guests started later.
+pub fn check_native_routines() { pqcpu::mem::LOG_WRITES.store(true, std::sync::atomic::Ordering::Relaxed); }
 pub use pqcpu::native::{bitmap_acceleration_enabled, set_bitmap_acceleration};
 pub use touch_inbox::TouchInbox;
 pub use uikit_output::{set_uikit_window_server, uikit_window_server_enabled};

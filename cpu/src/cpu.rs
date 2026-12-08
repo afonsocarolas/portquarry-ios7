@@ -168,6 +168,7 @@ pub struct Cpu {
     pub cache_misses: u64,
     /// Set while native routines are being compared with the guest code they stand for.
     pub check: Option<Box<Check>>,
+    pub(crate) spans: Option<Box<crate::span::Spans>>,
 }
 
 /// How the first core stops the second one while it changes the memory map.
@@ -190,6 +191,16 @@ pub struct Check {
     reference: bool,
     pub counts: HashMap<u32, [u64; 3]>,
     reported: u32,
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        let mut counts: Vec<_> = self.counts.iter().collect();
+        counts.sort();
+        for (id, [ran, declined, differed]) in counts {
+            eprintln!("native routine {id}: ran {ran}, declined {declined}, differed {differed}");
+        }
+    }
 }
 
 #[inline(always)]
@@ -307,7 +318,8 @@ impl Cpu {
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             jit: crate::jit::Jit::default(),
             cache_misses: 0,
-            check: None,
+            check: crate::mem::LOG_WRITES.load(Relaxed).then(Box::default),
+            spans: None,
         }
     }
 
@@ -564,6 +576,19 @@ impl Cpu {
         Ok(())
     }
 
+    #[inline]
+    fn call_native(&mut self, id: u32) -> Option<crate::native::Next> {
+        #[cfg(feature = "profile")]
+        {
+            let start = std::time::Instant::now();
+            let next = crate::native::call(self, id);
+            crate::profile::native(id, next.is_some(), start.elapsed());
+            return next;
+        }
+        #[cfg(not(feature = "profile"))]
+        crate::native::call(self, id)
+    }
+
     pub fn run(&mut self, budget: u64, until: u32) -> Stop {
         #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
         if self.jit.enabled() && self.link.is_null() && !self.side
@@ -616,7 +641,7 @@ impl Cpu {
                                         Ok(false) => {}
                                         Err(stop) => break stop,
                                     }
-                                } else if let Some(next) = crate::native::call(self, id) {
+                                } else if let Some(next) = self.call_native(id) {
                                     match next {
                                         crate::native::Next::Return => {
                                             let link = self.st.r[14];
@@ -712,6 +737,8 @@ impl Cpu {
                     }
                 }
             }
+            #[cfg(feature = "profile")]
+            crate::profile::instruction(pc);
             if let Err(trap) = self.step(&inst) {
                 if matches!(trap, Trap::Svc) {
                     left -= 1;
