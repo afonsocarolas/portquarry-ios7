@@ -14,6 +14,8 @@ struct Profile {
     /// One counter per two bytes of every guest page that ran.
     pages: Vec<Option<Box<[u32; 1 << (PAGE - 1)]>>>,
     natives: BTreeMap<u32, (u64, u64, Duration)>,
+    decoded: u64,
+    flushes: BTreeMap<&'static str, u64>,
 }
 
 thread_local! {
@@ -38,6 +40,15 @@ pub(crate) fn instruction(pc: u32) {
     });
 }
 
+pub(crate) fn decoded() {
+    PROFILE.with_borrow_mut(|profile| profile.decoded += 1);
+}
+
+/// All decoded instructions were dropped, and why.
+pub(crate) fn flush(reason: &'static str) {
+    PROFILE.with_borrow_mut(|profile| *profile.flushes.entry(reason).or_default() += 1);
+}
+
 pub(crate) fn native(id: u32, completed: bool, time: Duration) {
     PROFILE.with_borrow_mut(|profile| {
         if profile.on {
@@ -49,7 +60,8 @@ pub(crate) fn native(id: u32, completed: bool, time: Duration) {
     });
 }
 
-/// Stops and writes `pc <address> <count>` and `native <id> <calls> <declined> <microseconds>` lines.
+/// Stops and writes `pc <address> <count>` and `native <id> <calls> <declined> <microseconds>` lines,
+/// then how often instructions were decoded again and the decoded ones dropped.
 pub fn finish(output: &mut dyn Write) -> io::Result<()> {
     let profile = PROFILE.take();
     for (number, page) in profile.pages.iter().enumerate() {
@@ -59,6 +71,10 @@ pub fn finish(output: &mut dyn Write) -> io::Result<()> {
     }
     for (id, (calls, declined, time)) in profile.natives {
         writeln!(output, "native {id} {calls} {declined} {}", time.as_micros())?;
+    }
+    writeln!(output, "decoded {}", profile.decoded)?;
+    for (reason, count) in profile.flushes {
+        writeln!(output, "flush {reason} {count}")?;
     }
     Ok(())
 }

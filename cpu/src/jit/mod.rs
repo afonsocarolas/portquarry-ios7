@@ -116,6 +116,14 @@ impl Jit {
         if !ios::available() {
             return false;
         }
+        // A Mac can run the interpreter of the iOS build, which includes an unused JIT.
+        #[cfg(target_os = "macos")]
+        {
+            static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *OFF.get_or_init(|| std::env::var_os("PQ_JIT").is_some_and(|value| value == "0")) {
+                return false;
+            }
+        }
         !self.disabled
     }
 

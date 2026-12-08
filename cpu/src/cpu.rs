@@ -336,7 +336,7 @@ impl Cpu {
         let new_mark = PACK_JIT_CACHE_TAGS && *bits & bit == 0;
         *bits |= bit;
         if new_mark {
-            self.mem.bump_epoch();
+            self.mem.bump_epoch("mark");
         }
     }
 
@@ -688,6 +688,8 @@ impl Cpu {
                     Err(trap) => break self.trap(trap),
                 };
                 self.cache_misses += 1;
+                #[cfg(feature = "profile")]
+                crate::profile::decoded();
                 // Writes to these pages now take the slow path, which bumps the epoch.
                 self.mem.set_page_flag(pc, inst.len as u64, CODE, true);
                 let inst = specialize(inst);

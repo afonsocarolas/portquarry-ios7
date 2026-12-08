@@ -146,7 +146,9 @@ impl Memory {
         unsafe { (*self.epoch).load(Ordering::Relaxed) }
     }
 
-    pub(crate) fn bump_epoch(&self) {
+    pub(crate) fn bump_epoch(&self, _reason: &'static str) {
+        #[cfg(feature = "profile")]
+        crate::profile::flush(_reason);
         unsafe { (*self.epoch).fetch_add(1, Ordering::SeqCst) };
     }
 
@@ -384,7 +386,7 @@ impl Memory {
             }
         }
         if invalidates_code {
-            self.bump_epoch();
+            self.bump_epoch("unmap");
         }
         let (start, end) = (address as u64, address as u64 + size);
         self.split_regions(start, end);
@@ -404,7 +406,7 @@ impl Memory {
         for page in first..first + count {
             let entry = self.entry(page);
             if entry & CODE != 0 && entry & 7 != prot as usize & 7 {
-                self.bump_epoch();
+                self.bump_epoch("protect");
             }
             self.set_entry(page, fast_bits((entry & !7) | (prot as usize & 7)));
         }
@@ -481,7 +483,7 @@ impl Memory {
     pub fn invalidate_page(&mut self, page: usize) {
         let old = self.update_entry(page, |entry| if entry & CODE != 0 { fast_bits(entry & !CODE) } else { entry });
         if old & CODE != 0 {
-            self.bump_epoch();
+            self.bump_epoch("write");
         }
     }
 
