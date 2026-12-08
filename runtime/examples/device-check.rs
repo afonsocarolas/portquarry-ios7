@@ -37,6 +37,7 @@ enum Evidence {
     Home,
     SettingsHandoff,
     ShortcutHandoff,
+    Resume,
     Camera,
     Game { autoplay: bool },
 }
@@ -161,6 +162,21 @@ const SCENARIOS: &[Scenario] = &[
             "capture:home;tap:274,326,100;wait-colors:reopen,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;capture:next"
         ),
         evidence: Evidence::SettingsHandoff,
+    },
+    Scenario {
+        name: "app-resume",
+        autorun: "home",
+        phase: "iOS 6",
+        steps: concat!(
+            "wait-frame:25;wait:4;swipe:50,430,245,430,400;",
+            "wait-colors:initial-home,20,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;wait:2;",
+            "tap:274,326,100;wait-colors:settings,20,278,86,ffffff,12,118,193,000000,28,425,370,f7f7f7,12;wait:3;",
+            "swipe:160,399,160,222;wait:3;capture:before;",
+            "home;wait-colors:home,12,85,120,e1eaf2,24,378,127,c8810e,35,435,104,f6e35e,35;wait:2;",
+            "tap:274,326,100;wait:2;capture:resumed;away;wait:3;back;wait:2;",
+            "swipe:160,222,160,399;wait:3;capture:after"
+        ),
+        evidence: Evidence::Resume,
     },
     Scenario {
         name: "game",
@@ -592,6 +608,18 @@ fn verify_scenario(
             require(
                 !next.has_springboard() && settings.difference(&next, 60..920) < 0.12,
                 "the first tap after Home did not reopen Settings",
+            )?;
+        }
+        Evidence::Resume => {
+            let before = take("before")?;
+            let resumed = take("resumed")?;
+            require(
+                !resumed.has_springboard() && before.difference(&resumed, 130..950) < 0.02,
+                "Settings did not come back at its scroll position",
+            )?;
+            require(
+                resumed.difference(&take("after")?, 130..950) > 0.018,
+                "the resumed app did not take touches",
             )?;
         }
         Evidence::Camera => {

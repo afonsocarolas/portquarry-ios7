@@ -4,6 +4,11 @@ import ImageIO
 import UIKit
 import UniformTypeIdentifiers
 
+/// Where the guest's frames are shown.
+protocol GuestDisplay: AnyObject {
+    func show(_ frame: CGImage?)
+}
+
 /// Owns the guest session and the display and input it shares with the host app.
 final class GuestSession: ObservableObject {
     static let shared = GuestSession()
@@ -18,7 +23,17 @@ final class GuestSession: ObservableObject {
     }
 
     @Published private(set) var phase: Phase = .starting
-    @Published private(set) var image: CGImage?
+    /// Frames go to `display` directly. Publishing each one would rebuild the views around it.
+    private(set) var image: CGImage? {
+        didSet {
+            display?.show(image)
+            if showsGuest != (image != nil) { showsGuest = image != nil }
+        }
+    }
+    @Published private(set) var showsGuest = false
+    weak var display: GuestDisplay? {
+        didSet { display?.show(image) }
+    }
     @Published private(set) var framesPerSecond = 0
     @Published private(set) var jitActive = false
     @Published private(set) var firmware: URL?
@@ -46,6 +61,10 @@ final class GuestSession: ObservableObject {
     private var benchmarkMarks: [String: Double] = [:]
     private var benchmarkFrames: [Double] = []
     private var recordingBenchmark = false
+    /// Scripted touches and the frames that changed the picture, in system uptime, to measure how the screen follows a drag.
+    private var benchmarkTouches: [[Double]] = []
+    private var benchmarkChanges: [Double] = []
+    private var lastFingerprint: UInt64 = 0
 
     let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -103,6 +122,10 @@ final class GuestSession: ObservableObject {
         try? FileManager.default.createDirectory(at: documents.appendingPathComponent("Apps"), withIntermediateDirectories: true)
         refreshFirmware()
         setenv("TMPDIR", NSTemporaryDirectory(), 1)
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.rustGuest?.releaseMemory()
+        }
         IOSJIT.shared.startDiagnostics(in: diagnosticsDirectory)
         IOSJIT.shared.refresh()
         // No guest is running yet. Clear bundles left by a terminated session.
@@ -238,7 +261,7 @@ final class GuestSession: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             var marked = ProcessInfo.processInfo.systemUptime
             let touch = { (phase: String, x: Int, y: Int) in
-                DispatchQueue.main.sync { self.touch(phase, x: x, y: y) }
+                DispatchQueue.main.sync { self.touch(phase, x: CGFloat(x), y: CGFloat(y)) }
             }
             for step in script.split(separator: ";") {
                 let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
@@ -254,7 +277,8 @@ final class GuestSession: ObservableObject {
                         self.benchmarkMarks[label] = Date().timeIntervalSince1970
                         self.recordingBenchmark = label != "end"
                         if label == "end" {
-                            let result: [String: Any] = ["marks": self.benchmarkMarks, "frames": self.benchmarkFrames]
+                            let result: [String: Any] = ["marks": self.benchmarkMarks, "frames": self.benchmarkFrames,
+                                                         "touches": self.benchmarkTouches, "changes": self.benchmarkChanges]
                             do {
                                 let data = try JSONSerialization.data(withJSONObject: result)
                                 try data.write(to: self.diagnosticsDirectory.appendingPathComponent("benchmark.json"), options: .atomic)
@@ -679,8 +703,25 @@ final class GuestSession: ObservableObject {
         }
     }
 
-    func touch(_ phase: String, x: Int, y: Int, at eventTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func touch(_ phase: String, x: CGFloat, y: CGFloat, at eventTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        if recordingBenchmark {
+            let codes: [String: Double] = ["down": 1, "move": 2, "up": 6, "cancel": 8]
+            benchmarkTouches.append([eventTime, codes[phase] ?? 0, Double(x), Double(y)])
+        }
         rustGuest?.touch(phase, x: x, y: y, at: eventTime)
+    }
+
+    /// Samples the picture below the status bar, whose clock changes by itself.
+    private static func fingerprint(_ frame: CGImage) -> UInt64 {
+        guard let data = frame.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return 0 }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for y in stride(from: frame.height / 16, to: frame.height, by: 3) {
+            let row = UnsafeRawPointer(bytes + y * frame.bytesPerRow).assumingMemoryBound(to: UInt32.self)
+            for x in stride(from: y % 5, to: frame.width, by: 5) {
+                hash = (hash ^ UInt64(row[x])) &* 0x100_0000_01b3
+            }
+        }
+        return hash
     }
 
     func returnHome() {
@@ -716,6 +757,11 @@ final class GuestSession: ObservableObject {
             self.image = latest.image
             if self.recordingBenchmark {
                 self.benchmarkFrames.append(Date().timeIntervalSince1970)
+                let fingerprint = Self.fingerprint(latest.image)
+                if fingerprint != self.lastFingerprint {
+                    self.lastFingerprint = fingerprint
+                    self.benchmarkChanges.append(ProcessInfo.processInfo.systemUptime)
+                }
             }
             self.frameCount += 1
             self.totalFrames += 1

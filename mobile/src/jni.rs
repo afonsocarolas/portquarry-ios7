@@ -2,7 +2,7 @@ use crate::{install_firmware, ipsw, GuestSession, InstallStage};
 use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
-use portquarry_runtime::{TouchPhase, CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
+use portquarry_runtime::{CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, CString};
 use std::fs::File;
@@ -114,6 +114,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenHome(
             &[PathBuf::from(archive)],
             network != 0,
         )?;
+        crate::host_touch::connect(Some(guest.touch_inbox()));
         SESSION.with(|session| session.replace(Some(guest)));
         Ok(())
     })();
@@ -149,6 +150,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenApplicati
             Path::new(&data),
             network != 0,
         )?;
+        crate::host_touch::connect(Some(guest.touch_inbox()));
         SESSION.with(|session| session.replace(Some(guest)));
         Ok(true)
     })();
@@ -187,6 +189,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOpenSystemApp
             network != 0,
             url.as_deref(),
         )?;
+        crate::host_touch::connect(Some(guest.touch_inbox()));
         SESSION.with(|session| session.replace(Some(guest)));
         Ok(())
     })();
@@ -265,18 +268,7 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTouch(
     y: jfloat,
     age_millis: jlong,
 ) {
-    let phase = match phase {
-        1 => TouchPhase::Down,
-        2 => TouchPhase::Move,
-        6 => TouchPhase::Up,
-        8 => TouchPhase::Cancel,
-        _ => return,
-    };
-    SESSION.with(|session| {
-        if let Some(guest) = session.borrow_mut().as_mut() {
-            guest.touch_with_age(phase, x, y, Duration::from_millis(age_millis.max(0) as u64));
-        }
-    });
+    crate::host_touch::post(phase as u32, x, y, Duration::from_millis(age_millis.max(0) as u64));
 }
 
 #[no_mangle]
@@ -474,7 +466,17 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeSetForeground
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeReleaseSuspended(_: JNIEnv, _: JClass) {
+    SESSION.with(|session| {
+        if let Some(guest) = session.borrow_mut().as_mut() {
+            guest.release_suspended();
+        }
+    });
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeClose(_: JNIEnv, _: JClass) {
+    crate::host_touch::connect(None);
     SESSION.with(|session| {
         if let Some(mut guest) = session.take() {
             guest.set_foreground(false);

@@ -456,22 +456,16 @@ struct ScreenView: View {
                 let size = CGSize(width: guestSize.width * scale, height: guestSize.height * scale)
                 ZStack {
                     Color.black
-                    if let image = session.image {
-                        // Game frames arrive at the guest's own 320 × 480; keep their pixels sharp.
-                        Image(decorative: image, scale: 1).resizable().interpolation(image.width <= 320 ? .none : .medium)
+                    if session.showsGuest {
+                        GuestSurface { phase, location, time in
+                            touch(phase, at: location, scale: scale, time: time)
+                        }
+                        .accessibilityHidden(true)
                     } else {
                         ProgressView().tint(.white)
                     }
                 }
                 .frame(width: size.width, height: size.height)
-                .overlay {
-                    if session.image != nil {
-                        GuestTouchSurface { phase, location, time in
-                            touch(phase, at: location, scale: scale, time: time)
-                        }
-                        .accessibilityHidden(true)
-                    }
-                }
                 .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             }
             // Only over SpringBoard itself: an app in front has its own title.
@@ -499,15 +493,16 @@ struct ScreenView: View {
         .preferredColorScheme(.dark)
     }
 
-    @State private var touchStart: (x: Int, y: Int)?
+    @State private var touchStart: CGPoint?
 
     private func touch(_ phase: String, at location: CGPoint, scale: CGFloat, time: TimeInterval) {
-        let x = Int(min(319, max(0, location.x / scale)))
-        let y = Int(min(479, max(0, location.y / scale)))
+        // The guest screen has two pixels per point, so fractions of a point matter in a slow drag.
+        let x = min(319.99, max(0, location.x / scale))
+        let y = min(479.99, max(0, location.y / scale))
         session.touch(phase, x: x, y: y, at: time)
         switch phase {
         case "down":
-            touchStart = (x, y)
+            touchStart = CGPoint(x: x, y: y)
         case "up":
             if let start = touchStart, start.y >= 380, x - start.x >= 150 { homeHintDone = true }
             touchStart = nil
@@ -518,12 +513,16 @@ struct ScreenView: View {
     }
 }
 
-private struct GuestTouchSurface: UIViewRepresentable {
+/// The guest's screen: shows its frames and takes its touches.
+private struct GuestSurface: UIViewRepresentable {
     let send: (String, CGPoint, TimeInterval) -> Void
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface()
         view.isMultipleTouchEnabled = false
+        view.isOpaque = true
+        view.layer.contentsGravity = .resize
+        GuestSession.shared.display = view
         return view
     }
 
@@ -531,8 +530,17 @@ private struct GuestTouchSurface: UIViewRepresentable {
         view.send = send
     }
 
-    final class Surface: UIView {
+    final class Surface: UIView, GuestDisplay {
         var send: ((String, CGPoint, TimeInterval) -> Void)?
+
+        func show(_ frame: CGImage?) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            // Frames at the guest's own 320 × 480 keep their pixels sharp.
+            layer.magnificationFilter = (frame?.width ?? 0) <= 320 ? .nearest : .linear
+            layer.contents = frame
+            CATransaction.commit()
+        }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
             forward("down", touches)

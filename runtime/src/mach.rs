@@ -1760,6 +1760,46 @@ mod tests {
     }
 
     #[test]
+    fn a_move_waits_for_the_guest_and_then_carries_the_latest_position() {
+        use crate::input::{Input, TouchPhase};
+
+        let mut mach = Mach::new(true);
+        let port = mach.allocate_receive().unwrap();
+        mach.services.insert(b"PurpleSystemAppPort".to_vec(), port);
+        let mut input = Input::default();
+        let start = Instant::now();
+        let take = |mach: &mut Mach| mach.replies.get_mut(&port).unwrap().messages.pop_front();
+        assert!(input.touch(TouchPhase::Down, 10.0, 100.0, Some(start)));
+        input.deliver_at(&mut mach, start);
+        assert!(take(&mut mach).is_some());
+        assert!(!input.only_moving());
+        for x in [11.0, 12.0] {
+            assert!(input.touch(TouchPhase::Move, x, 100.0, Some(start)));
+            input.deliver_at(&mut mach, start);
+        }
+        // The first move is in the guest's queue. Later ones wait and replace each other.
+        assert!(input.touch(TouchPhase::Move, 13.5, 100.0, Some(start)));
+        let at = |ms| start + Duration::from_millis(ms);
+        input.deliver_at(&mut mach, at(20));
+        assert_eq!(mach.replies[&port].messages.len(), 1);
+        assert!(input.only_moving() && !input.drained(&mach));
+        // The guest took it but has not drawn it yet.
+        assert!(take(&mut mach).is_some());
+        input.deliver_at(&mut mach, at(21));
+        assert!(mach.input_queue_empty());
+        assert_eq!(input.deadline(), Some(at(100)));
+        input.finish_move();
+        input.deliver_at(&mut mach, at(22));
+        assert_eq!(mach.replies[&port].messages.len(), 1);
+        // A release does not wait for the drawing.
+        assert!(input.touch(TouchPhase::Up, 13.5, 100.0, Some(start)));
+        assert!(!input.only_moving());
+        input.deliver_at(&mut mach, at(23));
+        assert_eq!(mach.replies[&port].messages.len(), 2);
+        assert!(!input.only_moving());
+    }
+
+    #[test]
     fn receive_distinguishes_guest_audit_identity_from_kernel_identity() {
         let mut mach = Mach::new(true);
         let port = mach.allocate_receive().unwrap();

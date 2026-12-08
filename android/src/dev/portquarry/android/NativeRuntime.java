@@ -25,6 +25,7 @@ final class NativeRuntime {
                                            boolean network, String url) throws IOException;
     static native boolean nativeOpenShortcut(String identifier, boolean network, String url) throws IOException;
     static native boolean nativeRender(int timeoutMillis, int[] pixels) throws IOException;
+    /** May be called from any thread. */
     static native void nativeTouch(int phase, float x, float y, long ageMillis);
     static native boolean nativeWantsCamera();
     static native void nativeCameraFrame(int width, int height, int rotation,
@@ -35,5 +36,7 @@ final class NativeRuntime {
     static native boolean nativeReturnHome() throws IOException;
     static native void nativeSetSound(boolean enabled);
     static native void nativeSetForeground(boolean foreground);
+    /** Ends the app that waits behind the Home screen, to give its memory back. */
+    static native void nativeReleaseSuspended();
     static native void nativeClose();
 }

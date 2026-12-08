@@ -12,6 +12,7 @@ use crate::process_info::ProcessInfo;
 use crate::semaphore;
 use crate::springboard_uninstall::SpringBoardUninstall;
 use crate::threads::{Action, Scheduler};
+use crate::touch_inbox::TouchInbox;
 use crate::vm::Vm;
 use crate::wallpaper::{self, WallpaperUpdates};
 use crate::workspace_snapshot::WorkspaceSnapshot;
@@ -23,6 +24,7 @@ use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const STACK_TOP: u32 = 0x2fd00000;
@@ -239,10 +241,12 @@ pub struct Process {
     uikit_observer: Option<UIKitObserver>,
     capturing_uikit_display: bool,
     input: Input,
+    touches: Option<Arc<TouchInbox>>,
     workspace_snapshot: Option<WorkspaceSnapshot>,
     springboard_uninstall: Option<SpringBoardUninstall>,
     wallpaper: Option<WallpaperUpdates>,
     workspace_launch: Option<WorkspaceLaunch>,
+    workspace_bundle: Option<String>,
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
     camera: Option<Camera>,
@@ -468,10 +472,12 @@ impl Process {
             uikit_observer: None,
             capturing_uikit_display: false,
             input: Input::default(),
+            touches: None,
             workspace_snapshot: workspace.then(WorkspaceSnapshot::default),
             springboard_uninstall: None,
             wallpaper,
             workspace_launch: None,
+            workspace_bundle: None,
             next_workspace_pid: PID + 1,
             photo_session,
             camera: None,
@@ -496,6 +502,23 @@ impl Process {
 
     pub fn queue_touch_with_age(&mut self, phase: TouchPhase, x: f32, y: f32, age: Duration) -> bool {
         self.input.touch(phase, x, y, Instant::now().checked_sub(age))
+    }
+
+    /// Takes the host's touches while running, or none when another guest is in front.
+    pub fn listen_for_touches(&mut self, touches: Option<&Arc<TouchInbox>>) {
+        self.touches = touches.cloned();
+    }
+
+    pub fn receive_touches(&mut self) {
+        if let Some(touches) = &self.touches {
+            for touch in touches.take() {
+                self.input.touch(touch.phase, touch.x, touch.y, Some(touch.time));
+            }
+        }
+    }
+
+    pub fn cancel_touch(&mut self) {
+        self.input.cancel();
     }
 
     pub fn wants_camera(&self) -> bool {
@@ -632,7 +655,9 @@ impl Process {
     }
 
     fn can_capture_uikit(&self) -> bool {
-        self.input.drained(&self.mach)
+        // A moving finger always has another event on its way. UIKit has handled the earlier ones
+        // when its run loop gets here, so the picture is worth showing.
+        (self.input.drained(&self.mach) || self.input.only_moving())
             && (self.info.process_name() != b"Preferences" || !self.uikit_blocks_interaction())
     }
 
@@ -645,6 +670,7 @@ impl Process {
         };
         match self.load_workspace_application(&launch.bundle, None) {
             Ok(mut app) => {
+                app.workspace_bundle = Some(launch.bundle.clone());
                 app.workspace_launch = Some(launch);
                 Ok(Some(app))
             }
@@ -656,6 +682,33 @@ impl Process {
                 Ok(None)
             }
         }
+    }
+
+    /// Whether SpringBoard waits for an application to open.
+    pub fn workspace_launch_pending(&self) -> bool {
+        self.mach.workspace_launch_pending()
+    }
+
+    /// Brings a suspended application back if SpringBoard has asked for that one.
+    pub fn resume_workspace_application(&mut self, app: &mut Self) -> io::Result<bool> {
+        let Some(launch) = app.workspace_bundle.as_deref()
+            .and_then(|bundle| self.mach.workspace_resume_requested(bundle))
+        else {
+            return Ok(false);
+        };
+        #[cfg(target_os = "android")]
+        self.clear_single_workspace_home();
+        self.mach.workspace_resumed(launch).map_err(workspace_error)?;
+        app.set_sound(self.sound_enabled);
+        Ok(true)
+    }
+
+    /// Whether the application stays in memory after Home, as its property list says.
+    pub fn can_be_suspended(&self) -> bool {
+        self.workspace_bundle.is_some()
+            && self.firmware.as_ref().is_some_and(|firmware| {
+                !firmware.exits_on_suspend(Path::new(OsStr::from_bytes(self.info.executable())))
+            })
     }
 
     #[cfg(target_os = "ios")]
@@ -984,6 +1037,7 @@ impl Process {
                 Completion::Address => (),
                 _ => return Err(io::Error::other("guest exited before drawing a frame")),
             }
+            self.input.finish_move();
             // The bitmap hook is a Thumb NOP. Resume at the following instruction to close the context.
             self.cpu.st.r[15] += 2;
             if !self.can_capture_uikit() {
@@ -1364,6 +1418,7 @@ impl Process {
             ) && (self.gles.has_frame()
                 || self.gles.latest_frame().is_none() && self.mach.has_display_frame())
             {
+                self.input.finish_move();
                 return Ok(Completion::Display);
             }
             if let Boundary::ServiceReply {
@@ -2396,12 +2451,20 @@ impl Process {
             if matches!(boundary, Boundary::DaemonSlice(_)) {
                 return Err(io::Error::from(io::ErrorKind::TimedOut));
             }
+            if self.input.finish_move() {
+                // The guest handled the last move without a new frame. Send the next one now.
+                continue;
+            }
             let wake = match (self.next_deadline(), wall_deadline) {
                 (Some(guest), Some(wall)) => guest.min(wall),
                 (Some(deadline), None) | (None, Some(deadline)) => deadline,
                 (None, None) => return Ok(false),
             };
-            std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+            let idle = wake.saturating_duration_since(Instant::now());
+            match &self.touches {
+                Some(touches) => touches.wait(idle),
+                None => std::thread::sleep(idle),
+            }
         }
     }
 
@@ -2451,6 +2514,7 @@ impl Process {
         self.mach.refresh_wifi(&mut self.cpu.mem, &mut self.vm);
         self.mach
             .refresh_status_bar(&mut self.cpu.mem, &mut self.vm);
+        self.receive_touches();
         self.input.deliver(&mut self.mach);
         self.scheduler.resume_sleeping();
         self.scheduler

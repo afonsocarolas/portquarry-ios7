@@ -1,5 +1,21 @@
 # Compatibility
 
+## PortQuarry 0.5.11 touch and app switching
+
+We compared 0.5.11 with 0.5.10 on an iPhone 14 with iOS 17.3.1 and a Pixel 6 with Android 17, alternating the two builds twice. The 0.5.10 build added only timing records. The iPhone ran the interpreter and the Pixel its default JIT. Each run made four slow scripted drags. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
+
+| Drag | Catch-up, 0.5.10 | Catch-up, 0.5.11 | FPS, 0.5.10 | FPS, 0.5.11 |
+| --- | ---: | ---: | ---: | ---: |
+| iPhone 14, Home pages | 88 and 70 ms | 27 and 40 ms | 42.2 and 41.4 | 43.1 and 42.5 |
+| iPhone 14, Settings list | 68 and 73 ms | 68 and 69 ms | 35.4 and 36.5 | 36.8 and 36.2 |
+| Pixel 6, Home pages, 60 Hz touches | 38 and 43 ms | 35 and 38 ms | 43.3 and 42.2 | 46.4 and 46.7 |
+| Pixel 6, Home pages, 120 Hz touches | 64 and 63 ms | 37 and 45 ms | 46.9 and 46.7 | 48.1 and 48.5 |
+| Pixel 6, Settings list | No movement until the finger stopped | 247 to 287 ms | None | 4.8 |
+
+Settings on the Pixel 6 now moves during a drag and is still slow, because system apps on Android draw through a bitmap.
+
+After Home, reopening the most recent app returned to the screen it was left on. This was checked with Settings and BuzzBee on both phones, and with Temple Run, Flappy Bird, and Subway Surfers on the iPhone 14.
+
 ## Dungeon Hunter 3 JIT comparison
 
 PortQuarry 0.5.9 ran Dungeon Hunter 3 (DH3-140) on an iPhone 11 with iOS 26.0.1. Both modes used the same standalone development-signed build, firmware, and save. Each row averages two runs. Loading ended when the first arena became playable. The gameplay measurement covered about 13.5 seconds of scripted movement in each run.
