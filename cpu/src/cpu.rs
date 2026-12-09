@@ -847,7 +847,7 @@ impl Cpu {
                         #[cfg(feature = "profile")]
                         crate::profile::instruction(fast.pc);
                         #[cfg(feature = "profile")]
-                        crate::profile::op(&fast.inst, thumb);
+                        if fast.run as usize == crate::fast::generic as usize { crate::profile::op(&fast.inst, thumb); }
                         match (fast.run)(self, fast) {
                             crate::fast::NEXT => index += 1,
                             crate::fast::SKIP => index += 2,
@@ -1392,7 +1392,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn data_processing(&mut self, i: &Inst) -> Result<(), Trap> {
+    pub(crate) fn data_processing(&mut self, i: &Inst) -> Result<(), Trap> {
         let carry_in = self.st.c;
         let (operand, shifter_carry) = match i.k {
             K_IMM => (

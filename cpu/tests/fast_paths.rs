@@ -23,13 +23,15 @@ impl Random {
 
 /// One instruction that neither branches nor touches r7, which holds the data address.
 fn plain(random: &mut Random) -> u16 {
-    let rd = random.below(7) as u16;
+    // r6 is only read, as a small register offset; r7 is the data.
+    let rd = random.below(6) as u16;
     let rn = random.below(7) as u16;
     let rm = random.below(8) as u16;
     let imm8 = random.below(256) as u16;
     let imm3 = random.below(8) as u16;
     let imm5 = random.below(32) as u16;
-    match random.below(13) {
+    let list = (random.next() & random.next() & 0xff) as u16;
+    match random.below(22) {
         0 => 0x2000 | rd << 8 | imm8,                // movs rd, #imm8
         1 => 0x2800 | rn << 8 | imm8,                // cmp rn, #imm8
         2 => 0x3000 | rd << 8 | imm8,                // adds rd, #imm8
@@ -42,7 +44,16 @@ fn plain(random: &mut Random) -> u16 {
         9 => 0x6800 | imm5 << 6 | 7 << 3 | rd,       // ldr rd, [r7, #imm5 * 4]
         10 => 0x6000 | imm5 << 6 | 7 << 3 | rd,      // str rd, [r7, #imm5 * 4]
         11 => 0x7800 | imm5 << 6 | 7 << 3 | rd,      // ldrb rd, [r7, #imm5]
-        _ => 0x0000 | imm5 << 6 | rm << 3 | rd,      // lsls rd, rm, #imm5
+        12 => 0x8800 | imm5 << 6 | 7 << 3 | rd,      // ldrh rd, [r7, #imm5 * 2]
+        13 => 0x8000 | imm5 << 6 | 7 << 3 | rd,      // strh rd, [r7, #imm5 * 2]
+        14 => 0x7000 | imm5 << 6 | 7 << 3 | rd,      // strb rd, [r7, #imm5]
+        15 => 0x4000 | (random.below(16) as u16) << 6 | rm << 3 | rd, // ands, tst, orrs, mvns...
+        16 => 0x5600 | 6 << 6 | 7 << 3 | rd,        // ldrsb rd, [r7, rm]
+        17 => 0x5e00 | 6 << 6 | 7 << 3 | rd,        // ldrsh rd, [r7, rm]
+        18 => 0x5800 | 6 << 6 | 7 << 3 | rd,        // ldr rd, [r7, rm]
+        19 => 0xb400 | (list & 0x7f).max(1),         // push {list}
+        20 => 0xbc00 | (list & 0x3f).max(1),         // pop {list}
+        _ => 0x0000 | (imm5 % 3) << 11 | imm5 << 6 | rm << 3 | rd, // lsls, lsrs, asrs rd, rm, #imm5
     }
 }
 
@@ -116,6 +127,7 @@ fn machine(code: &[u16], seed: u64) -> Cpu {
         cpu.st.r[register] = random.below(16) * random.below(3);
     }
     cpu.st.r[7] = DATA;
+    cpu.st.r[13] = DATA + 0x800;
     cpu.st.r[15] = CODE;
     cpu.st.thumb = true;
     cpu
@@ -129,21 +141,26 @@ fn outcome(cpu: &mut Cpu) -> (Vec<u32>, [bool; 4], u8, Vec<u8>) {
 
 #[test]
 fn whole_runs_match_single_steps() {
-    for seed in 1..400u64 {
+    let mut faults = 0;
+    for seed in 1..1000u64 {
         let mut random = Random(seed * 0x9e37_79b9_7f4a_7c15);
         let code = program(&mut random);
         let mut whole = machine(&code, seed);
-        assert_eq!(whole.run(u64::MAX, u32::MAX), Stop::Svc, "seed {seed}");
+        // Loads through a register offset can leave the data; both must stop at the same fault.
+        let stop = whole.run(u64::MAX, u32::MAX);
+        assert!(matches!(stop, Stop::Svc | Stop::Fault), "seed {seed}: {stop:?}");
+        faults += usize::from(stop == Stop::Fault);
         let mut single = machine(&code, seed);
         let mut steps = 0;
-        loop {
+        let single_stop = loop {
             match single.run(1, u32::MAX) {
                 Stop::Count => steps += 1,
-                Stop::Svc => break,
-                stop => panic!("seed {seed}: {stop:?}"),
+                other => break other,
             }
             assert!(steps < 100_000);
-        }
+        };
+        assert_eq!(stop, single_stop, "seed {seed}");
         assert_eq!(outcome(&mut whole), outcome(&mut single), "seed {seed}");
     }
+    assert!(faults < 100, "{faults} of the programs faulted");
 }

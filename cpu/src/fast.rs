@@ -118,6 +118,20 @@ pub(crate) fn prepare(inst: Inst, pc: u32, thumb: bool, it: u8) -> Fast {
         }
         Op::LoadWord => load_word,
         Op::StoreWord => store_word,
+        Op::Dp if inst.rd != 15 && inst.rn != 15 && inst.rm != 15 && (inst.k != K_SHIFT_REG || inst.rs != 15) => data,
+        Op::Load if inst.rd != 15 && inst.a <= LS_SHALF && inst.f & F_REG == 0 && inst.f & F_WBACK == 0 && inst.f & F_INDEX != 0
+            && (inst.rn == 15 || inst.f & F_ALIGN_PC != 0) =>
+        {
+            // A literal: the address is known now.
+            let base = pc.wrapping_add(ahead);
+            let base = if inst.f & F_ALIGN_PC != 0 { base & !3 } else { base };
+            fast.target = if inst.f & F_ADD != 0 { base.wrapping_add(inst.imm) } else { base.wrapping_sub(inst.imm) };
+            literal
+        }
+        Op::Load if inst.rd != 15 && inst.rn != 15 && inst.a <= LS_SHALF && inst.f & F_ALIGN_PC == 0 && (inst.f & F_REG == 0 || inst.rm != 15) => load,
+        Op::Store if inst.rd != 15 && inst.rn != 15 && inst.a <= LS_HALF && inst.f & F_ALIGN_PC == 0 && (inst.f & F_REG == 0 || inst.rm != 15) => store,
+        Op::Ldm if inst.rn != 15 && inst.imm >> 15 & 1 == 0 && inst.imm != 0 => load_multiple,
+        Op::Stm if inst.rn != 15 && inst.imm >> 15 & 1 == 0 && inst.imm != 0 => store_multiple,
         Op::VfpMemory if inst.rn != 15 => vfp_memory,
         Op::VfpBinary => vfp_binary,
         Op::VfpCompare => vfp_compare,
@@ -163,7 +177,7 @@ fn trapped(cpu: &mut Cpu, fast: &Fast, trap: Trap) -> Flow {
     TRAP
 }
 
-fn generic(cpu: &mut Cpu, fast: &Fast) -> Flow {
+pub(crate) fn generic(cpu: &mut Cpu, fast: &Fast) -> Flow {
     cpu.st.r[15] = fast.pc;
     let thumb = cpu.st.thumb;
     match cpu.step(&fast.inst) {
@@ -351,6 +365,143 @@ fn store_word(cpu: &mut Cpu, fast: &Fast) -> Flow {
         Ok(()) => NEXT,
         Err(fault) => trapped(cpu, fast, Trap::Fault(fault)),
     }
+}
+
+/// Data processing outside an IT block, with no operand or result in the PC.
+fn data(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    cpu.in_it = false;
+    let _ = cpu.data_processing(&fast.inst);
+    NEXT
+}
+
+#[inline(always)]
+fn transfer_address(cpu: &Cpu, fast: &Fast) -> (u32, u32) {
+    let i = &fast.inst;
+    let offset = if i.f & F_REG != 0 {
+        crate::cpu::shift_c(cpu.st.r[usize::from(i.rm) & 15], i.rs, u32::from(i.b), cpu.st.c).0
+    } else {
+        i.imm
+    };
+    let base = cpu.st.r[usize::from(i.rn) & 15];
+    let moved = if i.f & F_ADD != 0 { base.wrapping_add(offset) } else { base.wrapping_sub(offset) };
+    (if i.f & F_INDEX != 0 { moved } else { base }, moved)
+}
+
+#[inline(always)]
+fn read_sized(cpu: &mut Cpu, kind: u8, address: u32) -> Result<u32, crate::mem::Fault> {
+    Ok(match kind {
+        LS_WORD => cpu.mem.read32(address)?,
+        LS_BYTE => u32::from(cpu.mem.read8(address)?),
+        LS_HALF => u32::from(cpu.mem.read16(address)?),
+        LS_SBYTE => cpu.mem.read8(address)? as i8 as u32,
+        _ => cpu.mem.read16(address)? as i16 as u32,
+    })
+}
+
+/// Any load of up to a word with the PC in none of its registers.
+fn load(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let (address, moved) = transfer_address(cpu, fast);
+    match read_sized(cpu, fast.inst.a, address) {
+        Ok(value) => {
+            if fast.inst.f & F_WBACK != 0 {
+                cpu.st.r[usize::from(fast.inst.rn) & 15] = moved;
+            }
+            cpu.st.r[usize::from(fast.inst.rd) & 15] = value;
+            NEXT
+        }
+        Err(fault) => trapped(cpu, fast, Trap::Fault(fault)),
+    }
+}
+
+/// A load from an address relative to the PC, worked out in `target`.
+fn literal(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    match read_sized(cpu, fast.inst.a, fast.target) {
+        Ok(value) => {
+            cpu.st.r[usize::from(fast.inst.rd) & 15] = value;
+            NEXT
+        }
+        Err(fault) => trapped(cpu, fast, Trap::Fault(fault)),
+    }
+}
+
+/// Any store of up to a word with the PC in none of its registers.
+fn store(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let (address, moved) = transfer_address(cpu, fast);
+    let value = cpu.st.r[usize::from(fast.inst.rd) & 15];
+    let written = match fast.inst.a {
+        LS_WORD => cpu.mem.write32(address, value),
+        LS_BYTE => cpu.mem.write8(address, value as u8),
+        _ => cpu.mem.write16(address, value as u16),
+    };
+    match written {
+        Ok(()) => {
+            if fast.inst.f & F_WBACK != 0 {
+                cpu.st.r[usize::from(fast.inst.rn) & 15] = moved;
+            }
+            NEXT
+        }
+        Err(fault) => trapped(cpu, fast, Trap::Fault(fault)),
+    }
+}
+
+/// The first address of an `ldm` or `stm` and its base after writeback.
+#[inline(always)]
+fn multiple_addresses(cpu: &Cpu, i: &Inst) -> (u32, u32) {
+    let count = i.imm.count_ones();
+    let base = cpu.st.r[usize::from(i.rn) & 15];
+    let first = match i.a {
+        1 => base,
+        3 => base.wrapping_add(4),
+        0 => base.wrapping_sub(4 * count).wrapping_add(4),
+        _ => base.wrapping_sub(4 * count),
+    };
+    (first, if i.a & 1 != 0 { base.wrapping_add(4 * count) } else { base.wrapping_sub(4 * count) })
+}
+
+/// `ldm` without the PC: every word is read before any register changes.
+fn load_multiple(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let i = &fast.inst;
+    let (mut address, after) = multiple_addresses(cpu, i);
+    let mut values = [0u32; 15];
+    let mut list = i.imm;
+    while list != 0 {
+        let register = list.trailing_zeros() as usize;
+        match cpu.mem.read32(address) {
+            Ok(value) => values[register] = value,
+            Err(fault) => return trapped(cpu, fast, Trap::Fault(fault)),
+        }
+        address = address.wrapping_add(4);
+        list &= list - 1;
+    }
+    if i.f & F_WBACK != 0 {
+        cpu.st.r[usize::from(i.rn) & 15] = after;
+    }
+    let mut list = i.imm;
+    while list != 0 {
+        let register = list.trailing_zeros() as usize;
+        cpu.st.r[register] = values[register];
+        list &= list - 1;
+    }
+    NEXT
+}
+
+/// `stm` without the PC.
+fn store_multiple(cpu: &mut Cpu, fast: &Fast) -> Flow {
+    let i = &fast.inst;
+    let (mut address, after) = multiple_addresses(cpu, i);
+    let mut list = i.imm;
+    while list != 0 {
+        let register = list.trailing_zeros() as usize;
+        if let Err(fault) = cpu.mem.write32(address, cpu.st.r[register]) {
+            return trapped(cpu, fast, Trap::Fault(fault));
+        }
+        address = address.wrapping_add(4);
+        list &= list - 1;
+    }
+    if i.f & F_WBACK != 0 {
+        cpu.st.r[usize::from(i.rn) & 15] = after;
+    }
+    NEXT
 }
 
 fn vfp_memory(cpu: &mut Cpu, fast: &Fast) -> Flow {
