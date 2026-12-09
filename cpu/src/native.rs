@@ -1039,6 +1039,9 @@ fn mask_steps(mask: u32) -> u32 {
 /// Whether `count` words from `address` can be read and written. Probing the first and the last
 /// word is enough for these arrays, which are shorter than a page.
 fn writable(cpu: &mut Cpu, address: u32, count: u32) -> bool {
+    if cpu.mem.plainly_accessible(address, count as usize * 4, true) {
+        return true;
+    }
     let last = address.wrapping_add((count - 1) * 4);
     for probe in [address, last] {
         match cpu.mem.read32(probe) {
@@ -1257,6 +1260,9 @@ fn add_slopes(cpu: &mut Cpu, mut mask: u32, mut slopes: u32, mut values: u32, d0
 /// Whether every word of `count` words from `address` can be read (and written, when `write`):
 /// probing the first and last word is enough for a span inside one surface.
 fn span_usable(cpu: &mut Cpu, address: u32, count: u32, write: bool) -> bool {
+    if cpu.mem.plainly_accessible(address, count as usize * 4, write) {
+        return true;
+    }
     let last = address.wrapping_add((count - 1).wrapping_mul(4));
     for probe in [address, last] {
         match cpu.mem.read32(probe) {

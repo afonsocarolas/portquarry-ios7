@@ -40,8 +40,10 @@ The largest groups of interpreted instructions in a Settings frame:
 This is the main work, since the interpreter takes about 77% of a frame.
 
 - **1a. Decode basic blocks.** Today every instruction is looked up in a 12.6 MB direct-mapped table that spends 24 bytes on every two bytes of code, and every instruction checks the budget, the break page, the code epoch and the stop flag. Store decoded blocks contiguously, check at block ends, compute flags lazily, and fuse compares with the branches that follow them. Estimated gain: 1.5 to 1.8 times.
-  The first step shipped in 0.5.15: straight runs are decoded once and executed a run at a time, with the checks at the ends of a run. A Settings frame on the iPhone 14 fell from about 19.5 ms to 13.7 ms, and the drag rose from 51 to 58 fps. Lazy flags and fused compares remain. [Measurements](compatibility.md#portquarry-0515-interpreter)
+  The first step shipped in 0.5.15: straight runs are decoded once and executed a run at a time, with the checks at the ends of a run. A Settings frame on the iPhone 14 fell from about 19.5 ms to 13.7 ms, and the drag rose from 51 to 58 fps. [Measurements](compatibility.md#portquarry-0515-interpreter)
+  The rest shipped in 0.5.17. Each decoded instruction gets a handler picked at decode time, compares are fused with the conditional branches after them, and IT blocks no longer end a run. Decoded runs live in a ring with a hash table, which cut the instructions decoded again in a Settings drag about ninefold. Flags are still computed eagerly: they cost little once the handlers know which instructions set them. On a Mac the handlers ran a tight Thumb loop 1.8 times as fast; in the drags, with the native routines unchanged, a Settings frame on the iPhone 14 fell from about 12.2 ms to 10.7 ms. [Measurements](compatibility.md#portquarry-0517-interpreter-and-presentation)
 - **1b. Threaded execution.** Dispatch with tail calls, keep guest registers in host registers, and use the host's NZCV flags for the guest's. Stable Rust does not guarantee tail calls, so the handlers need assembly or C with `musttail`. Estimated total gain: 2.5 to 3 times.
+  Not started. It means a second implementation of every handler in assembly, kept in step with the Rust one, and the handlers of 0.5.17 already removed the dispatch through `Cpu::step` for most instructions. Handlers for the instructions that still go through `Cpu::step`, which `PQ_PROFILE_OPS=1` lists, come before threaded code.
 - Check both against the CPU tests, `cpu/tools/shadow`, and a block-by-block comparison with the current interpreter.
 
 ### 2. Whole render server functions as native routines
@@ -51,12 +53,17 @@ This is the main work, since the interpreter takes about 77% of a frame.
 - Replace the `emit_quad` family and `fill_pattern_rect`.
 - Verify each with `PQ_NATIVE_CHECK=1`. Estimated gain: 25 to 30% fewer interpreted instructions.
 
-The first part shipped in 0.5.16. On the iPhone XR it raised Settings scrolling from 48.8 to about 55 fps, and a frame's CPU time fell from about 19.6 to 17.5 ms. `draw_polygon` and `scan_convert` now run natively up to their calls of the next stage, and the guest makes those calls itself. The checker compares only the registers and memory that are live at that point. The quad emitter's translation path, the pattern tile loop, `mix_vertex`, and the `Bounds` and `Shape` rectangle helpers are native as well. On a Mac with the JIT off, a Settings frame fell from about 1.34 million to 1.04 million interpreted instructions and from about 8.6 ms to 7.6 ms of CPU time. A Home frame fell from about 0.87 million to 0.79 million instructions, with its time unchanged. Still to do: the clipper, which copies every vertex in guest code; `scan_convert_thread`'s setup of each edge; the `CA::Shape` set operations, which allocate memory; and `emit_quad_simple`.
+The first part shipped in 0.5.16. On the iPhone XR it raised Settings scrolling from 48.8 to about 55 fps, and a frame's CPU time fell from about 19.6 to 17.5 ms. `draw_polygon` and `scan_convert` now run natively up to their calls of the next stage, and the guest makes those calls itself. The checker compares only the registers and memory that are live at that point. The quad emitter's translation path, the pattern tile loop, `mix_vertex`, and the `Bounds` and `Shape` rectangle helpers are native as well. On a Mac with the JIT off, a Settings frame fell from about 1.34 million to 1.04 million interpreted instructions and from about 8.6 ms to 7.6 ms of CPU time. A Home frame fell from about 0.87 million to 0.79 million instructions, with its time unchanged. 0.5.17 adds the clipper's vertex copies, about 34,000 interpreted instructions in a Settings frame. Still to do: `scan_convert_thread`'s setup of each edge; the `CA::Shape` set operations, which allocate memory; and `emit_quad_simple`.
 
 ### 3. Pixels and a second core
 
 - Vectorize span sampling and blending with NEON. Estimated gain: half of the 17% spent in pixel routines.
 - Draw bands of scanlines on a second core. Running the app's thread beside the render thread would gain 10 to 15% at most, so it comes later.
+
+Assessed for 0.5.17:
+- The blending of whole spans (`Spans::draw`) is already vectorized by the compiler: its loops multiply four pixels at a time with NEON. Copied spans of unscaled layers, which are most sampled pixels in the drags, are `memcpy`s. Only bilinear sampling of scaled layers gathers texels one by one.
+- On a Mac the scanline routines take about 2.3 ms of a 7 to 9 ms Settings frame, most of it per scanline and per call rather than per pixel. Their checks of the guest's arrays now read the page flags instead of probing memory.
+- A second core is not worth it yet. The spans are short and drawn one scanline at a time between steps of guest code, so a band would have to be handed over and waited for many times a frame.
 
 ### 4. Presentation latency
 
@@ -66,9 +73,17 @@ This stage does not raise the frame rate. It can run alongside stage 1. Estimate
 - Fire the guest's vsync when a commit arrives and align it with the host's `CADisplayLink`. It is now a free-running 60 Hz timer, which adds 8 ms on average.
 - Use the host's predicted touches while a finger moves.
 
+0.5.17 fires the guest's vsync when a layer tree commit arrives and the next vsync is more than 2 ms away, at most once every 8 ms (`PQ_COMMIT_VSYNC=0` turns this off). On iOS the guest's thread sets each frame on a layer of its own and flushes the transaction (`PQ_DIRECT_PRESENT=0` leaves it to the main thread). A plain layer was enough; Metal was not needed. On the iPhone 14 the time from the start of a drag to the first frame that moves fell from about 64 to about 25 ms in the Settings list. The catch-up at the end of a drag stayed within the noise of the runs. Predicted touches were left out: a predicted position that overshoots can reverse the velocity the guest measures when the finger lifts, and the list then flings the wrong way.
+
 ### 5. Compositing on the GPU
 
 Exploratory. Compositing on the host's GPU would remove the costs that stages 2 and 3 reduce. It is the largest change and carries the most compatibility risk, so it is assessed last.
+
+Assessment after 0.5.17: not planned for now.
+- The render server's software path (`CA::OGL::SWContext`) clips, scan-converts and fills every layer itself. Moving that to the GPU means answering the render server at the level of `CA::OGL::Context`: either the guest's own OpenGL ES context, which `runtime/src/gles.rs` would then run for the whole screen, or a new context in Rust that draws the render server's primitives with Metal or Vulkan.
+- Either way about 20 to 30% of a Settings frame would go: the native pixel and scanline routines and the guest's polygon pipeline. The layer tree updates, `prepare_layer` and UIKit's drawing, the rest of the frame, stay in the interpreter.
+- The risks are the render server's private state, filters and masks that would need their own shaders, readbacks for screenshots and the app switcher, and two GPU paths to keep alike on iOS and Android.
+- Stages 1 to 3 have brought a Settings frame on the iPhone 14 to about 10.7 ms. The next gains with less risk are handlers for the remaining instructions and the remaining parts of stage 2.
 
 ## Expected results
 
@@ -78,7 +93,7 @@ The iPhone XR needs a Settings frame of about 14 ms or less for a steady 60 fps,
 | --- | --- |
 | 0.5.14 | 19.5 ms, measured |
 | Stage 1a, first step | 13.7 ms, measured |
-| Stage 1a, complete | about 12 ms |
+| Stage 1a, complete, and stage 2 in part | 10.7 ms, measured in 0.5.17 |
 | Stage 1b | about 9.5 ms |
 | Stages 2 and 3 | about 6 to 7 ms |
 | Stage 4 | unchanged, with 20 to 30 ms less delay |

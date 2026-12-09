@@ -27,7 +27,12 @@ cargo run --locked --release --manifest-path mobile/Cargo.toml --example drag-be
 - `--features bitmap-accel,android-jit,profile` also writes how often each guest instruction ran and how long each native routine took.
 - `PQ_NATIVE_CHECK=1` runs every native routine and the guest code it replaces from the same state, and compares registers, flags, and memory. A routine that stops before one of the guest's calls compares only the registers and memory that are live there. The last lines count the calls that differed. This takes several minutes.
 
-With the JIT off, the interpreter decodes a straight run of instructions once and executes the whole run before it checks the budget, breakpoints and stop requests again. A run ends after 32 instructions, at an unconditional branch, and before any address with a breakpoint or native routine.
+With the JIT off, the interpreter decodes a straight run of instructions once and executes the whole run before it checks the budget, breakpoints and stop requests again. A run ends after 32 instructions, at an unconditional branch, call or `ldm` that loads the PC, and before any address with a breakpoint or native routine.
+
+- `cpu/src/fast.rs` picks a handler for each decoded instruction. The common moves, arithmetic, compares, logical operations, loads and stores of every width, literals, `ldm`/`stm` without the PC, branches, VFP and NEON instructions get handlers of their own. The rest go through `Cpu::step`. A compare followed by a conditional branch runs as one handler. Moves, additions, subtractions, loads and stores in an IT block get handlers with the block's condition built in.
+- Decoded runs live in a ring of instructions with a hash table keyed by address, so old runs give way to new ones instead of the whole cache being dropped.
+- `cpu/tests/fast_paths.rs` runs random Thumb programs, with IT blocks, branches and faults, as whole runs and one instruction at a time, and compares the results.
+- With the `profile` feature, `PQ_PROFILE_OPS=1` also counts the forms of the instructions left to `Cpu::step`.
 
 [Performance plan](performance-plan.md) lists the measured costs of a frame without JIT and the planned work.
 

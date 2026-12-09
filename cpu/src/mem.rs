@@ -684,6 +684,13 @@ impl Memory {
         }))
     }
 
+    /// Whether every byte of `length` from `address` can be read, or written too when `write`,
+    /// without the checks of `read32` and `write32`. `false` says nothing either way.
+    #[inline]
+    pub fn plainly_accessible(&self, address: u32, length: usize, write: bool) -> bool {
+        self.fast_span(address, length, if write { FAST_W } else { FAST_R }).is_some()
+    }
+
     /// Reads a span of little-endian words. `false`, with `out` undefined, when a page needs the
     /// checks of `read32`.
     #[inline]
