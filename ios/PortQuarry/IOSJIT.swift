@@ -184,7 +184,7 @@ final class IOSJIT: ObservableObject {
                     if await UIApplication.shared.applicationState == .active {
                         foregroundChecksRemaining -= 1
                     }
-                    try? await Task.sleep(for: .milliseconds(100))
+                    try? await Task.sleep(nanoseconds: 100_000_000)
                 }
                 Self.log("Timed out waiting for a JIT-ready debugger in the foreground")
                 return false

@@ -94,7 +94,7 @@ struct ContentView: View {
             Text("Remove \(application.deletingPathExtension().lastPathComponent) from the iOS 6 Home Screen?")
         }
         .sheet(isPresented: $showsSettings) {
-            NavigationStack {
+            CompatibleNavigationStack {
                 SettingsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } }
@@ -177,7 +177,7 @@ struct SetupView: View {
     @Binding var showsSettings: Bool
 
     var body: some View {
-        NavigationStack {
+        CompatibleNavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
                     VStack(spacing: 8) {
@@ -250,7 +250,7 @@ struct StartView: View {
     @AppStorage("sound") private var sound = true
 
     var body: some View {
-        NavigationStack {
+        CompatibleNavigationStack {
             VStack(spacing: 20) {
                 Spacer()
                 switch session.phase {
