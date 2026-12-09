@@ -71,7 +71,9 @@ pub const SCAN_CONVERT: u32 = 41;
 pub const CLIP_GATHER: u32 = 42;
 pub const EDGE_ADVANCE: u32 = 43;
 pub const EDGE_ADVANCE_ENTRY: u32 = 44;
-pub const LAST: u32 = EDGE_ADVANCE_ENTRY;
+/// `CA::OGL::emit_quad_simple` at 0x3144c4b4.
+pub const EMIT_QUAD_SIMPLE: u32 = 45;
+pub const LAST: u32 = EMIT_QUAD_SIMPLE;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -126,6 +128,7 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         WORD_FILL => return word_fill(cpu).ok().flatten(),
         EMIT_QUAD_TRANSLATE => return crate::quad::emit_quad_translate(cpu).ok().flatten(),
         EMIT_QUAD => return crate::quad::emit_quad(cpu).ok().flatten(),
+        EMIT_QUAD_SIMPLE => return crate::quad::emit_quad_simple(cpu).ok().flatten(),
         PATTERN_TILE => return crate::quad::pattern_tile(cpu).ok().flatten(),
         MIX_VERTEX => return crate::polygon::mix_vertex(cpu).ok().flatten(),
         DRAW_POLYGON => return crate::polygon::draw_polygon(cpu).ok().flatten(),
