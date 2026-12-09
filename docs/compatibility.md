@@ -1,5 +1,16 @@
 # Compatibility
 
+## Interpreter after PortQuarry 0.5.14
+
+The development build after 0.5.14 decodes straight runs of guest instructions once and executes a run at a time when the JIT is off. We compared it with 0.5.14 on an iPhone 14 with iOS 17.3.1 in interpreter mode. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. The 0.5.14 figures are the two 0.5.13 runs below, whose drawing code 0.5.14 shares. Each cell gives the median of each run.
+
+| Drag | FPS, 0.5.14 | FPS, new | Catch-up, 0.5.14 | Catch-up, new |
+| --- | ---: | ---: | ---: | ---: |
+| Home pages | 55.9 and 56.2 | 56.5 and 56.2 | 16 and 16 ms | 11 and 11 ms |
+| Settings list | 51.0 and 50.8 | 58.2 and 57.9 | 47 and 44 ms | 16 and 13 ms |
+
+The guest thread used about 13.7 ms of CPU time for a Settings frame and about 11.1 ms for a Home frame. Instruments showed about 19.5 ms for a Settings frame in 0.5.14. On a Mac with the JIT off, `drag-benchmark` fell from 12.1 ms to 8.5 ms of CPU time for a Settings frame and from 7.5 ms to 6.7 ms for a Home frame. [Performance plan](performance-plan.md)
+
 ## PortQuarry 0.5.13 system app drawing
 
 PortQuarry 0.5.13 draws the compositor's spans a row at a time and runs its polygon setup natively. We compared it with 0.5.12 on an iPhone 14 with iOS 17.3.1 in interpreter mode and on a Pixel 6 with Android 17 and the default JIT. The iPhone ran 0.5.12 twice and then the 0.5.13 code twice. The Pixel alternated the two builds. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
