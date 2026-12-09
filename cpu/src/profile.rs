@@ -16,6 +16,7 @@ struct Profile {
     natives: BTreeMap<u32, (u64, u64, Duration)>,
     decoded: u64,
     flushes: BTreeMap<&'static str, u64>,
+    ops: BTreeMap<String, u64>,
 }
 
 thread_local! {
@@ -36,6 +37,15 @@ pub(crate) fn instruction(pc: u32) {
         if profile.on {
             let page = profile.pages[(pc >> PAGE) as usize].get_or_insert_with(|| Box::new([0; 1 << (PAGE - 1)]));
             page[(pc as usize & ((1 << PAGE) - 1)) >> 1] += 1;
+        }
+    });
+}
+
+pub(crate) fn op(i: &crate::inst::Inst, thumb: bool) {
+    PROFILE.with_borrow_mut(|profile| {
+        if profile.on {
+            let key = format!("{:?} a{} k{} s{} f{} cond{} rd15:{} rn15:{} t{}", i.op, i.a, i.k, i.s, i.f, i.cond != 14, i.rd == 15, i.rn == 15, thumb as u8);
+            *profile.ops.entry(key).or_default() += 1;
         }
     });
 }
@@ -73,6 +83,9 @@ pub fn finish(output: &mut dyn Write) -> io::Result<()> {
         writeln!(output, "native {id} {calls} {declined} {}", time.as_micros())?;
     }
     writeln!(output, "decoded {}", profile.decoded)?;
+    for (key, count) in profile.ops {
+        writeln!(output, "op {count} {key}")?;
+    }
     for (reason, count) in profile.flushes {
         writeln!(output, "flush {reason} {count}")?;
     }
