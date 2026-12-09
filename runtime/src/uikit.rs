@@ -83,6 +83,8 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu, optimize_notes: bool) {
         (0x314b7ea4, native::DRAW_POLYGON),
         (0x314b7bf8, native::SCAN_CONVERT),
         (0x3149f9e2, native::CLIP_GATHER),
+        (0x314b789c, native::EDGE_ADVANCE),
+        (0x314b78a0, native::EDGE_ADVANCE_ENTRY),
         (0x3141c480, native::SET_EXTERIOR),
         (0x31426240, native::BOUNDS_UNION),
         (0x314626b4, native::BOUNDS_UNION_INT),
