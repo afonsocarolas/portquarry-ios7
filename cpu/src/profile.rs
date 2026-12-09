@@ -41,7 +41,12 @@ pub(crate) fn instruction(pc: u32) {
     });
 }
 
+/// Counts instruction forms too when `PQ_PROFILE_OPS` is set; it slows the run down a lot.
 pub(crate) fn op(i: &crate::inst::Inst, thumb: bool) {
+    static OPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*OPS.get_or_init(|| std::env::var_os("PQ_PROFILE_OPS").is_some()) {
+        return;
+    }
     PROFILE.with_borrow_mut(|profile| {
         if profile.on {
             let key = format!("{:?} a{} k{} s{} f{} cond{} rd15:{} rn15:{} t{}", i.op, i.a, i.k, i.s, i.f, i.cond != 14, i.rd == 15, i.rn == 15, thumb as u8);
