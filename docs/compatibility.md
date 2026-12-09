@@ -1,5 +1,18 @@
 # Compatibility
 
+## PortQuarry 0.5.16 render server geometry
+
+PortQuarry 0.5.16 runs more of the render server's geometry natively: quad emission, the pattern tiles behind grouped tables, and part of the polygon setup. We compared it with 0.5.15 in interpreter mode on an iPhone 14 with iOS 17.3.1 and an iPhone XR with iOS 16.1.1. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
+
+| Drag | FPS, 0.5.15 | FPS, 0.5.16 | Catch-up, 0.5.15 | Catch-up, 0.5.16 | CPU time for a frame, 0.5.15 | CPU time for a frame, 0.5.16 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| iPhone 14, Home pages | 56.5 and 56.2 | 56.5 and 56.2 | 11 and 11 ms | 11 and 11 ms | about 11.1 ms | about 10.5 to 13 ms |
+| iPhone 14, Settings list | 58.2 and 57.9 | 58.7 and 58.8 | 16 and 13 ms | 13 and 14 ms | about 13.7 ms | about 12.2 ms |
+| iPhone XR, Home pages | 56.5 and 56.5 | 56.5 and 56.2 | 13 and 13 ms | 12 and 13 ms | about 11 to 13 ms | about 11 to 12.6 ms |
+| iPhone XR, Settings list | 48.8 and 48.8 | 55.0 and 54.5 | 50 and 54 ms | 42 and 34 ms | about 19.6 ms | about 17.5 ms |
+
+On a Mac with the JIT off, `drag-benchmark` fell from about 8.6 ms to 7.6 ms of CPU time for a Settings frame. [Performance plan](performance-plan.md)
+
 ## PortQuarry 0.5.15 interpreter
 
 PortQuarry 0.5.15 decodes straight runs of guest instructions once and executes a run at a time when the JIT is off. We compared it with 0.5.14 on an iPhone 14 with iOS 17.3.1 in interpreter mode. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. The 0.5.14 figures are the two 0.5.13 runs below, whose drawing code 0.5.14 shares. Each cell gives the median of each run.
