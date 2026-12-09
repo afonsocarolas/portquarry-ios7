@@ -76,9 +76,7 @@ impl LegacyVolume {
             .truncate(false)
             .custom_flags(libc::O_NOFOLLOW)
             .open(root.join(".portquarry.lock"))?;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        lock_exclusive(&lock)?;
         let state = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -120,6 +118,23 @@ impl LegacyVolume {
             crate::brightness::Brightness::mount(destination)?.set_level(brightness)?;
         }
         Ok(())
+    }
+}
+
+/// Takes an exclusive `flock` on `file`. A session that has just closed, or an app process that
+/// was killed but has not finished exiting, can still hold it for a moment, so a held lock is
+/// tried again for up to five seconds before its EWOULDBLOCK is returned.
+pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::WouldBlock || std::time::Instant::now() >= deadline {
+            return Err(error);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
@@ -354,5 +369,27 @@ mod tests {
             fs::read(second.resolve(preference).unwrap()).unwrap(),
             b"device preference"
         );
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::lock_exclusive;
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+    use std::time::Duration;
+
+    #[test]
+    fn a_lock_released_soon_is_taken() {
+        let path = std::env::temp_dir().join(format!("portquarry-lock-{}", std::process::id()));
+        let holder = File::create(&path).unwrap();
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(holder);
+        });
+        lock_exclusive(&File::open(&path).unwrap()).unwrap();
+        release.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
     }
 }

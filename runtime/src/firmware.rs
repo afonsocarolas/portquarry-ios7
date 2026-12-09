@@ -256,9 +256,7 @@ impl Firmware {
             return Ok(());
         }
         let lock = File::open(&volume)?;
-        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
+        crate::data_volume::lock_exclusive(&lock)?;
         for directory in [volume.join("mobile"), volume.join("mobile/Documents")] {
             match std::fs::create_dir(&directory) {
                 Ok(()) => (),
