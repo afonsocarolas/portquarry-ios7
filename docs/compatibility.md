@@ -1,5 +1,11 @@
 # Compatibility
 
+## PortQuarry 0.5.20 fixes
+
+- **Minecraft PE 0.3.3 worlds ([issue #23](https://github.com/atomsprout/portquarry/issues/23)):** the 3D world now draws. The game builds its view frustum from the matrices that `glGetFloatv` returns. That call was not translated, so every chunk was culled and only the sky and the held block appeared. `glGetFloatv` now reads the host GL state. `glDepthRangef`, `glPolygonOffset`, `glLineWidth`, `glNormal3f` and `glFogx` are now passed to the host GL too.
+
+We checked a new world with guest network access off on an iPhone 14 (interpreter) and a Pixel 6. Terrain, trees and the sky drew on both.
+
 ## PortQuarry 0.5.19 fixes
 
 - **Minecraft PE 0.3.3 ([issue #23](https://github.com/atomsprout/portquarry/issues/23)):** it now starts with guest network access off. With access off, AF_INET and AF_INET6 sockets used to fail with EAFNOSUPPORT. They now work on the host loopback only, and other destinations are unreachable, as on a phone with no connection.
