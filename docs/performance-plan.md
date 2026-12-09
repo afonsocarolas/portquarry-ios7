@@ -16,7 +16,7 @@ We sampled an iPhone 14 with iOS 17.3.1 running 0.5.14 in interpreter mode with 
 - A frame runs about 1.34 million guest instructions. That is about 90 million instructions per second on the A15, or about 35 clock cycles per guest instruction.
 - On a Mac, `drag-benchmark` with `--features profile` put 84% of those instructions in the guest's QuartzCore render server. UIKit, CoreFoundation and the Objective-C runtime together ran about 10%. No single loop stands out: the 200 hottest 256-byte ranges hold 80% of the instructions.
 - On the same Mac the JIT cut a Settings frame from 12.1 ms to 6.6 ms of CPU time, so a faster execution engine shortens frames directly.
-- The iPhone XR was not measured for this plan.
+- The iPhone XR was measured after 0.5.15. A Settings frame there takes about 19.6 ms of CPU time, and the drag runs at 49 fps. [Measurements](compatibility.md#portquarry-0515-interpreter)
 
 The largest groups of interpreted instructions in a Settings frame:
 
@@ -69,6 +69,8 @@ This stage does not raise the frame rate. It can run alongside stage 1. Estimate
 Exploratory. Compositing on the host's GPU would remove the costs that stages 2 and 3 reduce. It is the largest change and carries the most compatibility risk, so it is assessed last.
 
 ## Expected results
+
+The iPhone XR needs a Settings frame of about 14 ms or less for a steady 60 fps, about 30% less than in 0.5.15.
 
 | After | iPhone 14, Settings frame |
 | --- | --- |
