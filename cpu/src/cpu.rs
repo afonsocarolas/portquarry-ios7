@@ -759,7 +759,9 @@ impl Cpu {
                                             self.bx_write(link);
                                             self.st.r[15] = self.npc;
                                         }
-                                        crate::native::Next::Continue(address) => self.st.r[15] = address,
+                                        crate::native::Next::Continue(address) | crate::native::Next::Resume(address, _) => {
+                                            self.st.r[15] = address
+                                        }
                                     }
                                     self.skip_break = false;
                                     left -= 1;
@@ -973,9 +975,12 @@ impl Cpu {
         };
         counts[0] += 1;
         check.reference = true;
-        let (until, returns) = match next {
-            Next::Return => (before.r[14] & !1, true),
-            Next::Continue(address) => (address, false),
+        // The core registers live where the guest goes on; with `returns`, only those and the
+        // memory from its stack pointer up.
+        let (until, returns, live) = match next {
+            Next::Return => (before.r[14] & !1, true, crate::native::PRESERVED),
+            Next::Continue(address) => (address, false, u32::MAX),
+            Next::Resume(address, live) => (address, true, live),
         };
         self.mem.write_log = Some(Vec::new());
         self.skip_break = true;
@@ -986,8 +991,8 @@ impl Cpu {
             return Err(stop);
         }
         let mut problems = Vec::new();
-        // The guest's own frame lies below the stack pointer it was entered with.
-        let sp = before.r[13];
+        // The guest's frames lie below the stack pointer where it goes on.
+        let sp = self.st.r[13];
         let scratch = |address: u32| returns && address < sp && sp - address < 0x10_0000;
         let mut guest_old: HashMap<u32, u8> = HashMap::new();
         for (address, old) in &log {
@@ -1006,14 +1011,15 @@ impl Cpu {
             }
         }
         let guest = &self.st;
-        let registers: Vec<usize> = if returns { vec![4, 5, 6, 7, 8, 10, 11, 13] } else { (0..15).collect() };
+        let registers: Vec<usize> = (0..15).filter(|index| live >> index & 1 != 0).collect();
         for index in registers {
             if native_state.r[index] != guest.r[index] {
                 problems.push(format!("r{index} native {:08x}, guest {:08x}", native_state.r[index], guest.r[index]));
             }
         }
-        for index in if returns { 8..16 } else { 0..32 } {
-            if native_state.d[index] != guest.d[index] {
+        for index in 0..32 {
+            let compared = if index < 16 { live >> (16 + index) & 1 != 0 } else { !returns };
+            if compared && native_state.d[index] != guest.d[index] {
                 problems.push(format!("d{index} native {:016x}, guest {:016x}", native_state.d[index], guest.d[index]));
             }
         }
