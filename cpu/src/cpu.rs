@@ -159,28 +159,49 @@ impl Hasher for AddressHasher {
 
 /// Straight runs of decoded instructions, found by the address they start at. A run ends where
 /// execution usually leaves it, and before any address that has a breakpoint or native routine.
+///
+/// `insts` is a ring: when it is full, new runs overwrite the oldest ones, and a run is valid
+/// while it was written in the current lap or lies beyond the write position of the last one.
 struct Blocks {
+    /// Allocated zeroed on first use, so that only the slots a thread touches take memory.
     table: Vec<BlockRef>,
-    insts: Vec<Inst>,
-    /// The code epoch that every run in `insts` was decoded in.
-    epoch: u64,
+    insts: Vec<crate::fast::Fast>,
+    /// Where the next run is written.
+    write: u32,
+    lap: u32,
 }
 
 #[derive(Clone, Copy)]
 struct BlockRef {
-    /// The PC and Thumb bit of the first instruction.
+    /// The PC and Thumb bit of the first instruction, with the top bit flipped so that a zeroed
+    /// slot matches no address the guest runs.
     key: u32,
     epoch: u32,
     start: u32,
+    lap: u32,
     len: u16,
     /// Guest bytes that the run covers.
     bytes: u16,
 }
 
-const BLOCK_BITS: u32 = 16;
+const BLOCK_BITS: u32 = 18;
 const BLOCK_LONGEST: usize = 32;
 const BLOCK_ARENA: usize = 1 << 19;
-const NO_BLOCK: BlockRef = BlockRef { key: u32::MAX, epoch: 0, start: 0, len: 0, bytes: 0 };
+const KEY_FLIP: u32 = 0x8000_0000;
+
+impl Blocks {
+    #[inline(always)]
+    fn slot(pc: u32) -> usize {
+        ((pc >> 1) ^ (pc >> 19)) as usize & ((1 << BLOCK_BITS) - 1)
+    }
+
+    #[inline(always)]
+    fn valid(&self, block: &BlockRef, key: u32, epoch: u32) -> bool {
+        block.key == key ^ KEY_FLIP
+            && block.epoch == epoch
+            && (block.lap == self.lap || (block.lap.wrapping_add(1) == self.lap && block.start >= self.write))
+    }
+}
 
 pub struct Cpu {
     pub st: State,
@@ -217,6 +238,8 @@ pub struct Cpu {
     /// Set while native routines are being compared with the guest code they stand for.
     pub check: Option<Box<Check>>,
     pub(crate) spans: Option<Box<crate::span::Spans>>,
+    /// The trap of the last fast handler that returned `fast::TRAP`.
+    pub(crate) fast_trap: Trap,
 }
 
 /// How the first core stops the second one while it changes the memory map.
@@ -252,7 +275,7 @@ impl Drop for Check {
 }
 
 #[inline(always)]
-fn add_with_carry(x: u32, y: u32, carry: bool) -> (u32, bool, bool) {
+pub(crate) fn add_with_carry(x: u32, y: u32, carry: bool) -> (u32, bool, bool) {
     let wide = x as u64 + y as u64 + carry as u64;
     let result = wide as u32;
     let overflow = (!(x ^ y) & (x ^ result)) >> 31 != 0;
@@ -365,10 +388,11 @@ impl Cpu {
             cache: vec![Cached { key: u32::MAX, epoch: 0, inst: Inst::new(Op::Undefined, 4) }; 1 << CACHE_BITS],
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             jit: crate::jit::Jit::default(),
-            blocks: Blocks { table: vec![NO_BLOCK; 1 << BLOCK_BITS], insts: Vec::new(), epoch: 0 },
+            blocks: Blocks { table: Vec::new(), insts: Vec::new(), write: 0, lap: 0 },
             cache_misses: 0,
             check: crate::mem::LOG_WRITES.load(Relaxed).then(Box::default),
             spans: None,
+            fast_trap: Trap::Undefined,
         }
     }
 
@@ -434,7 +458,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn condition(&self, cond: u8) -> bool {
+    pub(crate) fn condition(&self, cond: u8) -> bool {
         let st = &self.st;
         let base = match cond >> 1 {
             0 => st.z,
@@ -630,17 +654,20 @@ impl Cpu {
     #[cold]
     #[inline(never)]
     fn decode_block(&mut self, pc: u32, thumb: bool, epoch: u64) -> Result<BlockRef, Trap> {
-        if self.blocks.epoch != epoch {
-            self.blocks.insts.clear();
-            self.blocks.epoch = epoch;
-        } else if self.blocks.insts.len() + BLOCK_LONGEST > BLOCK_ARENA {
-            self.blocks.insts.clear();
-            self.blocks.table.fill(NO_BLOCK);
+        if self.blocks.table.is_empty() {
+            self.blocks.table = vec![BlockRef { key: 0, epoch: 0, start: 0, lap: 0, len: 0, bytes: 0 }; 1 << BLOCK_BITS];
         }
-        let start = self.blocks.insts.len();
+        if self.blocks.write as usize + BLOCK_LONGEST > BLOCK_ARENA {
+            self.blocks.write = 0;
+            self.blocks.lap = self.blocks.lap.wrapping_add(1);
+        }
+        let start = self.blocks.write as usize;
+        let mut write = start;
         let mut address = pc;
         let mut since_it = 4;
-        while self.blocks.insts.len() - start < BLOCK_LONGEST {
+        // The IT state before the instruction being decoded, as it will be when it runs.
+        let mut it = 0u8;
+        while write - start < BLOCK_LONGEST {
             if address != pc {
                 let slot = self.mark_slot[(address >> PAGE_SHIFT) as usize] as usize;
                 let bit = (address as usize & ((1 << PAGE_SHIFT) - 1)) >> 1;
@@ -663,27 +690,41 @@ impl Cpu {
             // Writes to these pages now take the slow path, which bumps the epoch.
             self.mem.set_page_flag(address, inst.len as u64, CODE, true);
             let inst = specialize(inst);
-            self.blocks.insts.push(inst);
+            let fast = crate::fast::prepare(inst, address, thumb, it);
+            it = if inst.op == Op::It { inst.imm as u8 } else { crate::fast::advance_it(it) };
+            if write > start {
+                crate::fast::fuse(&mut self.blocks.insts[write - 1], &fast);
+            }
+            if write == self.blocks.insts.len() {
+                self.blocks.insts.push(fast);
+            } else {
+                self.blocks.insts[write] = fast;
+            }
+            write += 1;
             address = address.wrapping_add(u32::from(inst.len));
             since_it = if inst.op == Op::It { 0 } else { since_it + 1 };
-            // Execution never goes on past these, unless an IT block makes them conditional.
+            // Execution never goes on past these, unless an IT block makes them conditional. It
+            // comes back after a call, but at the start of another run.
             let leaves = match inst.op {
                 Op::Bx | Op::Tb | Op::Svc | Op::Bkpt | Op::Undefined => true,
-                Op::B => inst.cond >= 14,
+                Op::B | Op::Bl | Op::BlxImm | Op::BlxReg => inst.cond >= 14,
+                Op::Ldm => inst.cond >= 14 && inst.imm >> 15 & 1 != 0,
                 _ => false,
             };
             if leaves && since_it > 4 {
                 break;
             }
         }
+        self.blocks.write = write as u32;
         let block = BlockRef {
-            key: pc | u32::from(thumb),
+            key: (pc | u32::from(thumb)) ^ KEY_FLIP,
             epoch: epoch as u32,
             start: start as u32,
-            len: (self.blocks.insts.len() - start) as u16,
+            lap: self.blocks.lap,
+            len: (write - start) as u16,
             bytes: address.wrapping_sub(pc) as u16,
         };
-        self.blocks.table[(pc >> 1) as usize & ((1 << BLOCK_BITS) - 1)] = block;
+        self.blocks.table[Blocks::slot(pc)] = block;
         Ok(block)
     }
 
@@ -782,8 +823,11 @@ impl Cpu {
             if !JIT && self.st.it == 0 {
                 let thumb = self.st.thumb;
                 let epoch = self.mem.code_epoch();
-                let mut block = unsafe { *self.blocks.table.get_unchecked((pc >> 1) as usize & ((1 << BLOCK_BITS) - 1)) };
-                if block.key != (pc | u32::from(thumb)) || block.epoch != epoch as u32 {
+                let mut block = match self.blocks.table.get(Blocks::slot(pc)) {
+                    Some(&block) if self.blocks.valid(&block, pc | u32::from(thumb), epoch as u32) => block,
+                    _ => BlockRef { key: 0, epoch: 0, start: 0, lap: 0, len: 0, bytes: 0 },
+                };
+                if block.len == 0 {
                     block = match self.decode_block(pc, thumb, epoch) {
                         Ok(block) => block,
                         Err(trap) => break self.trap(trap),
@@ -793,20 +837,40 @@ impl Cpu {
                 if u64::from(block.len) <= left && until.wrapping_sub(pc) >= u32::from(block.bytes) {
                     // Nothing decodes into `insts` while the run executes.
                     let insts = unsafe { self.blocks.insts.as_ptr().add(block.start as usize) };
-                    for index in 0..usize::from(block.len) {
-                        let inst = unsafe { &*insts.add(index) };
-                        let at = self.st.r[15];
-                        #[cfg(feature = "profile")]
-                        crate::profile::instruction(at);
-                        if let Err(trap) = self.step(inst) {
-                            if matches!(trap, Trap::Svc) {
-                                left -= 1;
-                            }
-                            break 'run self.trap(trap);
+                    let len = usize::from(block.len);
+                    let mut index = 0;
+                    let flow = loop {
+                        if index >= len {
+                            break crate::fast::NEXT;
                         }
-                        left -= 1;
-                        if self.st.r[15] != at.wrapping_add(u32::from(inst.len)) || self.st.thumb != thumb {
-                            break;
+                        let fast = unsafe { &*insts.add(index) };
+                        #[cfg(feature = "profile")]
+                        crate::profile::instruction(fast.pc);
+                        #[cfg(feature = "profile")]
+                        if fast.run as usize == crate::fast::generic as usize { crate::profile::op(&fast.inst, thumb); }
+                        match (fast.run)(self, fast) {
+                            crate::fast::NEXT => index += 1,
+                            crate::fast::SKIP => index += 2,
+                            crate::fast::LEFT_FUSED => {
+                                index += 2;
+                                break crate::fast::LEFT;
+                            }
+                            flow => {
+                                index += 1;
+                                break flow;
+                            }
+                        }
+                    };
+                    match flow {
+                        crate::fast::NEXT => {
+                            self.st.r[15] = pc.wrapping_add(u32::from(block.bytes));
+                            left -= index as u64;
+                        }
+                        crate::fast::LEFT => left -= index as u64,
+                        _ => {
+                            let trap = self.fast_trap;
+                            left -= index as u64 - u64::from(!matches!(trap, Trap::Svc));
+                            break 'run self.trap(trap);
                         }
                     }
                     if self.stop_requested.load(Relaxed) {
@@ -1328,7 +1392,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn data_processing(&mut self, i: &Inst) -> Result<(), Trap> {
+    pub(crate) fn data_processing(&mut self, i: &Inst) -> Result<(), Trap> {
         let carry_in = self.st.c;
         let (operand, shifter_carry) = match i.k {
             K_IMM => (

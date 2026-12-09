@@ -34,6 +34,28 @@ final class GuestSession: ObservableObject {
     weak var display: GuestDisplay? {
         didSet { display?.show(image) }
     }
+    /// The layer the guest's thread shows each frame on as soon as it is drawn, without waiting
+    /// for the main thread. `PQ_DIRECT_PRESENT=0` leaves it to the main thread.
+    static let presentsDirectly = ProcessInfo.processInfo.environment["PQ_DIRECT_PRESENT"] != "0"
+    var directLayer: CALayer? {
+        get { frameLock.lock(); defer { frameLock.unlock() }; return directLayerStorage }
+        set { frameLock.lock(); directLayerStorage = newValue; frameLock.unlock() }
+    }
+    private var directLayerStorage: CALayer?
+
+    /// Shows `frame` on `layer` from any thread.
+    static func present(_ frame: CGImage?, on layer: CALayer) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        // Frames at the guest's own 320 × 480 keep their pixels sharp.
+        layer.magnificationFilter = (frame?.width ?? 0) <= 320 ? .nearest : .linear
+        layer.contents = frame
+        CATransaction.commit()
+        if !Thread.isMainThread {
+            CATransaction.flush()
+        }
+    }
+
     @Published private(set) var framesPerSecond = 0
     @Published private(set) var jitActive = false
     @Published private(set) var firmware: URL?
@@ -745,6 +767,9 @@ final class GuestSession: ObservableObject {
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return }
         let cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9
+        if Self.presentsDirectly, let layer = directLayer {
+            Self.present(frame, on: layer)
+        }
         frameLock.lock()
         pendingFrame = (frame, jitActive, cpu)
         let schedule = !frameScheduled

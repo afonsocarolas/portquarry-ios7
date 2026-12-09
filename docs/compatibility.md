@@ -1,5 +1,18 @@
 # Compatibility
 
+## PortQuarry 0.5.17 interpreter and presentation
+
+PortQuarry 0.5.17 gives most decoded instructions handlers of their own, copies the clipper's vertices natively, fires the guest's vsync when a frame is committed, and on iOS presents each frame from the guest's thread. We compared it with 0.5.16 in interpreter mode on an iPhone 14 with iOS 17.3.1. Each run made four slow scripted drags with 60 Hz touches. First frame is the time from the start of a drag to the first frame that moves. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
+
+| Drag | FPS, 0.5.16 | FPS, 0.5.17 | First frame, 0.5.16 | First frame, 0.5.17 | Catch-up, 0.5.16 | Catch-up, 0.5.17 | CPU time for a frame, 0.5.16 | CPU time for a frame, 0.5.17 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| iPhone 14, Home pages | 56.2 | 56.5 and 56.5 | 132 ms | 120 and 124 ms | 11 ms | 9 and 9 ms | about 10.5 ms | about 9.6 ms |
+| iPhone 14, Settings list | 58.2 | 58.7 and 59.3 | 64 ms | 27 and 23 ms | 12 ms | 15 and 10 ms | about 12.2 ms | about 10.7 ms |
+
+On a Pixel 6 with Android 17 and the JIT, 0.5.16 and 0.5.17 ran the same drags in turn twice each while other processes loaded the phone. Both reached 29 to 34 fps in the Settings list, and 0.5.17 reached 36 and 43 fps on the Home pages against 44 and 43 for 0.5.16.
+
+The minimum iOS version is now 15.0. We have not tested PortQuarry on iOS 15. [Performance plan](performance-plan.md)
+
 ## PortQuarry 0.5.16 render server geometry
 
 PortQuarry 0.5.16 runs more of the render server's geometry natively: quad emission, the pattern tiles behind grouped tables, and part of the polygon setup. We compared it with 0.5.15 in interpreter mode on an iPhone 14 with iOS 17.3.1 and an iPhone XR with iOS 16.1.1. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.

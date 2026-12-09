@@ -124,7 +124,7 @@ struct SettingsView: View {
                     Button(jit.actionTitle) { jit.enableWithStikDebug() }
                         .disabled(!jit.canRequest)
                     if let log = jit.diagnosticsLog {
-                        ShareLink(item: log) { Label("Share JIT Log…", systemImage: "square.and.arrow.up") }
+                        CompatibleShareLink(item: log) { Label("Share JIT Log…", systemImage: "square.and.arrow.up") }
                     }
                 } header: {
                     Text("JIT")
@@ -162,10 +162,10 @@ struct SettingsView: View {
                 Text("Questions, quick feedback, and news about new versions.")
             }
             Section {
-                LabeledContent("Version", value: Report.version)
+                CompatibleLabeledContent("Version", value: Report.version)
                 if let update = updates.update {
                     Link(destination: UpdateChecker.releases) {
-                        LabeledContent("Version \(update.version) is out", value: "View")
+                        CompatibleLabeledContent("Version \(update.version) is out", value: "View")
                     }
                 }
                 Link(destination: Self.project) { Label("Source Code on GitHub", systemImage: "chevron.left.forwardslash.chevron.right") }

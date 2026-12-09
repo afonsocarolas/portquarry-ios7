@@ -13,6 +13,7 @@ pub mod native;
 pub mod profile;
 mod polygon;
 mod quad;
+mod fast;
 mod rectangle_fill;
 mod span;
 pub mod simd;

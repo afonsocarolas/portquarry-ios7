@@ -199,6 +199,14 @@ impl Mach {
             .checked_add(Duration::from_nanos(self.iokit.display.next_tick()?))
     }
 
+    /// Called for every layer tree commit (message 40002) the guest sends.
+    pub(crate) fn display_commit(&mut self) {
+        if self.commit_vsync {
+            let now = self.monotonic_ticks();
+            self.iokit.display.commit(now);
+        }
+    }
+
     pub(crate) fn refresh_display(&mut self) {
         let ticks = self.monotonic_ticks();
         let mut ready = Vec::new();

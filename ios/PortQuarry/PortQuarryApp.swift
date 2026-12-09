@@ -94,7 +94,7 @@ struct ContentView: View {
             Text("Remove \(application.deletingPathExtension().lastPathComponent) from the iOS 6 Home Screen?")
         }
         .sheet(isPresented: $showsSettings) {
-            NavigationStack {
+            CompatibleNavigationStack {
                 SettingsView()
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } }
@@ -177,7 +177,7 @@ struct SetupView: View {
     @Binding var showsSettings: Bool
 
     var body: some View {
-        NavigationStack {
+        CompatibleNavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
                     VStack(spacing: 8) {
@@ -250,7 +250,7 @@ struct StartView: View {
     @AppStorage("sound") private var sound = true
 
     var body: some View {
-        NavigationStack {
+        CompatibleNavigationStack {
             VStack(spacing: 20) {
                 Spacer()
                 switch session.phase {
@@ -523,6 +523,7 @@ private struct GuestSurface: UIViewRepresentable {
         view.isOpaque = true
         view.layer.contentsGravity = .resize
         GuestSession.shared.display = view
+        GuestSession.shared.directLayer = view.frames
         return view
     }
 
@@ -532,14 +533,32 @@ private struct GuestSurface: UIViewRepresentable {
 
     final class Surface: UIView, GuestDisplay {
         var send: ((String, CGPoint, TimeInterval) -> Void)?
+        /// Shows the frames. The guest's thread sets its contents itself unless direct
+        /// presentation is off (`GuestSession.presentsDirectly`).
+        let frames = CALayer()
 
-        func show(_ frame: CGImage?) {
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            frames.contentsGravity = .resize
+            frames.isOpaque = true
+            layer.addSublayer(frames)
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) is not used")
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            // Frames at the guest's own 320 × 480 keep their pixels sharp.
-            layer.magnificationFilter = (frame?.width ?? 0) <= 320 ? .nearest : .linear
-            layer.contents = frame
+            frames.frame = bounds
             CATransaction.commit()
+        }
+
+        func show(_ frame: CGImage?) {
+            guard frame == nil || !GuestSession.presentsDirectly else { return }
+            GuestSession.present(frame, on: frames)
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {

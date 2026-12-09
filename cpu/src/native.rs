@@ -68,7 +68,8 @@ pub const EMIT_QUAD: u32 = 38;
 pub const PATTERN_TILE: u32 = 39;
 pub const DRAW_POLYGON: u32 = 40;
 pub const SCAN_CONVERT: u32 = 41;
-pub const LAST: u32 = SCAN_CONVERT;
+pub const CLIP_GATHER: u32 = 42;
+pub const LAST: u32 = CLIP_GATHER;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -127,6 +128,7 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         MIX_VERTEX => return crate::polygon::mix_vertex(cpu).ok().flatten(),
         DRAW_POLYGON => return crate::polygon::draw_polygon(cpu).ok().flatten(),
         SCAN_CONVERT => return crate::polygon::scan_convert(cpu).ok().flatten(),
+        CLIP_GATHER => return crate::polygon::clip_gather(cpu).ok().flatten(),
         SET_EXTERIOR => return crate::bounds::set_exterior(cpu).ok().flatten(),
         BOUNDS_UNION => return crate::bounds::union(cpu).ok().flatten(),
         BOUNDS_UNION_INT => return crate::bounds::union_int(cpu).ok().flatten(),
@@ -1037,6 +1039,9 @@ fn mask_steps(mask: u32) -> u32 {
 /// Whether `count` words from `address` can be read and written. Probing the first and the last
 /// word is enough for these arrays, which are shorter than a page.
 fn writable(cpu: &mut Cpu, address: u32, count: u32) -> bool {
+    if cpu.mem.plainly_accessible(address, count as usize * 4, true) {
+        return true;
+    }
     let last = address.wrapping_add((count - 1) * 4);
     for probe in [address, last] {
         match cpu.mem.read32(probe) {
@@ -1255,6 +1260,9 @@ fn add_slopes(cpu: &mut Cpu, mut mask: u32, mut slopes: u32, mut values: u32, d0
 /// Whether every word of `count` words from `address` can be read (and written, when `write`):
 /// probing the first and last word is enough for a span inside one surface.
 fn span_usable(cpu: &mut Cpu, address: u32, count: u32, write: bool) -> bool {
+    if cpu.mem.plainly_accessible(address, count as usize * 4, write) {
+        return true;
+    }
     let last = address.wrapping_add((count - 1).wrapping_mul(4));
     for probe in [address, last] {
         match cpu.mem.read32(probe) {
