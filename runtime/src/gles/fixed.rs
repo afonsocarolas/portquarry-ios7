@@ -6,8 +6,14 @@ use std::io;
 pub(super) enum Operation {
     AlphaFunc,
     ColorBytes,
+    DepthRange,
     Fog,
+    FogFixed,
     FogVector,
+    GetFloat,
+    LineWidth,
+    Normal,
+    PolygonOffset,
     Frustum,
     MultMatrix,
     PopMatrix,
@@ -22,7 +28,13 @@ pub(super) enum Operation {
 pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a60004, Hook::Fixed(Operation::AlphaFunc)),
     (0x36a601e4, Hook::Fixed(Operation::ColorBytes)),
+    (0x36a6037c, Hook::Fixed(Operation::DepthRange)),
     (0x36a604ac, Hook::Fixed(Operation::Fog)),
+    (0x36a604ec, Hook::Fixed(Operation::FogFixed)),
+    (0x36a60678, Hook::Fixed(Operation::GetFloat)),
+    (0x36a60a14, Hook::Fixed(Operation::LineWidth)),
+    (0x36a60b98, Hook::Fixed(Operation::Normal)),
+    (0x36a60cf8, Hook::Fixed(Operation::PolygonOffset)),
     (0x36a604d0, Hook::Fixed(Operation::FogVector)),
     (0x36a60540, Hook::Fixed(Operation::Frustum)),
     (0x36a60b60, Hook::Fixed(Operation::MultMatrix)),
@@ -41,7 +53,7 @@ pub(super) fn call(
     operation: Operation,
     [a, b, c, d]: [u32; 4],
     stack: u32,
-    memory: &Memory,
+    memory: &mut Memory,
 ) -> io::Result<u32> {
     use Operation::*;
     if context.host_index != 0 {
@@ -58,7 +70,52 @@ pub(super) fn call(
             c as u8,
             d as u8
         ),
+        DepthRange => {
+            let (near, far) = (f32::from_bits(a), f32::from_bits(b));
+            if cfg!(target_os = "macos") {
+                gl!(host, c"glDepthRange", (f64, f64), near.into(), far.into());
+            } else {
+                gl!(host, c"glDepthRangef", (f32, f32), near, far);
+            }
+        }
         Fog => gl!(host, c"glFogf", (u32, f32), a, f32::from_bits(b)),
+        FogFixed => {
+            // GL_FOG_MODE takes an enum. The other fog parameters are 16.16 fixed point.
+            let value = if a == 0x0b65 { b as f32 } else { b as i32 as f32 / 65536.0 };
+            gl!(host, c"glFogf", (u32, f32), a, value);
+        }
+        GetFloat => {
+            // Games read the matrices back, as Minecraft PE does to cull chunks outside the view.
+            let count = match a {
+                0x0ba6..=0x0ba8 => 16,                  // Modelview, projection and texture matrices.
+                0x0b00 | 0x0b66 | 0x0c22 => 4,          // Current color, fog color, clear color.
+                0x0b70 | 0x846d | 0x846e | 0x0b12 => 2, // Depth range, point and line size ranges.
+                0x0b21 | 0x0b62..=0x0b64 | 0x0b73 | 0x8038 | 0x2a00 | 0x0b11 => 1,
+                _ => return Ok(context.reject()),
+            };
+            let mut values = [0f32; 16];
+            gl!(host, c"glGetFloatv", (u32, *mut f32), a, values.as_mut_ptr());
+            let bytes: Vec<u8> = values[..count].iter().flat_map(|value| value.to_le_bytes()).collect();
+            if !memory.write_raw(b, &bytes) {
+                return Ok(context.reject());
+            }
+        }
+        LineWidth => gl!(host, c"glLineWidth", (f32), f32::from_bits(a)),
+        Normal => gl!(
+            host,
+            c"glNormal3f",
+            (f32, f32, f32),
+            f32::from_bits(a),
+            f32::from_bits(b),
+            f32::from_bits(c)
+        ),
+        PolygonOffset => gl!(
+            host,
+            c"glPolygonOffset",
+            (f32, f32),
+            f32::from_bits(a),
+            f32::from_bits(b)
+        ),
         FogVector => {
             // GL_FOG_COLOR takes four floats. The other fog parameters take one.
             let value = if a == 0x0b66 {
