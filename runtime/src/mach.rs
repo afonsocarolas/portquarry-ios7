@@ -119,6 +119,8 @@ impl ReceivePort {
 
 pub(crate) struct Mach {
     started: Instant,
+    /// Layer tree commits bring the guest's next vsync forward; `PQ_COMMIT_VSYNC=0` turns it off.
+    commit_vsync: bool,
     next_port: u32,
     replies: HashMap<u32, ReceivePort>,
     port_sets: HashMap<u32, BTreeSet<u32>>,
@@ -152,6 +154,7 @@ impl Mach {
     pub(crate) fn new(wide_context: bool) -> Self {
         Self {
             started: Instant::now(),
+            commit_vsync: std::env::var_os("PQ_COMMIT_VSYNC").is_none_or(|value| value != "0"),
             next_port: 0x203,
             replies: HashMap::new(),
             port_sets: HashMap::new(),
@@ -987,6 +990,9 @@ impl Mach {
         thread_state: impl Fn(u32) -> Option<State>,
     ) -> Result<(), u32> {
         let destination = word(request, 8);
+        if word(request, 20) == 40002 {
+            self.display_commit();
+        }
         if self.trust_port == Some(destination) {
             return self.trust_message(destination, request, memory, vm);
         }

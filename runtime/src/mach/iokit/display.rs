@@ -8,6 +8,15 @@ use std::collections::HashMap;
 pub(super) const WIDTH: u32 = 640;
 pub(super) const HEIGHT: u32 = 960;
 const VSYNC_NS: u64 = 1_000_000_000 / 60;
+/// A commit brings the next vsync forward when it is at least this far away...
+const EARLY_NS: u64 = 2_000_000;
+/// ...and the last one was at least this long ago (`PQ_COMMIT_VSYNC_SPACING_MS`).
+fn spacing() -> u64 {
+    static SPACING: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *SPACING.get_or_init(|| {
+        std::env::var("PQ_COMMIT_VSYNC_SPACING_MS").ok().and_then(|value| value.parse::<u64>().ok()).unwrap_or(8) * 1_000_000
+    })
+}
 
 #[derive(Default)]
 pub(super) struct Display {
@@ -24,6 +33,9 @@ struct Vsync {
     callback: u32,
     refcon: u32,
     deadline: Option<u64>,
+    /// Time and number of the last vsync delivered.
+    last: u64,
+    frame: u64,
 }
 
 impl Display {
@@ -38,6 +50,8 @@ impl Display {
                     callback: 0,
                     refcon: 0,
                     deadline: None,
+                    last: 0,
+                    frame: 0,
                 },
             );
         }
@@ -55,6 +69,18 @@ impl Display {
         self.sync.values().filter_map(|item| item.deadline).min()
     }
 
+    /// A layer tree commit reached the render server: rather than leave it to wait for the next
+    /// vsync of a free-running 60 Hz clock, deliver one now, and count the clock from there.
+    pub(super) fn commit(&mut self, now: u64) {
+        for item in self.sync.values_mut() {
+            if let Some(deadline) = item.deadline {
+                if deadline > now.saturating_add(EARLY_NS) && now >= item.last.saturating_add(spacing()) {
+                    item.deadline = Some(now);
+                }
+            }
+        }
+    }
+
     pub(super) fn refresh(&mut self, now: u64, mut deliver: impl FnMut(u32, &[u8]) -> bool) {
         self.sync.retain(|_, item| {
             let Some(deadline) = item.deadline.filter(|deadline| *deadline <= now) else {
@@ -62,12 +88,14 @@ impl Display {
             };
             let timestamp = now - (now - deadline) % VSYNC_NS;
             item.deadline = timestamp.checked_add(VSYNC_NS);
+            item.last = timestamp;
+            item.frame = (timestamp / VSYNC_NS).max(item.frame + 1);
             let mut completion: Vec<_> = [28u32, 150, item.port, item.callback, item.refcon]
                 .into_iter()
                 .flat_map(u32::to_le_bytes)
                 .collect();
             completion.extend([0; 24]);
-            for value in [timestamp / VSYNC_NS, timestamp, VSYNC_NS] {
+            for value in [item.frame, timestamp, VSYNC_NS] {
                 completion.extend(value.to_le_bytes());
             }
             deliver(item.port, &completion)
