@@ -46,7 +46,7 @@ final class GuestSession: ObservableObject {
     private var preferencesTask = UIBackgroundTaskIdentifier.invalid
     private let frameLock = NSLock()
     private let displayColorSpace = CGColorSpaceCreateDeviceRGB()
-    private var pendingFrame: (image: CGImage, jitActive: Bool)?
+    private var pendingFrame: (image: CGImage, jitActive: Bool, cpu: Double)?
     private var frameScheduled = false
     private var lastSample: (time: Double, spent: Double)?
     private var frameCount = 0
@@ -64,6 +64,8 @@ final class GuestSession: ObservableObject {
     /// Scripted touches and the frames that changed the picture, in system uptime, to measure how the screen follows a drag.
     private var benchmarkTouches: [[Double]] = []
     private var benchmarkChanges: [Double] = []
+    /// The guest thread's CPU time at each entry of `benchmarkChanges`.
+    private var benchmarkCPU: [Double] = []
     private var lastFingerprint: UInt64 = 0
 
     let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -278,7 +280,8 @@ final class GuestSession: ObservableObject {
                         self.recordingBenchmark = label != "end"
                         if label == "end" {
                             let result: [String: Any] = ["marks": self.benchmarkMarks, "frames": self.benchmarkFrames,
-                                                         "touches": self.benchmarkTouches, "changes": self.benchmarkChanges]
+                                                         "touches": self.benchmarkTouches, "changes": self.benchmarkChanges,
+                                                         "cpu": self.benchmarkCPU]
                             do {
                                 let data = try JSONSerialization.data(withJSONObject: result)
                                 try data.write(to: self.diagnosticsDirectory.appendingPathComponent("benchmark.json"), options: .atomic)
@@ -741,8 +744,9 @@ final class GuestSession: ObservableObject {
                                   space: displayColorSpace, bitmapInfo: CGBitmapInfo(rawValue: layout),
                                   provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         else { return }
+        let cpu = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9
         frameLock.lock()
-        pendingFrame = (frame, jitActive)
+        pendingFrame = (frame, jitActive, cpu)
         let schedule = !frameScheduled
         frameScheduled = true
         frameLock.unlock()
@@ -761,6 +765,7 @@ final class GuestSession: ObservableObject {
                 if fingerprint != self.lastFingerprint {
                     self.lastFingerprint = fingerprint
                     self.benchmarkChanges.append(ProcessInfo.processInfo.systemUptime)
+                    self.benchmarkCPU.append(latest.cpu)
                 }
             }
             self.frameCount += 1

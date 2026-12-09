@@ -157,6 +157,31 @@ impl Hasher for AddressHasher {
     }
 }
 
+/// Straight runs of decoded instructions, found by the address they start at. A run ends where
+/// execution usually leaves it, and before any address that has a breakpoint or native routine.
+struct Blocks {
+    table: Vec<BlockRef>,
+    insts: Vec<Inst>,
+    /// The code epoch that every run in `insts` was decoded in.
+    epoch: u64,
+}
+
+#[derive(Clone, Copy)]
+struct BlockRef {
+    /// The PC and Thumb bit of the first instruction.
+    key: u32,
+    epoch: u32,
+    start: u32,
+    len: u16,
+    /// Guest bytes that the run covers.
+    bytes: u16,
+}
+
+const BLOCK_BITS: u32 = 16;
+const BLOCK_LONGEST: usize = 32;
+const BLOCK_ARENA: usize = 1 << 19;
+const NO_BLOCK: BlockRef = BlockRef { key: u32::MAX, epoch: 0, start: 0, len: 0, bytes: 0 };
+
 pub struct Cpu {
     pub st: State,
     pub mem: Memory,
@@ -185,6 +210,7 @@ pub struct Cpu {
     pub last_word: u32,
     pub executed: u64,
     cache: Vec<Cached>,
+    blocks: Blocks,
     #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
     jit: crate::jit::Jit,
     pub cache_misses: u64,
@@ -339,6 +365,7 @@ impl Cpu {
             cache: vec![Cached { key: u32::MAX, epoch: 0, inst: Inst::new(Op::Undefined, 4) }; 1 << CACHE_BITS],
             #[cfg(all(feature = "jit", target_arch = "aarch64", any(target_os = "android", target_os = "ios", target_os = "macos")))]
             jit: crate::jit::Jit::default(),
+            blocks: Blocks { table: vec![NO_BLOCK; 1 << BLOCK_BITS], insts: Vec::new(), epoch: 0 },
             cache_misses: 0,
             check: crate::mem::LOG_WRITES.load(Relaxed).then(Box::default),
             spans: None,
@@ -355,7 +382,8 @@ impl Cpu {
         let bit = (address as usize & ((1 << PAGE_SHIFT) - 1)) >> 1;
         let bits = &mut self.mark_bits[self.mark_slot[page] as usize - 1][bit >> 6];
         let bit = 1 << (bit & 63);
-        let new_mark = PACK_JIT_CACHE_TAGS && *bits & bit == 0;
+        // Decoded runs stop short of marked addresses, so a new one makes them stale.
+        let new_mark = *bits & bit == 0;
         *bits |= bit;
         if new_mark {
             self.mem.bump_epoch("mark");
@@ -598,6 +626,67 @@ impl Cpu {
         Ok(())
     }
 
+    /// Decodes the run of instructions that starts at `pc` and files it under that address.
+    #[cold]
+    #[inline(never)]
+    fn decode_block(&mut self, pc: u32, thumb: bool, epoch: u64) -> Result<BlockRef, Trap> {
+        if self.blocks.epoch != epoch {
+            self.blocks.insts.clear();
+            self.blocks.epoch = epoch;
+        } else if self.blocks.insts.len() + BLOCK_LONGEST > BLOCK_ARENA {
+            self.blocks.insts.clear();
+            self.blocks.table.fill(NO_BLOCK);
+        }
+        let start = self.blocks.insts.len();
+        let mut address = pc;
+        let mut since_it = 4;
+        while self.blocks.insts.len() - start < BLOCK_LONGEST {
+            if address != pc {
+                let slot = self.mark_slot[(address >> PAGE_SHIFT) as usize] as usize;
+                let bit = (address as usize & ((1 << PAGE_SHIFT) - 1)) >> 1;
+                if slot != 0 && self.mark_bits[slot - 1][bit >> 6] >> (bit & 63) & 1 != 0 {
+                    break;
+                }
+            }
+            let mut word = 0;
+            let inst = match Self::decode_at(&mut self.mem, address, thumb, &mut word) {
+                Ok(inst) => inst,
+                Err(trap) if address == pc => {
+                    self.last_word = word;
+                    return Err(trap);
+                }
+                Err(_) => break,
+            };
+            self.cache_misses += 1;
+            #[cfg(feature = "profile")]
+            crate::profile::decoded();
+            // Writes to these pages now take the slow path, which bumps the epoch.
+            self.mem.set_page_flag(address, inst.len as u64, CODE, true);
+            let inst = specialize(inst);
+            self.blocks.insts.push(inst);
+            address = address.wrapping_add(u32::from(inst.len));
+            since_it = if inst.op == Op::It { 0 } else { since_it + 1 };
+            // Execution never goes on past these, unless an IT block makes them conditional.
+            let leaves = match inst.op {
+                Op::Bx | Op::Tb | Op::Svc | Op::Bkpt | Op::Undefined => true,
+                Op::B => inst.cond >= 14,
+                _ => false,
+            };
+            if leaves && since_it > 4 {
+                break;
+            }
+        }
+        let block = BlockRef {
+            key: pc | u32::from(thumb),
+            epoch: epoch as u32,
+            start: start as u32,
+            len: (self.blocks.insts.len() - start) as u16,
+            bytes: address.wrapping_sub(pc) as u16,
+        };
+        self.blocks.table[(pc >> 1) as usize & ((1 << BLOCK_BITS) - 1)] = block;
+        Ok(block)
+    }
+
     #[inline]
     fn call_native(&mut self, id: u32) -> Option<crate::native::Next> {
         #[cfg(feature = "profile")]
@@ -634,7 +723,7 @@ impl Cpu {
         let mut reentry = false;
         // The page of the instructions being run, once it is known to hold no break address.
         let mut clear_page = u32::MAX;
-        let stop = loop {
+        let stop = 'run: loop {
             if left == 0 {
                 break Stop::Count;
             }
@@ -687,6 +776,42 @@ impl Cpu {
                     }
                 }
                 self.skip_break = false;
+            }
+            if !JIT && self.st.it == 0 {
+                let thumb = self.st.thumb;
+                let epoch = self.mem.code_epoch();
+                let mut block = unsafe { *self.blocks.table.get_unchecked((pc >> 1) as usize & ((1 << BLOCK_BITS) - 1)) };
+                if block.key != (pc | u32::from(thumb)) || block.epoch != epoch as u32 {
+                    block = match self.decode_block(pc, thumb, epoch) {
+                        Ok(block) => block,
+                        Err(trap) => break self.trap(trap),
+                    };
+                }
+                // The whole run fits the budget and does not pass over `until`.
+                if u64::from(block.len) <= left && until.wrapping_sub(pc) >= u32::from(block.bytes) {
+                    // Nothing decodes into `insts` while the run executes.
+                    let insts = unsafe { self.blocks.insts.as_ptr().add(block.start as usize) };
+                    for index in 0..usize::from(block.len) {
+                        let inst = unsafe { &*insts.add(index) };
+                        let at = self.st.r[15];
+                        #[cfg(feature = "profile")]
+                        crate::profile::instruction(at);
+                        if let Err(trap) = self.step(inst) {
+                            if matches!(trap, Trap::Svc) {
+                                left -= 1;
+                            }
+                            break 'run self.trap(trap);
+                        }
+                        left -= 1;
+                        if self.st.r[15] != at.wrapping_add(u32::from(inst.len)) || self.st.thumb != thumb {
+                            break;
+                        }
+                    }
+                    if self.stop_requested.load(Relaxed) {
+                        break Stop::Requested;
+                    }
+                    continue;
+                }
             }
             let key = if PACK_JIT_CACHE_TAGS {
                 jit_cache_tag(pc, self.st.thumb)
@@ -933,6 +1058,7 @@ impl Cpu {
         }
     }
 
+    #[inline(always)]
     fn execute(&mut self, i: &Inst) -> Result<(), Trap> {
         match i.op {
             Op::Dp => self.data_processing(i)?,
