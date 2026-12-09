@@ -27,6 +27,8 @@ cargo run --locked --release --manifest-path mobile/Cargo.toml --example drag-be
 - `--features bitmap-accel,android-jit,profile` also writes how often each guest instruction ran and how long each native routine took.
 - `PQ_NATIVE_CHECK=1` runs every native routine and the guest code it replaces from the same state, and compares registers, flags, and memory. The last lines count the calls that differed. This takes several minutes.
 
+[Performance plan](performance-plan.md) lists the measured costs of a frame without JIT and the planned work.
+
 ## ARM64 JIT
 
 ```sh
