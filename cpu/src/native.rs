@@ -68,7 +68,8 @@ pub const EMIT_QUAD: u32 = 38;
 pub const PATTERN_TILE: u32 = 39;
 pub const DRAW_POLYGON: u32 = 40;
 pub const SCAN_CONVERT: u32 = 41;
-pub const LAST: u32 = SCAN_CONVERT;
+pub const CLIP_GATHER: u32 = 42;
+pub const LAST: u32 = CLIP_GATHER;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -127,6 +128,7 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         MIX_VERTEX => return crate::polygon::mix_vertex(cpu).ok().flatten(),
         DRAW_POLYGON => return crate::polygon::draw_polygon(cpu).ok().flatten(),
         SCAN_CONVERT => return crate::polygon::scan_convert(cpu).ok().flatten(),
+        CLIP_GATHER => return crate::polygon::clip_gather(cpu).ok().flatten(),
         SET_EXTERIOR => return crate::bounds::set_exterior(cpu).ok().flatten(),
         BOUNDS_UNION => return crate::bounds::union(cpu).ok().flatten(),
         BOUNDS_UNION_INT => return crate::bounds::union_int(cpu).ok().flatten(),

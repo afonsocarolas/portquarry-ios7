@@ -366,3 +366,85 @@ mod tests {
         assert_eq!(super::mix_color(0xff00_00ff, 0x00ff_ff00, 0), 0xff00_00ff);
     }
 }
+
+/// The vertex gathering in `CA::OGL::clip_primitives` at 0x3149f9e2, run for every triangle or
+/// quad: it copies the 64-byte vertices that the next three or four 16-bit indices pick into the
+/// clipper's buffers, and leaves the registers and flags as that code does at 0x3149fb72.
+///
+/// On entry r12 holds the indices, r2 the position in them and r3 the vertices. The buffers are
+/// at r7-240, r7-228, r7-224 and r7-220, and the number of corners at r7-216.
+pub(crate) fn clip_gather(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let st = cpu.st;
+    let (indices, position, vertices, frame) = (st.r[12], st.r[2], st.r[3], st.r[7]);
+    let slot = |offset: u32| frame.wrapping_sub(offset);
+    let at = indices.wrapping_add(position << 1);
+    let mut sources = [[0u32; 16]; 4];
+    let mut targets = [0u32; 4];
+    // In the guest's order: each buffer address, index and vertex is read after the copies
+    // before it, and the number of corners after the third copy but for its word 12.
+    let mut corners = 0;
+    let mut count = 3;
+    let mut corner = 0;
+    while corner < count {
+        targets[corner] = cpu.mem.read32(slot([240, 228, 224, 220][corner]))?;
+        if corner == 0 {
+            cpu.mem.write32(slot(232), position)?;
+        }
+        let index = u32::from(cpu.mem.read16(at.wrapping_add(corner as u32 * 2))?);
+        let source = vertices.wrapping_add(index << 6);
+        for (word, value) in sources[corner].iter_mut().enumerate() {
+            *value = cpu.mem.read32(source.wrapping_add(word as u32 * 4))?;
+        }
+        for (word, &value) in sources[corner].iter().enumerate() {
+            if corner == 2 && word == 12 {
+                continue;
+            }
+            cpu.mem.write32(targets[corner].wrapping_add(word as u32 * 4), value)?;
+        }
+        if corner == 2 {
+            corners = cpu.mem.read32(slot(216))?;
+            cpu.mem.write32(targets[2].wrapping_add(48), sources[2][12])?;
+            if corners == 4 {
+                count = 4;
+            }
+        }
+        corner += 1;
+    }
+    let r = &mut cpu.st.r;
+    let (third, fourth) = (&sources[2], &sources[3]);
+    r[9] = at;
+    r[12] = targets[0];
+    r[14] = third[7];
+    if count == 4 {
+        r[0] = fourth[15];
+        r[1] = targets[3];
+        r[2] = fourth[13];
+        r[3] = fourth[14];
+        r[4] = fourth[11];
+        r[5] = fourth[10];
+        r[6] = fourth[12];
+        r[9] = fourth[6];
+        r[11] = targets[3].wrapping_add(0x1c);
+    } else {
+        r[0] = corners;
+        r[1] = third[15];
+        r[2] = third[12];
+        r[4] = third[10];
+        r[5] = targets[2];
+        r[6] = third[14];
+        r[11] = third[8];
+    }
+    // cmp r0, #4 at 0x3149fb16, and for a quad `adds r6, r0, #4` at 0x3149fb24 with r0 at its
+    // fourth vertex.
+    let (result, carry, overflow) = if count == 4 {
+        let fourth = vertices.wrapping_add(u32::from(cpu.mem.read16(at.wrapping_add(6))?) << 6);
+        crate::cpu::add_with_carry(fourth, 4, false)
+    } else {
+        crate::cpu::add_with_carry(corners, !4, true)
+    };
+    cpu.st.n = result >> 31 != 0;
+    cpu.st.z = result == 0;
+    cpu.st.c = carry;
+    cpu.st.v = overflow;
+    Ok(Some(Next::Continue(0x3149_fb72)))
+}
