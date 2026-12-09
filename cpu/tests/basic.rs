@@ -265,3 +265,61 @@ fn native_bitmap_sampling_preserves_coregraphics_rounding() {
         assert_eq!(actual, expected);
     }
 }
+
+/// Six `add r0,r0,#1` and a supervisor call: one straight run of decoded instructions.
+fn straight_run() -> Cpu {
+    let mut code = vec![0xe280_0001; 6];
+    code.push(0xef00_0080);
+    machine(&words(&code), false)
+}
+
+#[test]
+fn a_budget_or_an_address_stops_inside_a_straight_run() {
+    let mut cpu = straight_run();
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+    assert_eq!((cpu.st.r[0], cpu.executed), (6, 7));
+    // The run is decoded now. Start again and stop part of the way through it.
+    cpu.st.r[15] = CODE;
+    assert_eq!(cpu.run(4, u32::MAX), Stop::Count);
+    assert_eq!((cpu.st.r[0], cpu.st.r[15]), (10, CODE + 16));
+    cpu.st.r[15] = CODE;
+    assert_eq!(cpu.run(u64::MAX, CODE + 8), Stop::Until);
+    assert_eq!((cpu.st.r[0], cpu.st.r[15]), (12, CODE + 8));
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+    assert_eq!(cpu.st.r[0], 16);
+}
+
+#[test]
+fn a_breakpoint_added_later_stops_inside_a_decoded_run() {
+    let mut cpu = straight_run();
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+    cpu.st.r[15] = CODE;
+    cpu.breaks.insert(CODE + 12);
+    cpu.mark(CODE + 12);
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Break);
+    assert_eq!((cpu.st.r[0], cpu.st.r[15]), (9, CODE + 12));
+}
+
+#[test]
+fn an_it_block_resumes_after_the_budget_ends_inside_it() {
+    // cmp r0,#5; ite eq; moveq r1,#1; movne r1,#2; adds r2,r1,#3; svc 0
+    let code = halves(&[0x2805, 0xbf0c, 0x2101, 0x2102, 0x1cca, 0xdf00]);
+    for stop_after in 1..6 {
+        for (input, chosen) in [(5, 1), (6, 2)] {
+            let mut cpu = machine(&code, true);
+            cpu.st.r[0] = input;
+            assert_eq!(cpu.run(stop_after, u32::MAX), Stop::Count);
+            assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+            assert_eq!((cpu.st.r[1], cpu.st.r[2], cpu.st.it), (chosen, chosen + 3, 0));
+        }
+    }
+}
+
+#[test]
+fn a_branch_leaves_a_decoded_run_early() {
+    // mov r0,#1; cmp r0,#1; beq +8 (to the last add); add r0,#16; add r0,#16; add r0,#2; svc
+    let code = words(&[0xe3a0_0001, 0xe350_0001, 0x0a00_0001, 0xe280_0010, 0xe280_0010, 0xe280_0002, 0xef00_0080]);
+    let mut cpu = machine(&code, false);
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+    assert_eq!((cpu.st.r[0], cpu.executed), (3, 5));
+}
