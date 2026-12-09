@@ -595,9 +595,9 @@ impl Files {
         online: bool,
     ) -> BsdResult {
         let descriptor = self.free_descriptor()?;
-        if online && matches!(family, AF_INET | AF_INET6) {
+        if matches!(family, AF_INET | AF_INET6) {
             self.network_sockets
-                .insert(descriptor, NetworkSocket::new(family, kind, protocol)?);
+                .insert(descriptor, NetworkSocket::new(family, kind, protocol, !online)?);
         } else {
             self.local_sockets
                 .insert(descriptor, Socket::new(family, kind, protocol)?);
