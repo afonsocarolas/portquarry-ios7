@@ -77,7 +77,9 @@ pub const EMIT_QUAD_SIMPLE: u32 = 45;
 pub const SHAPE_COPY: u32 = 46;
 /// `CA::(anonymous)::shape_subtract` at 0x31448f2c.
 pub const SHAPE_SUBTRACT: u32 = 47;
-pub const LAST: u32 = SHAPE_SUBTRACT;
+/// The general case of `CA::Shape::intersect`, from 0x3141fbda.
+pub const SHAPE_INTERSECT: u32 = 48;
+pub const LAST: u32 = SHAPE_INTERSECT;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -132,6 +134,7 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         WORD_FILL => return word_fill(cpu).ok().flatten(),
         SHAPE_COPY => return shape_copy(cpu).ok().flatten(),
         SHAPE_SUBTRACT => return crate::shape::shape_subtract(cpu).ok().flatten(),
+        SHAPE_INTERSECT => return crate::shape::shape_intersect(cpu).ok().flatten(),
         EMIT_QUAD_TRANSLATE => return crate::quad::emit_quad_translate(cpu).ok().flatten(),
         EMIT_QUAD => return crate::quad::emit_quad(cpu).ok().flatten(),
         EMIT_QUAD_SIMPLE => return crate::quad::emit_quad_simple(cpu).ok().flatten(),

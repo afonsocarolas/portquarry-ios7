@@ -71,55 +71,58 @@ fn close_row(memory: &mut Pending, free: &mut u32, row: &mut u32, previous: &mut
     Ok(())
 }
 
-/// `CA::(anonymous)::shape_subtract(ShapeHandle&, const int* a, const int* b)` at 0x31448f2c:
-/// the rows of `a` less those of `b`, row by row, until either runs out; the rest of `a` goes to
-/// `ShapeHandle::finish`, which the guest reaches by a tail call. When the buffer has to grow,
-/// the guest does it all.
-pub(crate) fn shape_subtract(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
-    let r = cpu.st.r;
-    let handle = r[0];
-    let mut memory = Pending { cpu, writes: HashMap::new(), steps: 0 };
+/// Where a merge stopped, and the rows it held in its frame when it did.
+struct Merged {
+    /// The row of `a` it stopped at, whose rows are left over.
+    rest: u32,
+    /// The next row of `a`, once any row was merged.
+    next_a: Option<u32>,
+    held_a: u32,
+    held_b: u32,
+    next_b: u32,
+}
+
+/// The loop the set operations share: the rows of `a` and `b` merged row by row into the handle
+/// until either runs out. Within a row the x values of both alternate the state between 0 and
+/// 3, a's in bit 0 and b's in bit 1, and an x goes out when the state enters or leaves `keep`
+/// (1 for `a` less `b`, 3 for both). When `rest_of_a`, x values of `a` past the end of `b`'s go
+/// out as they are. `None` when the buffer would have to grow.
+fn merge(memory: &mut Pending, handle: u32, a: u32, b: u32, keep: u32, rest_of_a: bool) -> Result<Option<Merged>, Fault> {
     let base = memory.read(handle)?;
     let capacity = memory.read(base.wrapping_add(4))?;
     let mut free = memory.read(handle.wrapping_add(4))?;
     let mut row = memory.read(handle.wrapping_add(8))?;
     let mut previous = memory.read(handle.wrapping_add(12))?;
-    // The rows of b and a in force, which the frame keeps, and the next rows of each.
-    let (mut held_b, mut held_a) = (r[2].wrapping_add(8), r[1].wrapping_add(8));
-    let (mut a, mut b) = (r[1].wrapping_add(8), r[2].wrapping_add(8));
-    let rest = loop {
+    let (mut a, mut b) = (a, b);
+    let mut merged = Merged { rest: a, next_a: None, held_a: a, held_b: b, next_b: b };
+    loop {
         let a_y = memory.read(a)?;
         if a_y == END {
-            break a;
+            break;
         }
         let mut y = memory.read(b)?;
         if y == END {
-            break a;
+            break;
         }
         let order = a_y.wrapping_sub(y) as i32;
-        let (a_length, b_length, next_a, next_b);
+        let (a_length, b_length, next_a);
         if order >= 1 {
-            a_length = memory.read(held_a.wrapping_add(4))?;
+            a_length = memory.read(merged.held_a.wrapping_add(4))?;
             next_a = a;
-            b_length = memory.read(b.wrapping_add(4))?;
-            held_b = b;
-            next_b = b.wrapping_add(b_length.wrapping_mul(4));
         } else {
             a_length = memory.read(a.wrapping_add(4))?;
-            let after = a.wrapping_add(a_length.wrapping_mul(4));
-            held_a = a;
-            if order <= -1 {
-                next_b = b;
-                next_a = after;
-                y = a_y;
-                b_length = memory.read(held_b.wrapping_add(4))?;
-            } else {
-                next_a = after;
-                b_length = memory.read(b.wrapping_add(4))?;
-                held_b = b;
-                next_b = b.wrapping_add(b_length.wrapping_mul(4));
-            }
+            next_a = a.wrapping_add(a_length.wrapping_mul(4));
+            merged.held_a = a;
         }
+        if order <= -1 {
+            y = a_y;
+            b_length = memory.read(merged.held_b.wrapping_add(4))?;
+        } else {
+            b_length = memory.read(b.wrapping_add(4))?;
+            merged.held_b = b;
+            merged.next_b = b.wrapping_add(b_length.wrapping_mul(4));
+        }
+        merged.next_a = Some(next_a);
         let mut a_left = a_length.wrapping_sub(2);
         let needed = (free.wrapping_add(a_left.wrapping_add(b_length).wrapping_mul(4)).wrapping_sub(base)) as i32 >> 2;
         if needed > capacity as i32 {
@@ -128,7 +131,7 @@ pub(crate) fn shape_subtract(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
         memory.write(free, y);
         memory.write(free.wrapping_add(4), 0);
         free = free.wrapping_add(8);
-        let mut a_x = held_a.wrapping_add(8);
+        let mut a_x = merged.held_a.wrapping_add(8);
         let a_done = 'merge: {
             if a_left == 0 {
                 break 'merge true;
@@ -137,7 +140,7 @@ pub(crate) fn shape_subtract(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
             if b_left == 0 {
                 break 'merge false;
             }
-            let mut b_x = held_b.wrapping_add(8);
+            let mut b_x = merged.held_b.wrapping_add(8);
             let mut state = 0u32;
             loop {
                 let bv = memory.read(b_x)?;
@@ -162,7 +165,7 @@ pub(crate) fn shape_subtract(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
                         value = av;
                     }
                 }
-                if state == 1 || next == 1 {
+                if state == keep || next == keep {
                     memory.write(free, value);
                     free = free.wrapping_add(4);
                 }
@@ -175,22 +178,73 @@ pub(crate) fn shape_subtract(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
                 }
             }
         };
-        if !a_done {
+        if rest_of_a && !a_done {
             for index in 0..a_left {
                 let value = memory.read(a_x.wrapping_add(index * 4))?;
                 memory.write(free.wrapping_add(index * 4), value);
             }
             free = free.wrapping_add(a_left.wrapping_mul(4));
         }
-        close_row(&mut memory, &mut free, &mut row, &mut previous)?;
+        close_row(memory, &mut free, &mut row, &mut previous)?;
         a = next_a;
-        b = next_b;
-    };
+        b = merged.next_b;
+    }
+    merged.rest = a;
     memory.write(handle.wrapping_add(4), free);
     memory.write(handle.wrapping_add(8), row);
     memory.write(handle.wrapping_add(12), previous);
+    Ok(Some(merged))
+}
+
+/// `CA::(anonymous)::shape_subtract(ShapeHandle&, const int* a, const int* b)` at 0x31448f2c:
+/// the rows of `a` less those of `b`, until either runs out; the rest of `a` goes to
+/// `ShapeHandle::finish`, which the guest reaches by a tail call. When the buffer has to grow,
+/// the guest does it all.
+pub(crate) fn shape_subtract(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let r = cpu.st.r;
+    let mut memory = Pending { cpu, writes: HashMap::new(), steps: 0 };
+    let Some(merged) = merge(&mut memory, r[0], r[1].wrapping_add(8), r[2].wrapping_add(8), 1, true)? else {
+        return Ok(None);
+    };
     memory.commit()?;
-    cpu.st.r[0] = handle;
-    cpu.st.r[1] = rest;
+    cpu.st.r[1] = merged.rest;
     Ok(Some(Next::Resume(FINISH, PRESERVED | 0b11 | 1 << 14)))
+}
+
+/// The general case of `CA::Shape::intersect(const Shape*) const` at 0x3141fb14, from 0x3141fbda
+/// with the shapes in r0 and r1: a `ShapeHandle` set up in the frame, with its buffer of 0x400
+/// words, and the rows of both merged into it, up to the call of `ShapeHandle::finish` at
+/// 0x3141fd78. The frame's slots are left as the guest leaves them.
+pub(crate) fn shape_intersect(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let r = cpu.st.r;
+    let (a, b, sp) = (r[0].wrapping_add(8), r[1].wrapping_add(8), r[13]);
+    let mut memory = Pending { cpu, writes: HashMap::new(), steps: 0 };
+    let handle = sp.wrapping_add(0x10);
+    for (offset, value) in [
+        (0x10, sp.wrapping_add(0x20)),
+        (0x14, sp.wrapping_add(0x30)),
+        (0x18, sp.wrapping_add(0x30)),
+        (0x1c, sp.wrapping_add(0x28)),
+        (0x20, 1),
+        (0x24, 0x400),
+        (0x28, 0x8000_0000),
+        (0x2c, 2),
+        (0x1020, 0),
+        (0x4, b),
+        (0xc, a),
+        (0x8, b),
+    ] {
+        memory.write(sp.wrapping_add(offset), value);
+    }
+    let Some(merged) = merge(&mut memory, handle, a, b, 3, false)? else {
+        return Ok(None);
+    };
+    if let Some(next_a) = merged.next_a {
+        memory.write(sp, next_a);
+    }
+    memory.write(sp.wrapping_add(4), merged.held_b);
+    memory.write(sp.wrapping_add(8), merged.next_b);
+    memory.write(sp.wrapping_add(0xc), merged.held_a);
+    memory.commit()?;
+    Ok(Some(Next::Resume(0x3141_fd78, 1 << 13)))
 }
