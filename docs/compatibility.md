@@ -1,5 +1,13 @@
 # Compatibility
 
+## PortQuarry 0.5.19 fixes
+
+- **Minecraft PE 0.3.3 ([issue #23](https://github.com/atomsprout/portquarry/issues/23)):** it now starts with guest network access off. With access off, AF_INET and AF_INET6 sockets used to fail with EAFNOSUPPORT. They now work on the host loopback only, and other destinations are unreachable, as on a phone with no connection.
+- **UIKit pages over GL views:** pages that replace a GL view, such as Minecraft PE's Settings page, are now drawn. The backmost window is left out only while it still holds the GL drawable.
+- **Android:** opening iOS 6 waits up to five seconds for the guest data lock. Before, it could fail with "os error 11" right after the app had been killed.
+
+We checked Minecraft PE 0.3.3 with guest network access off on an iPhone 14 (interpreter) and a Pixel 6. On both, the title screen and the Settings page appeared, and Done returned to the title screen.
+
 ## PortQuarry 0.5.18 render server routines
 
 PortQuarry 0.5.18 runs more of the render server natively: the rasterizer taking up its next edges, the quad emitter for scaled, turned and flipped layers, and the region intersection and subtraction. On a Mac with the JIT off, a Settings frame now runs about 883,000 interpreted instructions instead of 979,000. We ran 0.5.17 and 0.5.18 in turn, using the same scripted drags as for 0.5.17.

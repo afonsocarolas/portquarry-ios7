@@ -38,10 +38,13 @@ struct SocketState {
     no_sigpipe: Cell<bool>,
     status: Cell<u32>,
     dns: bool,
+    /// Created while the guest network was off: like a phone without a connection, the socket
+    /// works on the host loopback, and anything else is unreachable.
+    offline: bool,
 }
 
 impl NetworkSocket {
-    pub(crate) fn new(family: u32, kind: u32, protocol: u32) -> Result<Self, u32> {
+    pub(crate) fn new(family: u32, kind: u32, protocol: u32, offline: bool) -> Result<Self, u32> {
         let domain = match family {
             AF_INET => Domain::IPV4,
             AF_INET6 => Domain::IPV6,
@@ -54,7 +57,9 @@ impl NetworkSocket {
             _ => return Err(44),          // ESOCKTNOSUPPORT.
         };
         let host = Socket::new(domain, kind, Some(protocol)).map_err(socket_error)?;
-        Self::from_host(host, family, kind, false, false)
+        let mut socket = Self::from_host(host, family, kind, false, false)?;
+        Rc::get_mut(&mut socket.socket).expect("new socket").offline = offline;
+        Ok(socket)
     }
 
     pub(crate) fn resolver(host: Socket, no_sigpipe: bool) -> Result<Self, u32> {
@@ -100,6 +105,7 @@ impl NetworkSocket {
                 no_sigpipe: Cell::new(no_sigpipe),
                 status: Cell::new(2),
                 dns,
+                offline: false,
             }),
         })
     }
@@ -116,13 +122,13 @@ impl NetworkSocket {
     }
 
     pub(crate) fn uses_guest_network(&self) -> bool {
-        self.socket.dns || matches!(self.socket.family, AF_INET | AF_INET6)
+        !self.socket.offline && (self.socket.dns || matches!(self.socket.family, AF_INET | AF_INET6))
     }
 
     pub(crate) fn connect(&self, raw: &[u8]) -> Result<u32, u32> {
         self.socket
             .host
-            .connect(&self.address(raw)?)
+            .connect(&self.reachable(raw)?)
             .map_err(socket_error)?;
         Ok(0)
     }
@@ -243,7 +249,7 @@ impl NetworkSocket {
         let count = if let Some(destination) = destination {
             self.socket
                 .host
-                .send_to_with_flags(bytes, &self.address(destination)?, flags)
+                .send_to_with_flags(bytes, &self.reachable(destination)?, flags)
         } else {
             self.socket.host.send_with_flags(bytes, flags)
         };
@@ -351,6 +357,16 @@ impl NetworkSocket {
         let result =
             unsafe { libc::ioctl(self.socket.host.as_raw_fd(), libc::FIONREAD, &mut waiting) };
         syscall_result(result).map(|()| waiting)
+    }
+
+    /// The address to connect or send to, which for a socket made while offline must be on
+    /// the host loopback.
+    fn reachable(&self, raw: &[u8]) -> Result<SockAddr, u32> {
+        let address = self.address(raw)?;
+        if self.socket.offline && !address.as_socket().is_some_and(|address| address.ip().is_loopback()) {
+            return Err(51); // ENETUNREACH.
+        }
+        Ok(address)
     }
 
     fn address(&self, raw: &[u8]) -> Result<SockAddr, u32> {
@@ -556,5 +572,25 @@ fn socket_error(error: io::Error) -> u32 {
         Some(libc::EHOSTUNREACH) => 65,
         Some(libc::EPIPE) => 32,
         _ => bsd::errno(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inet(ip: [u8; 4], port: u16) -> Vec<u8> {
+        pack_address(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(ip), port)))
+    }
+
+    #[test]
+    fn offline_sockets_reach_only_the_loopback() {
+        let socket = NetworkSocket::new(AF_INET, 2, 0, true).unwrap();
+        assert_eq!(socket.bind(&inet([0, 0, 0, 0], 0)), Ok(0));
+        assert!(!socket.uses_guest_network());
+        assert_eq!(socket.send(b"ping", 0, Some(&inet([255, 255, 255, 255], 19132))), Err(51));
+        assert_eq!(socket.connect(&inet([8, 8, 8, 8], 53)), Err(51));
+        let local = socket.local_address().unwrap();
+        assert_eq!(socket.send(b"ping", 0, Some(&local)), Ok(4));
     }
 }
