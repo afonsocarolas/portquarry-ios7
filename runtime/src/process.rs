@@ -1597,19 +1597,16 @@ impl Process {
                         && address == observer.address + crate::uikit::FIRST_WINDOW
                 }) {
                     if self.gles.latest_frame().is_some() {
-                        // The backmost window contains the GL drawable. Its pixels come from the
-                        // host framebuffer, and UIKit supplies the windows layered above it.
-                        let next = if self.cpu.st.r[5] > 1 {
-                            let layer = observer.address + crate::uikit::WINDOW_LAYER;
-                            if self.cpu.breaks.insert(layer) {
-                                self.cpu.mark(layer);
-                            }
-                            self.cpu.st.r[7] = 1;
-                            crate::uikit::NEXT_WINDOW
-                        } else {
-                            crate::uikit::WINDOWS_RENDERED
-                        };
-                        self.cpu.st.r[15] = observer.address + next;
+                        // The backmost window usually holds the GL drawable, whose pixels come
+                        // from the host framebuffer; UIKit supplies the windows above it. Every
+                        // window stops at WINDOW_LAYER, which leaves out the backmost one while
+                        // it holds the drawable.
+                        let layer = observer.address + crate::uikit::WINDOW_LAYER;
+                        if self.cpu.breaks.insert(layer) {
+                            self.cpu.mark(layer);
+                        }
+                        self.cpu.st.r[7] = 0; // The `movs r7, #0` at FIRST_WINDOW.
+                        self.cpu.st.r[15] = observer.address + crate::uikit::NEXT_WINDOW;
                     } else {
                         self.cpu.skip_break = true;
                     }
@@ -1619,7 +1616,15 @@ impl Process {
                     self.capture_all_windows()
                         && address == observer.address + crate::uikit::WINDOW_LAYER
                 }) {
-                    if self.gles.latest_frame().is_some() {
+                    let window = self.cpu.st.r[0];
+                    if self.gles.latest_frame().is_some()
+                        && self.cpu.st.r[7] == 0
+                        && crate::uikit::window_contains_layer(&self.cpu, window, self.gles.drawable_layer())
+                    {
+                        // Once a full-screen modal view has replaced the GL view, as Minecraft
+                        // PE's settings do, the backmost window is drawn like the others.
+                        self.cpu.st.r[15] = observer.address + crate::uikit::ADVANCE_WINDOW;
+                    } else if self.gles.latest_frame().is_some() {
                         self.cpu.st.r[1] = self.cpu.st.r[6];
                         self.cpu.st.r[14] = (observer.address + crate::uikit::ADVANCE_WINDOW) | 1;
                         self.cpu.st.r[15] = observer.address + crate::uikit::RENDER_WINDOW;

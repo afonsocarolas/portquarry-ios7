@@ -211,6 +211,8 @@ pub(crate) struct Gles {
     frame: Option<DisplayFrame>,
     latest_frame: Option<DisplayFrame>,
     capturing: bool,
+    /// The CAEAGLLayer last given to `renderbufferStorage:fromDrawable:`.
+    drawable_layer: u32,
 }
 
 struct Context {
@@ -268,6 +270,10 @@ impl Gles {
         let frame = self.frame.take()?;
         self.latest_frame = Some(frame.clone());
         Some(frame)
+    }
+
+    pub(crate) fn drawable_layer(&self) -> u32 {
+        self.drawable_layer
     }
 
     pub(crate) fn latest_frame(&self) -> Option<&DisplayFrame> {
@@ -557,6 +563,7 @@ impl Gles {
                 if receiver == 0 || receiver != current || argument != RENDERBUFFER || layer == 0 {
                     return Ok(Some(0));
                 }
+                self.drawable_layer = layer;
                 self.drawable_queries.start(cpu, vm, thread)?;
                 return Ok(None);
             }

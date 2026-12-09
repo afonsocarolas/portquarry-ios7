@@ -42,6 +42,34 @@ pub(crate) fn call_save_preferences(cpu: &mut Cpu, return_address: u32) -> io::R
     )
 }
 
+/// Whether `layer`, a CALayer, is in the layer tree of `window`, a UIWindow, as far as the
+/// model tree in memory shows; layers being changed in an open transaction count as inside.
+/// Offsets are those of 10A403: `UIView`'s layer ivar, `CALayer`'s `CA::Layer`, and its
+/// superlayer and owning CALayer.
+pub(crate) fn window_contains_layer(cpu: &Cpu, window: u32, layer: u32) -> bool {
+    const VIEW_LAYER_IVAR: u32 = 0x39ee_dd5c;
+    const LAYER_IVAR: u32 = 0x397a_78d0;
+    let word = |address: u32| {
+        let mut bytes = [0; 4];
+        cpu.mem.read_raw(address, &mut bytes).then(|| u32::from_le_bytes(bytes))
+    };
+    let walk = || -> Option<bool> {
+        let window_layer = word(window.checked_add(word(VIEW_LAYER_IVAR)?)?)?;
+        let mut node = word(layer.checked_add(word(LAYER_IVAR)?)?.checked_add(8)?)?;
+        for _ in 0..64 {
+            if node == 0 {
+                return Some(false);
+            }
+            if word(node + 4)? & 0x18000 != 0 || word(node + 0xc)? == window_layer {
+                return Some(true);
+            }
+            node = word(node + 8)?;
+        }
+        Some(true)
+    };
+    walk().unwrap_or(true)
+}
+
 /// UIKit's `_UIApp` pointer and its interaction-suppression count in 10A403.
 pub(crate) fn blocks_interaction(cpu: &Cpu) -> bool {
     let word = |address| {
