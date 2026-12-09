@@ -40,7 +40,7 @@ The largest groups of interpreted instructions in a Settings frame:
 This is the main work, since the interpreter takes about 77% of a frame.
 
 - **1a. Decode basic blocks.** Today every instruction is looked up in a 12.6 MB direct-mapped table that spends 24 bytes on every two bytes of code, and every instruction checks the budget, the break page, the code epoch and the stop flag. Store decoded blocks contiguously, check at block ends, compute flags lazily, and fuse compares with the branches that follow them. Estimated gain: 1.5 to 1.8 times.
-  The first step is done: straight runs are decoded once and executed a run at a time, with the checks at the ends of a run. A Settings frame on the iPhone 14 fell from about 19.5 ms to 13.7 ms, and the drag rose from 51 to 58 fps. Lazy flags and fused compares remain. [Measurements](compatibility.md#interpreter-after-portquarry-0514)
+  The first step shipped in 0.5.15: straight runs are decoded once and executed a run at a time, with the checks at the ends of a run. A Settings frame on the iPhone 14 fell from about 19.5 ms to 13.7 ms, and the drag rose from 51 to 58 fps. Lazy flags and fused compares remain. [Measurements](compatibility.md#portquarry-0515-interpreter)
 - **1b. Threaded execution.** Dispatch with tail calls, keep guest registers in host registers, and use the host's NZCV flags for the guest's. Stable Rust does not guarantee tail calls, so the handlers need assembly or C with `musttail`. Estimated total gain: 2.5 to 3 times.
 - Check both against the CPU tests, `cpu/tools/shadow`, and a block-by-block comparison with the current interpreter.
 

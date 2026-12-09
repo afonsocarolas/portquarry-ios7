@@ -1,10 +1,10 @@
 # Compatibility
 
-## Interpreter after PortQuarry 0.5.14
+## PortQuarry 0.5.15 interpreter
 
-The development build after 0.5.14 decodes straight runs of guest instructions once and executes a run at a time when the JIT is off. We compared it with 0.5.14 on an iPhone 14 with iOS 17.3.1 in interpreter mode. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. The 0.5.14 figures are the two 0.5.13 runs below, whose drawing code 0.5.14 shares. Each cell gives the median of each run.
+PortQuarry 0.5.15 decodes straight runs of guest instructions once and executes a run at a time when the JIT is off. We compared it with 0.5.14 on an iPhone 14 with iOS 17.3.1 in interpreter mode. Each run made four slow scripted drags with 60 Hz touches. Catch-up is how long the screen kept moving after the finger stopped while still held down. The 0.5.14 figures are the two 0.5.13 runs below, whose drawing code 0.5.14 shares. Each cell gives the median of each run.
 
-| Drag | FPS, 0.5.14 | FPS, new | Catch-up, 0.5.14 | Catch-up, new |
+| Drag | FPS, 0.5.14 | FPS, 0.5.15 | Catch-up, 0.5.14 | Catch-up, 0.5.15 |
 | --- | ---: | ---: | ---: | ---: |
 | Home pages | 55.9 and 56.2 | 56.5 and 56.2 | 16 and 16 ms | 11 and 11 ms |
 | Settings list | 51.0 and 50.8 | 58.2 and 57.9 | 47 and 44 ms | 16 and 13 ms |
