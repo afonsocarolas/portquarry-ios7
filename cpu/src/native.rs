@@ -73,7 +73,11 @@ pub const EDGE_ADVANCE: u32 = 43;
 pub const EDGE_ADVANCE_ENTRY: u32 = 44;
 /// `CA::OGL::emit_quad_simple` at 0x3144c4b4.
 pub const EMIT_QUAD_SIMPLE: u32 = 45;
-pub const LAST: u32 = EMIT_QUAD_SIMPLE;
+/// The copy of a finished shape into its own memory in `CA::ShapeHandle::finish`, at 0x314492dc.
+pub const SHAPE_COPY: u32 = 46;
+/// `CA::(anonymous)::shape_subtract` at 0x31448f2c.
+pub const SHAPE_SUBTRACT: u32 = 47;
+pub const LAST: u32 = SHAPE_SUBTRACT;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -126,6 +130,8 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         PLANE_DISTANCES => return plane_distances(cpu).ok().flatten(),
         COPY_128 => return copy_128(cpu).ok().flatten(),
         WORD_FILL => return word_fill(cpu).ok().flatten(),
+        SHAPE_COPY => return shape_copy(cpu).ok().flatten(),
+        SHAPE_SUBTRACT => return crate::shape::shape_subtract(cpu).ok().flatten(),
         EMIT_QUAD_TRANSLATE => return crate::quad::emit_quad_translate(cpu).ok().flatten(),
         EMIT_QUAD => return crate::quad::emit_quad(cpu).ok().flatten(),
         EMIT_QUAD_SIMPLE => return crate::quad::emit_quad_simple(cpu).ok().flatten(),
@@ -1473,6 +1479,24 @@ fn word_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     (cpu.st.r[1], cpu.st.r[6]) = (end, 0);
     flags_equal(cpu);
     Ok(Some(Next::Continue(0x314b_6f2a)))
+}
+
+/// The loop at 0x314492dc in `CA::ShapeHandle::finish`, which copies the r6 words of a finished
+/// shape from r1 to the memory at r2 just allocated for it (also in r0, which it copies to r5).
+fn shape_copy(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let (from, to, count) = (cpu.st.r[1], cpu.st.r[2], cpu.st.r[6]);
+    if !(1..=0x10_0000).contains(&count) || !span_usable(cpu, from, count, false) || !span_usable(cpu, to, count, true) {
+        return Ok(None);
+    }
+    let mut last = 0;
+    for offset in 0..count {
+        last = cpu.mem.read32(from.wrapping_add(offset * 4))?;
+        cpu.mem.write32(to.wrapping_add(offset * 4), last)?;
+    }
+    let r = &mut cpu.st.r;
+    (r[1], r[2], r[3], r[5], r[6]) = (from.wrapping_add(count * 4), to.wrapping_add(count * 4), last, r[0], 0);
+    flags_equal(cpu);
+    Ok(Some(Next::Continue(0x3144_92ea)))
 }
 
 /// One pass of `values[i] += slopes[i]` over the values in use.

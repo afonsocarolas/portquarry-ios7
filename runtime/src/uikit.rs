@@ -79,6 +79,8 @@ pub(crate) fn install_compositor_routines(cpu: &mut Cpu, optimize_notes: bool) {
         (0x31423ac0, native::EMIT_QUAD_TRANSLATE),
         (0x31423640, native::EMIT_QUAD),
         (0x3144c4b4, native::EMIT_QUAD_SIMPLE),
+        (0x314492dc, native::SHAPE_COPY),
+        (0x31448f2c, native::SHAPE_SUBTRACT),
         (0x3144ba42, native::PATTERN_TILE),
         (0x314a0110, native::MIX_VERTEX),
         (0x314b7ea4, native::DRAW_POLYGON),
