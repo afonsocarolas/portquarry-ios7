@@ -69,7 +69,17 @@ pub const PATTERN_TILE: u32 = 39;
 pub const DRAW_POLYGON: u32 = 40;
 pub const SCAN_CONVERT: u32 = 41;
 pub const CLIP_GATHER: u32 = 42;
-pub const LAST: u32 = CLIP_GATHER;
+pub const EDGE_ADVANCE: u32 = 43;
+pub const EDGE_ADVANCE_ENTRY: u32 = 44;
+/// `CA::OGL::emit_quad_simple` at 0x3144c4b4.
+pub const EMIT_QUAD_SIMPLE: u32 = 45;
+/// The copy of a finished shape into its own memory in `CA::ShapeHandle::finish`, at 0x314492dc.
+pub const SHAPE_COPY: u32 = 46;
+/// `CA::(anonymous)::shape_subtract` at 0x31448f2c.
+pub const SHAPE_SUBTRACT: u32 = 47;
+/// The general case of `CA::Shape::intersect`, from 0x3141fbda.
+pub const SHAPE_INTERSECT: u32 = 48;
+pub const LAST: u32 = SHAPE_INTERSECT;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -122,13 +132,19 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         PLANE_DISTANCES => return plane_distances(cpu).ok().flatten(),
         COPY_128 => return copy_128(cpu).ok().flatten(),
         WORD_FILL => return word_fill(cpu).ok().flatten(),
+        SHAPE_COPY => return shape_copy(cpu).ok().flatten(),
+        SHAPE_SUBTRACT => return crate::shape::shape_subtract(cpu).ok().flatten(),
+        SHAPE_INTERSECT => return crate::shape::shape_intersect(cpu).ok().flatten(),
         EMIT_QUAD_TRANSLATE => return crate::quad::emit_quad_translate(cpu).ok().flatten(),
         EMIT_QUAD => return crate::quad::emit_quad(cpu).ok().flatten(),
+        EMIT_QUAD_SIMPLE => return crate::quad::emit_quad_simple(cpu).ok().flatten(),
         PATTERN_TILE => return crate::quad::pattern_tile(cpu).ok().flatten(),
         MIX_VERTEX => return crate::polygon::mix_vertex(cpu).ok().flatten(),
         DRAW_POLYGON => return crate::polygon::draw_polygon(cpu).ok().flatten(),
         SCAN_CONVERT => return crate::polygon::scan_convert(cpu).ok().flatten(),
         CLIP_GATHER => return crate::polygon::clip_gather(cpu).ok().flatten(),
+        EDGE_ADVANCE => return edge_advance(cpu, true).ok().flatten(),
+        EDGE_ADVANCE_ENTRY => return edge_advance(cpu, false).ok().flatten(),
         SET_EXTERIOR => return crate::bounds::set_exterior(cpu).ok().flatten(),
         BOUNDS_UNION => return crate::bounds::union(cpu).ok().flatten(),
         BOUNDS_UNION_INT => return crate::bounds::union_int(cpu).ok().flatten(),
@@ -1143,6 +1159,235 @@ fn edge_start_second(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     Ok(Some(Next::Continue(0x314b_7a86)))
 }
 
+/// floorf through its stub at 0x314feec4, with the registers and flags it leaves; `back` is the
+/// return address in lr.
+fn floorf_call(cpu: &mut Cpu, back: u32) {
+    let x = cpu.st.r[0];
+    let magnitude = x & 0x7fff_ffff;
+    let st = &mut cpu.st;
+    if magnitude >= 0x3f80_0000 {
+        (st.r[1], st.r[2], st.r[3]) = ((magnitude - 0x3f80_0000) >> 23, 0x007f_ffff, 0xff80_0000);
+        (st.n, st.z, st.c, st.v) = ((x as i32) < 0, x == 0, true, false);
+    } else {
+        (st.r[1], st.r[2], st.r[3]) = (0x8000_0000, 0x3f80_0000, 0x8080_0000);
+        compare(cpu, x, 0x8080_0000);
+    }
+    let st = &mut cpu.st;
+    st.r[0] = libm_round(x, false);
+    (st.r[12], st.r[14]) = (FLOORF_POINTER, back);
+}
+
+/// `vcmpe.f32 s, #0` and `vmrs APSR_nzcv, fpscr`; true when the value is zero.
+fn compare_zero(cpu: &mut Cpu, value: u32) -> bool {
+    let flags = crate::simd::vfp_compare32(&cpu.st, value, 0);
+    set_fpscr_flags(cpu, flags);
+    let st = &mut cpu.st;
+    (st.n, st.z, st.c, st.v) = (flags & 8 != 0, flags & 4 != 0, flags & 2 != 0, flags & 1 != 0);
+    st.z
+}
+
+/// The rasterizer taking up its next edges, from 0x314b789c to the jump back to 0x314b7890 (or
+/// to 0x314b7be2 when the polygon is done). An edge whose end lies above the scanline is passed
+/// over. For each edge taken up, the reciprocal of its height is worked out, the loops at
+/// 0x314b7920 and 0x314b7a3a set up its values, and floorf of its end gives the scanline where
+/// it ends. Everything it keeps is on the stack, which is checked first.
+///
+/// The rasterizer's entry jumps to 0x314b78a0 with r0 and r3 already set (`loaded` false); from
+/// 0x314b789c they are loaded from the stack first.
+fn edge_advance(cpu: &mut Cpu, loaded: bool) -> Result<Option<Next>, Fault> {
+    use crate::simd::{float_pair, neon_to_s32, s32_to_float, vfp_div32};
+    if cpu.mem.read32(FLOORF_POINTER)? != FLOORF {
+        return Ok(None);
+    }
+    let sp = cpu.st.r[13];
+    if !writable(cpu, sp, 0x2f0 / 4 + 32) {
+        return Ok(None);
+    }
+    let slot = |offset: u32| sp.wrapping_add(offset);
+    let signed = |a: u32| a as i32;
+    let r10 = cpu.st.r[10];
+    if loaded {
+        // 0x314b789c
+        cpu.st.r[0] = cpu.mem.read32(slot(0x44))?;
+        cpu.st.r[3] = cpu.mem.read32(slot(0x54))?;
+    }
+    cpu.mem.write32(slot(0x50), cpu.st.r[9])?;
+    compare(cpu, cpu.st.r[4], 1);
+    if signed(cpu.st.r[4]) < 1 {
+        return Ok(Some(Next::Continue(0x314b_7be2)));
+    }
+    cpu.st.r[2] = cpu.mem.read32(slot(0x68))?;
+    compare(cpu, r10, cpu.st.r[2]);
+    if signed(r10) >= signed(cpu.st.r[2]) {
+        return Ok(Some(Next::Continue(0x314b_7be2)));
+    }
+    cpu.st.r[2] = cpu.mem.read32(slot(0x6c))?;
+    cpu.mem.write32(slot(0x64), cpu.st.r[3])?;
+    compare(cpu, cpu.st.r[2], r10);
+    let row = pair(s32_to_float(r10));
+    if signed(cpu.st.r[2]) > signed(r10) {
+        cpu.st.r[2] = cpu.st.r[0];
+    } else {
+        // 0x314b78be: the first edge.
+        cpu.st.d[16] = row;
+        cpu.st.d[11] = float_pair(row, cpu.st.d[8], |x, y| x + y);
+        loop {
+            // 0x314b78ca
+            let r0 = cpu.st.r[0];
+            let mut r3 = r0.wrapping_sub(1);
+            cpu.mem.write32(slot(0x5c), cpu.st.r[4])?;
+            compare(cpu, r3, u32::MAX);
+            let edges = cpu.st.r[12];
+            if signed(r3) <= -1 {
+                cpu.st.r[1] = cpu.mem.read32(edges)?;
+                r3 = cpu.st.r[1].wrapping_sub(1);
+            }
+            let base = edges.wrapping_add(0x10);
+            let (start, end) = (base.wrapping_add(r0.wrapping_mul(80)), base.wrapping_add(r3.wrapping_mul(80)));
+            (cpu.st.r[0], cpu.st.r[1], cpu.st.r[2], cpu.st.r[3]) = (start, end, r3.wrapping_mul(5), r3);
+            cpu.st.d[0] = cpu.st.d[9];
+            cpu.st.d[2] = low(cpu.st.d[2], cpu.mem.read32(start.wrapping_add(4))?);
+            cpu.st.d[1] = low(cpu.st.d[1], cpu.mem.read32(end.wrapping_add(4))?);
+            cpu.st.d[3] = float_pair(cpu.st.d[1], cpu.st.d[2], |x, y| x - y);
+            if !compare_zero(cpu, cpu.st.d[3] as u32) {
+                cpu.st.d[0] = low(cpu.st.d[0], vfp_div32(&cpu.st, cpu.st.d[9] as u32, cpu.st.d[3] as u32));
+            }
+            cpu.mem.write32(slot(0x44), r3)?;
+            let mask = cpu.st.r[5];
+            if mask != 0 {
+                cpu.st.d[16] = float_pair(cpu.st.d[11], cpu.st.d[2], |x, y| x - y);
+                let st = &mut cpu.st;
+                st.r[9] = end.wrapping_add(4);
+                (st.r[3], st.r[2], st.r[4], st.r[12]) = (slot(0x200), slot(0x2a0), mask, mask);
+                if edge_start_first(cpu)?.is_none() {
+                    return Err(Fault { address: slot(0x200), access: 1, size: 4, protection: false });
+                }
+                cpu.st.d[1] = low(cpu.st.d[1], cpu.mem.read32(cpu.st.r[9])?);
+                cpu.st.r[5] = cpu.st.r[12];
+            }
+            // 0x314b7972
+            cpu.st.d[0] = float_pair(cpu.st.d[1], cpu.st.d[8], |x, y| x + y);
+            let r4 = cpu.mem.read32(slot(0x5c))?.wrapping_sub(1);
+            cpu.st.r[4] = r4;
+            cpu.st.r[0] = cpu.st.d[0] as u32;
+            floorf_call(cpu, 0x314b_7983);
+            cpu.st.d[16] = pair(cpu.st.r[0]);
+            cpu.st.d[0] = pair(neon_to_s32(cpu.st.r[0]));
+            let last = cpu.st.d[0] as u32;
+            cpu.st.r[0] = last;
+            cpu.mem.write32(slot(0x6c), last)?;
+            compare(cpu, last, r10);
+            let ahead = signed(last) > signed(r10);
+            cpu.st.r[1] = cpu.mem.read32(slot(0x60))?;
+            cpu.st.r[12] = cpu.mem.read32(slot(0x58))?;
+            cpu.st.r[2] = cpu.mem.read32(slot(0x44))?;
+            cpu.st.r[9] = cpu.mem.read32(slot(0x50))?;
+            if ahead {
+                break;
+            }
+            compare(cpu, r4, 0);
+            cpu.st.r[0] = cpu.st.r[2];
+            if signed(r4) <= 0 {
+                break;
+            }
+        }
+    }
+    // 0x314b79a6
+    cpu.mem.write32(slot(0x44), cpu.st.r[2])?;
+    compare(cpu, cpu.st.r[9], r10);
+    if signed(cpu.st.r[9]) > signed(r10) {
+        cpu.st.r[0] = cpu.mem.read32(slot(0x64))?;
+    } else {
+        cpu.st.r[2] = cpu.mem.read32(slot(0x64))?;
+        compare(cpu, cpu.st.r[4], 1);
+        if signed(cpu.st.r[4]) < 1 {
+            cpu.st.r[0] = cpu.st.r[2];
+        } else {
+            // 0x314b79c8: the second edge.
+            cpu.st.d[16] = row;
+            let edges = cpu.st.r[12];
+            let at = edges.wrapping_add(cpu.st.r[2].wrapping_mul(80));
+            cpu.st.r[0] = at;
+            cpu.st.d[1] = low(cpu.st.d[1], cpu.mem.read32(at.wrapping_add(20))?);
+            cpu.st.d[11] = float_pair(row, cpu.st.d[8], |x, y| x + y);
+            loop {
+                // 0x314b79e0
+                let edges = cpu.st.r[12];
+                let r2 = cpu.st.r[2];
+                let count = cpu.mem.read32(edges)?;
+                let mut next = r2.wrapping_add(1);
+                cpu.mem.write32(slot(0x5c), cpu.st.r[4])?;
+                cpu.st.d[0] = cpu.st.d[9];
+                compare(cpu, next, count);
+                if signed(next) >= signed(count) {
+                    next = 0;
+                }
+                cpu.mem.write32(slot(0x54), next)?;
+                let at = edges.wrapping_add(next.wrapping_mul(80));
+                (cpu.st.r[0], cpu.st.r[1]) = (at, next);
+                cpu.st.d[12] = low(cpu.st.d[12], cpu.mem.read32(at.wrapping_add(20))?);
+                cpu.st.d[2] = float_pair(cpu.st.d[12], cpu.st.d[1], |x, y| x - y);
+                if !compare_zero(cpu, cpu.st.d[2] as u32) {
+                    cpu.st.d[0] = low(cpu.st.d[0], vfp_div32(&cpu.st, cpu.st.d[9] as u32, cpu.st.d[2] as u32));
+                }
+                let mask = cpu.st.r[5];
+                if mask != 0 {
+                    cpu.st.d[16] = float_pair(cpu.st.d[11], cpu.st.d[1], |x, y| x - y);
+                    let base = edges.wrapping_add(0x10);
+                    let st = &mut cpu.st;
+                    st.r[9] = at.wrapping_add(0x14);
+                    (st.r[3], st.r[1], st.r[2], st.r[0]) =
+                        (slot(0x1b0), base.wrapping_add(r2.wrapping_mul(80)), base.wrapping_add(next.wrapping_mul(80)), slot(0x250));
+                    (st.r[4], st.r[14]) = (mask, mask);
+                    if edge_start_second(cpu)?.is_none() {
+                        return Err(Fault { address: slot(0x1b0), access: 1, size: 4, protection: false });
+                    }
+                    cpu.st.d[12] = low(cpu.st.d[12], cpu.mem.read32(cpu.st.r[9])?);
+                    cpu.st.r[5] = cpu.st.r[14];
+                }
+                // 0x314b7a8c
+                cpu.st.d[0] = float_pair(cpu.st.d[12], cpu.st.d[8], |x, y| x + y);
+                let r4 = cpu.mem.read32(slot(0x5c))?.wrapping_sub(1);
+                cpu.st.r[4] = r4;
+                cpu.st.r[0] = cpu.st.d[0] as u32;
+                floorf_call(cpu, 0x314b_7a9d);
+                cpu.st.d[16] = pair(cpu.st.r[0]);
+                cpu.st.d[0] = pair(neon_to_s32(cpu.st.r[0]));
+                let last = cpu.st.d[0] as u32;
+                cpu.st.r[9] = last;
+                compare(cpu, last, r10);
+                cpu.st.r[1] = cpu.mem.read32(slot(0x60))?;
+                cpu.st.r[12] = cpu.mem.read32(slot(0x58))?;
+                cpu.st.r[0] = cpu.mem.read32(slot(0x54))?;
+                if signed(last) > signed(r10) {
+                    break;
+                }
+                cpu.st.d[1] = cpu.st.d[12];
+                compare(cpu, r4, 0);
+                cpu.st.r[2] = cpu.st.r[0];
+                if signed(r4) <= 0 {
+                    break;
+                }
+            }
+        }
+    }
+    // 0x314b7abe
+    let (r0, r9, r4) = (cpu.st.r[0], cpu.st.r[9], cpu.st.r[4]);
+    cpu.mem.write32(slot(0x54), r0)?;
+    let end_first = cpu.mem.read32(slot(0x6c))?;
+    cpu.mem.write32(slot(0x50), r9)?;
+    cpu.mem.write32(slot(0x5c), r4)?;
+    compare(cpu, end_first, r9);
+    let nearer = if signed(end_first) < signed(r9) { end_first } else { r9 };
+    cpu.mem.write32(slot(0x64), nearer)?;
+    cpu.mem.write32(slot(0x34), !r9)?;
+    cpu.mem.write32(slot(0x30), !end_first)?;
+    let st = &mut cpu.st;
+    (st.r[0], st.r[2]) = (!end_first, !r9);
+    (st.n, st.z) = ((!end_first as i32) < 0, !end_first == 0);
+    Ok(Some(Next::Continue(0x314b_7890)))
+}
+
 /// The loop at 0x3149fe7e of the polygon clipper: how far each vertex lies from a clip plane, and
 /// how many lie outside.
 ///
@@ -1237,6 +1482,24 @@ fn word_fill(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
     (cpu.st.r[1], cpu.st.r[6]) = (end, 0);
     flags_equal(cpu);
     Ok(Some(Next::Continue(0x314b_6f2a)))
+}
+
+/// The loop at 0x314492dc in `CA::ShapeHandle::finish`, which copies the r6 words of a finished
+/// shape from r1 to the memory at r2 just allocated for it (also in r0, which it copies to r5).
+fn shape_copy(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
+    let (from, to, count) = (cpu.st.r[1], cpu.st.r[2], cpu.st.r[6]);
+    if !(1..=0x10_0000).contains(&count) || !span_usable(cpu, from, count, false) || !span_usable(cpu, to, count, true) {
+        return Ok(None);
+    }
+    let mut last = 0;
+    for offset in 0..count {
+        last = cpu.mem.read32(from.wrapping_add(offset * 4))?;
+        cpu.mem.write32(to.wrapping_add(offset * 4), last)?;
+    }
+    let r = &mut cpu.st.r;
+    (r[1], r[2], r[3], r[5], r[6]) = (from.wrapping_add(count * 4), to.wrapping_add(count * 4), last, r[0], 0);
+    flags_equal(cpu);
+    Ok(Some(Next::Continue(0x3144_92ea)))
 }
 
 /// One pass of `values[i] += slopes[i]` over the values in use.

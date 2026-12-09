@@ -15,6 +15,7 @@ mod polygon;
 mod quad;
 mod fast;
 mod rectangle_fill;
+mod shape;
 mod span;
 pub mod simd;
 pub mod thumb;

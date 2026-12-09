@@ -1,5 +1,16 @@
 # Compatibility
 
+## PortQuarry 0.5.18 render server routines
+
+PortQuarry 0.5.18 runs more of the render server natively: the rasterizer taking up its next edges, the quad emitter for scaled, turned and flipped layers, and the region intersection and subtraction. On a Mac with the JIT off, a Settings frame now runs about 883,000 interpreted instructions instead of 979,000. We ran 0.5.17 and 0.5.18 in turn, using the same scripted drags as for 0.5.17.
+
+| Device | Settings list, 0.5.17 | Settings list, 0.5.18 | Home pages, 0.5.17 | Home pages, 0.5.18 |
+| --- | ---: | ---: | ---: | ---: |
+| iPhone 14 (iOS 17.3.1), interpreter, CPU time for a frame | 10.5 to 10.6 ms | 10.1 ms | 9.6 ms | 9.2 to 9.3 ms |
+| Pixel 6 (Android 17), JIT, CPU ticks for eight scrolls | 2,740 to 2,776 | 2,690 to 2,708 | 774 to 781 | 771 to 783 |
+
+The iPhone 14 frame rates did not change: about 58.7 fps in the Settings list and 56.5 fps on the Home pages. [Performance plan](performance-plan.md)
+
 ## PortQuarry 0.5.17 interpreter and presentation
 
 PortQuarry 0.5.17 gives most decoded instructions handlers of their own, copies the clipper's vertices natively, fires the guest's vsync when a frame is committed, and on iOS presents each frame from the guest's thread. We compared it with 0.5.16 in interpreter mode on an iPhone 14 with iOS 17.3.1. Each run made four slow scripted drags with 60 Hz touches. First frame is the time from the start of a drag to the first frame that moves. Catch-up is how long the screen kept moving after the finger stopped while still held down. Each cell gives the median of each run.
