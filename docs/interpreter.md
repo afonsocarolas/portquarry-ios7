@@ -14,7 +14,7 @@ make rust-settings-touch-smoke FIRMWARE_ROOT=/path/to/10A403/mount
 
 ## Native routines
 
-`cpu/src/native.rs` implements several common QuartzCore compositing pixel loops. After checking the firmware version, the runtime registers these routines at their corresponding guest addresses. The interpreter calls the Rust implementation when it reaches one of those addresses. The original firmware drawing code still renders the guest windows and app UI. [Home Screen and frame delivery on both platforms](compatibility.md#portquarry-023-performance-retest)
+`cpu/src/native.rs` implements several common QuartzCore compositing pixel loops. `cpu/src/quad.rs`, `cpu/src/polygon.rs` and `cpu/src/bounds.rs` implement the render server's quad emission, part of its polygon setup, and its rectangle helpers. After checking the firmware version, the runtime registers these routines at their corresponding guest addresses. The interpreter calls the Rust implementation when it reaches one of those addresses. The original firmware drawing code still renders the guest windows and app UI. [Home Screen and frame delivery on both platforms](compatibility.md#portquarry-023-performance-retest)
 
 `drag-benchmark` drags the Home pages and the Settings list on a Mac and prints the CPU time for each frame:
 
@@ -25,7 +25,7 @@ cargo run --locked --release --manifest-path mobile/Cargo.toml --example drag-be
 
 - `PQ_JIT=0` turns the JIT off on a Mac, which matches a regular launch on iOS.
 - `--features bitmap-accel,android-jit,profile` also writes how often each guest instruction ran and how long each native routine took.
-- `PQ_NATIVE_CHECK=1` runs every native routine and the guest code it replaces from the same state, and compares registers, flags, and memory. The last lines count the calls that differed. This takes several minutes.
+- `PQ_NATIVE_CHECK=1` runs every native routine and the guest code it replaces from the same state, and compares registers, flags, and memory. A routine that stops before one of the guest's calls compares only the registers and memory that are live there. The last lines count the calls that differed. This takes several minutes.
 
 With the JIT off, the interpreter decodes a straight run of instructions once and executes the whole run before it checks the budget, breakpoints and stop requests again. A run ends after 32 instructions, at an unconditional branch, and before any address with a breakpoint or native routine.
 

@@ -1033,6 +1033,31 @@ pub(crate) fn vfp_to_double(st: &State, bits: u32) -> u64 {
     out64(in32(bits, mode) as f64, mode)
 }
 
+/// `vcvt.f32.f64` under the current FPSCR.
+#[inline(always)]
+pub(crate) fn vfp_to_single(st: &State, bits: u64) -> u32 {
+    let mode = vfp_mode(st);
+    out32(in64(bits, mode) as f32, mode)
+}
+
+/// `vcvt.u32.f64`, towards zero, under the current FPSCR.
+#[inline(always)]
+pub(crate) fn vfp_to_u32(st: &State, bits: u64) -> u32 {
+    to_int(in64(bits, vfp_mode(st)).trunc(), true, 32) as u32
+}
+
+/// `vcvt.s32.f64`, towards zero, under the current FPSCR.
+#[inline(always)]
+pub(crate) fn vfp_to_s32(st: &State, bits: u64) -> u32 {
+    to_int(in64(bits, vfp_mode(st)).trunc(), false, 32) as u32
+}
+
+/// `vmax.f32` (or `vmin.f32`) of Advanced SIMD on one lane.
+#[inline(always)]
+pub(crate) fn neon_max32(a: u32, b: u32, minimum: bool) -> u32 {
+    op32(a, b, NEON_MODE, |x, y| float_max(x, y, minimum))
+}
+
 /// A double-precision operation under the current FPSCR.
 #[inline(always)]
 pub(crate) fn vfp64(st: &State, a: u64, b: u64, f: impl Fn(f64, f64) -> f64) -> u64 {

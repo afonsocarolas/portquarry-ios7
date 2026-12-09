@@ -58,7 +58,17 @@ pub const WORD_FILL: u32 = 31;
 pub const TILED_SOURCE_OVER: u32 = 24;
 pub const BITMAP_RECTANGLE_FILL: u32 = 22;
 pub const BITMAP_GRAY: u32 = 23;
-pub const LAST: u32 = TILED_SOURCE_OVER;
+pub const EMIT_QUAD_TRANSLATE: u32 = 32;
+pub const MIX_VERTEX: u32 = 33;
+pub const SET_EXTERIOR: u32 = 34;
+pub const BOUNDS_UNION: u32 = 35;
+pub const BOUNDS_UNION_INT: u32 = 36;
+pub const SHAPE_FROM_BOUNDS: u32 = 37;
+pub const EMIT_QUAD: u32 = 38;
+pub const PATTERN_TILE: u32 = 39;
+pub const DRAW_POLYGON: u32 = 40;
+pub const SCAN_CONVERT: u32 = 41;
+pub const LAST: u32 = SCAN_CONVERT;
 
 /// Where the guest goes on after a native routine.
 pub enum Next {
@@ -66,7 +76,14 @@ pub enum Next {
     Return,
     /// To this address in the same function.
     Continue(u32),
+    /// To this address in the same function, at a point where only the registers in the mask
+    /// (r0 to r15 in bits 0 to 15, d0 to d15 in bits 16 to 31) and the memory from sp up are
+    /// live. [`PRESERVED`] is the mask after a call.
+    Resume(u32, u32),
 }
+
+/// r4 to r8, r10, r11, sp and d8 to d15: the registers a call preserves.
+pub const PRESERVED: u32 = 0xff00_2df0;
 
 /// The callers verify the iPhone3,1 10A403 shared cache before installing these.
 pub fn install_guest_libc(cpu: &mut Cpu) {
@@ -104,6 +121,16 @@ pub fn call(cpu: &mut Cpu, id: u32) -> Option<Next> {
         PLANE_DISTANCES => return plane_distances(cpu).ok().flatten(),
         COPY_128 => return copy_128(cpu).ok().flatten(),
         WORD_FILL => return word_fill(cpu).ok().flatten(),
+        EMIT_QUAD_TRANSLATE => return crate::quad::emit_quad_translate(cpu).ok().flatten(),
+        EMIT_QUAD => return crate::quad::emit_quad(cpu).ok().flatten(),
+        PATTERN_TILE => return crate::quad::pattern_tile(cpu).ok().flatten(),
+        MIX_VERTEX => return crate::polygon::mix_vertex(cpu).ok().flatten(),
+        DRAW_POLYGON => return crate::polygon::draw_polygon(cpu).ok().flatten(),
+        SCAN_CONVERT => return crate::polygon::scan_convert(cpu).ok().flatten(),
+        SET_EXTERIOR => return crate::bounds::set_exterior(cpu).ok().flatten(),
+        BOUNDS_UNION => return crate::bounds::union(cpu).ok().flatten(),
+        BOUNDS_UNION_INT => return crate::bounds::union_int(cpu).ok().flatten(),
+        SHAPE_FROM_BOUNDS => return crate::bounds::shape_from_bounds(cpu).ok().flatten(),
         SPAN_OFFSET => return span_offset(cpu).ok().flatten(),
         SPAN_FILL => return span_fill(cpu).ok().flatten(),
         TEXTURE_SPAN => return texture_span(cpu).ok().flatten(),
@@ -1318,13 +1345,13 @@ fn gray_bilinear(cpu: &mut Cpu) -> Result<Option<Next>, Fault> {
 
 // floorf and ceilf of libsystem_m, which the rasterizer calls through stubs for every scanline.
 // They work on the bits of the float; the lazy pointers of the stubs are bound in the cache.
-const FLOORF_POINTER: u32 = 0x3979_6f84;
-const FLOORF: u32 = 0x3665_0338;
-const CEILF_POINTER: u32 = 0x3979_6f10;
-const CEILF: u32 = 0x3664_e5e8;
+pub(crate) const FLOORF_POINTER: u32 = 0x3979_6f84;
+pub(crate) const FLOORF: u32 = 0x3665_0338;
+pub(crate) const CEILF_POINTER: u32 = 0x3979_6f10;
+pub(crate) const CEILF: u32 = 0x3664_e5e8;
 
 /// The result of floorf (or ceilf) at 0x36650338 (0x3664e5e8), computed as their instructions do.
-fn libm_round(x: u32, ceil: bool) -> u32 {
+pub(crate) fn libm_round(x: u32, ceil: bool) -> u32 {
     let above_one = (x & 0x7fff_ffff).wrapping_sub(0x3f80_0000);
     if (above_one as i32) < 0 {
         // |x| < 1: zero with the sign of x, or one away from it.

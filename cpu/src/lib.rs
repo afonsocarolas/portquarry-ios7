@@ -1,6 +1,7 @@
 //! ARMv7-A user-mode interpreter with a small C interface.
 
 pub mod arm;
+mod bounds;
 pub mod cpu;
 mod guest_bytes;
 pub mod inst;
@@ -10,6 +11,8 @@ pub mod mem;
 pub mod native;
 #[cfg(feature = "profile")]
 pub mod profile;
+mod polygon;
+mod quad;
 mod rectangle_fill;
 mod span;
 pub mod simd;
