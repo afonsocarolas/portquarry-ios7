@@ -37,11 +37,27 @@ OpenGL internals (`_gli*`, `_glr*`), Objective-C methods (`-[EAGLContext initWit
 CoreGraphics drawing internals (`_ripc*`). If 10A403's cache does the same, nearly every
 fixed address can be given a name automatically, and the names can be looked up in iOS 7.
 
+## Stage 1 results
+
+`name-cache-addresses` (in `mobile/src/bin`, using `runtime/src/cache_symbols.rs`) names every
+literal with 10A403's symbols (785,512 of them) and looks the name up in 11A470a's (1,024,774).
+The full table is [ios7-addresses.md](ios7-addresses.md). Of 353 distinct literals:
+
+| Result | Count | What they are | What to do |
+|---|---|---|---|
+| Found by name in iOS 7 | 303 | every `gl*` function, the EAGLContext and OpenAL hooks, Objective-C runtime, CFPreferences, AudioServices, Audio Queue | resolve by name (stage 3–4) |
+| Strings inside UIKit and TextInput | ~20 | selector names and other C strings the runtime passes to `objc_msgSend` | find by string content, or use `sel_registerName` at start-up |
+| Inside QuartzCore drawing code | ~18 | patch points for the native compositor speed-ups in `uikit.rs` | optional: skip on iOS 7 (stage 5) |
+| Not found | 8 | QuartzCore `image_sampler` template copies and CoreGraphics `CGSBlend…`/`CGSFill8By1`, all speed-ups | optional: skip, or find the iOS 7 equivalents later |
+| Inside other functions | 3 | two patch points in `-[UIScreen _computeMetrics]` (`photos.rs`) and zlib's tables (`guest_inflate.rs`) | decide by hand |
+| Not addresses | 3 | the cache base `0x30000000` and the masks `0x33333333` and `0x3fffffff` | leave alone |
+
+Every hook the runtime needs to run has a name that exists in iOS 7. The ones without a name
+are speed-ups, strings that can be found by content, and two UIKit patch points.
+
 ## Plan
 
-1. **Name every iOS 6 address.** Unpack 10A403 on the PC (it is the IPSW the app downloads)
-   and write a tool that maps each of the 342 values to `image + symbol + offset` using the
-   exports and the local symbol table. Output: a table to review, not code.
+1. **Name every iOS 6 address.** Done: see Stage 1 results.
 2. **Read any shared cache.** Teach `runtime/src/firmware.rs` to open `armv7s` as well as
    `armv7`, keep the 10A403 hash check for iOS 6, and add symbol lookup by name to the cache
    reader.

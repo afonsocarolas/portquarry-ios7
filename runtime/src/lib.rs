@@ -3,6 +3,7 @@ mod audio_queue;
 mod battery;
 mod brightness;
 mod bsd;
+pub mod cache_symbols;
 mod camera;
 mod checkpoint;
 mod data_volume;
