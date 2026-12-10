@@ -1440,10 +1440,14 @@ impl Process {
         if self.can_forward_audio_queues
             && !self.mach.service_is_listening(b"com.apple.audio.AudioQueueServer")
         {
+            let Some((cache, _)) = &self.cache else {
+                return Err(io::Error::other("audio queues require the shared cache"));
+            };
             self.audio_queues = Some(crate::audio_queue::AudioQueues::install(
                 &mut self.cpu,
+                cache,
                 self.sound_enabled,
-            ));
+            )?);
         }
         let Some((cache, _)) = &self.cache else {
             return Err(io::Error::other("the window server has no shared cache"));
@@ -1852,7 +1856,7 @@ impl Process {
                         }
                         continue;
                     }
-                    if crate::audio_queue::AudioQueues::is_new_output(address)
+                    if queues.is_new_output(address)
                         && queues.worker_thread.is_none()
                     {
                         if let Ok(entry) = queues.prepare_worker(&mut self.cpu, &mut self.vm) {

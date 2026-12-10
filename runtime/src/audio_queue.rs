@@ -1,4 +1,5 @@
 use crate::{
+    firmware::SharedCache,
     macho::Image,
     vm::{range_allows, Vm},
 };
@@ -6,6 +7,7 @@ use pqcpu::cpu::Cpu;
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::io;
 use std::ptr;
 use std::sync::Mutex;
 
@@ -28,36 +30,29 @@ const MAX_BYTES: u32 = 1024 * 1024;
 const MAX_BUFFER_BYTES: u32 = 32 * 1024 * 1024;
 const BUFFER_HEADER: u32 = 32;
 
-// AudioToolbox exports from the verified iPhone3,1 10A403 shared cache.
-const NEW_OUTPUT: u32 = 0x376cfa84;
-const HOOKS: &[(u32, Call, &[u8])] = &[
-    (NEW_OUTPUT, Call::NewOutput, b"NewOutput"),
-    (
-        0x376d0840,
-        Call::AddPropertyListener,
-        b"AddPropertyListener",
-    ),
-    (0x376d7218, Call::AllocateBuffer, b"AllocateBuffer"),
-    (0x376d9a08, Call::GetProperty, b"GetProperty"),
-    (0x376da3b8, Call::Reset, b"Reset"),
-    (0x376da878, Call::Enqueue, b"EnqueueBuffer"),
-    (
-        0x376da8a8,
-        Call::EnqueueWithParameters,
-        b"EnqueueBufferWithParameters",
-    ),
-    (0x376dc9b0, Call::SetProperty, b"SetProperty"),
-    (0x376ddf98, Call::SetParameter, b"SetParameter"),
-    (0x376de24c, Call::Start, b"Start"),
-    (0x376de598, Call::Stop, b"Stop"),
-    (0x376df75c, Call::GetCurrentTime, b"GetCurrentTime"),
-    (0x3772cea0, Call::Dispose, b"Dispose"),
-    (0x3772d33c, Call::FreeBuffer, b"FreeBuffer"),
-    (0x3772d668, Call::Prime, b"Prime"),
-    (0x3772d858, Call::Pause, b"Pause"),
-    (0x3772da34, Call::Flush, b"Flush"),
-    (0x3772e018, Call::CreateTimeline, b"CreateTimeline"),
-    (0x3772e214, Call::DisposeTimeline, b"DisposeTimeline"),
+const AUDIO_TOOLBOX: &str = crate::system_sound::AUDIO_TOOLBOX;
+
+/// The `AudioQueue` functions the runtime translates, by the rest of their exported name.
+const HOOKS: &[(Call, &str)] = &[
+    (Call::NewOutput, "NewOutput"),
+    (Call::AddPropertyListener, "AddPropertyListener"),
+    (Call::AllocateBuffer, "AllocateBuffer"),
+    (Call::GetProperty, "GetProperty"),
+    (Call::Reset, "Reset"),
+    (Call::Enqueue, "EnqueueBuffer"),
+    (Call::EnqueueWithParameters, "EnqueueBufferWithParameters"),
+    (Call::SetProperty, "SetProperty"),
+    (Call::SetParameter, "SetParameter"),
+    (Call::Start, "Start"),
+    (Call::Stop, "Stop"),
+    (Call::GetCurrentTime, "GetCurrentTime"),
+    (Call::Dispose, "Dispose"),
+    (Call::FreeBuffer, "FreeBuffer"),
+    (Call::Prime, "Prime"),
+    (Call::Pause, "Pause"),
+    (Call::Flush, "Flush"),
+    (Call::CreateTimeline, "CreateTimeline"),
+    (Call::DisposeTimeline, "DisposeTimeline"),
 ];
 
 #[derive(Clone, Copy)]
@@ -84,6 +79,8 @@ enum Call {
 }
 
 pub(crate) struct AudioQueues {
+    hooks: HashMap<u32, Call>,
+    new_output: u32,
     queues: HashMap<u32, Queue>,
     next_queue: u32,
     enabled: bool,
@@ -98,12 +95,24 @@ impl AudioQueues {
         supports_imports(image.imported_symbols())
     }
 
-    pub(crate) fn install(cpu: &mut Cpu, enabled: bool) -> Self {
-        for &(address, _, _) in HOOKS {
+    pub(crate) fn install(cpu: &mut Cpu, cache: &SharedCache, enabled: bool) -> io::Result<Self> {
+        let names: Vec<String> = HOOKS.iter().map(|&(_, name)| format!("_AudioQueue{name}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut hooks = HashMap::new();
+        let mut new_output = 0;
+        for (&(call, _), address) in HOOKS.iter().zip(cache.require(AUDIO_TOOLBOX, &names)?) {
+            // The guest PC at a Thumb function's entry has bit 0 clear.
+            let address = address & !1;
+            if matches!(call, Call::NewOutput) {
+                new_output = address;
+            }
+            hooks.insert(address, call);
             cpu.breaks.insert(address);
             cpu.mark(address);
         }
-        Self {
+        Ok(Self {
+            hooks,
+            new_output,
             queues: HashMap::new(),
             next_queue: 1,
             enabled,
@@ -111,7 +120,7 @@ impl AudioQueues {
             worker_thread: None,
             #[cfg(target_os = "android")]
             next_poll: std::time::Instant::now(),
-        }
+        })
     }
 
     pub(crate) fn prepare_worker(&mut self, cpu: &mut Cpu, vm: &mut Vm) -> Result<u32, i32> {
@@ -194,14 +203,12 @@ impl AudioQueues {
         if pending { self.worker_thread } else { None }
     }
 
-    pub(crate) fn is_new_output(address: u32) -> bool {
-        address == NEW_OUTPUT
+    pub(crate) fn is_new_output(&self, address: u32) -> bool {
+        address == self.new_output
     }
 
     pub(crate) fn invoke(&mut self, cpu: &mut Cpu, vm: &mut Vm) -> Option<u32> {
-        let &(_, call, _) = HOOKS
-            .iter()
-            .find(|&&(address, _, _)| address == cpu.st.r[15])?;
+        let &call = self.hooks.get(&cpu.st.r[15])?;
         Some(self.call(call, cpu, vm).err().unwrap_or(0) as u32)
     }
 
@@ -396,7 +403,7 @@ fn supports_imports<'a>(symbols: impl Iterator<Item = &'a [u8]>) -> bool {
             continue;
         };
         // A guest implementation cannot consume an opaque handle from a host queue.
-        if !HOOKS.iter().any(|&(_, _, supported)| name == supported) {
+        if !HOOKS.iter().any(|&(_, supported)| name == supported.as_bytes()) {
             return false;
         }
         opens_output |= name == b"NewOutput";
@@ -824,4 +831,22 @@ extern "C" {
         timestamp: *mut [u64; 8],
         discontinuity: *mut u8,
     ) -> i32;
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{AUDIO_TOOLBOX, HOOKS};
+    use crate::cache_symbols::find;
+
+    #[test]
+    fn audio_queue_hooks_resolve_in_ios6_and_ios7() {
+        for variable in ["PQ_IOS6_CACHE", "PQ_IOS7_CACHE"] {
+            let Some(path) = std::env::var_os(variable) else { continue };
+            let cache = std::fs::read(path).unwrap();
+            for &(_, name) in HOOKS {
+                let name = format!("_AudioQueue{name}");
+                assert!(find(&cache, AUDIO_TOOLBOX, &name).unwrap().is_some(), "{variable}: no {name}");
+            }
+        }
+    }
 }
