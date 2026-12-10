@@ -227,6 +227,8 @@ pub struct Process {
     untranslated_gl: Option<String>,
     gles_overlay: Option<DisplayFrame>,
     openal: Option<OpenAl>,
+    /// Where the guest's system sound play calls stop for the runtime.
+    system_sound_play: Vec<u32>,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     audio_queues: Option<crate::audio_queue::AudioQueues>,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -501,6 +503,7 @@ impl Process {
             },
             gles_overlay: None,
             openal: None,
+            system_sound_play: Vec::new(),
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             audio_queues: None,
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -1356,14 +1359,17 @@ impl Process {
                 "dyld did not start with the expected iOS 6 OpenAL image",
             ));
         }
-        self.install_openal();
-        Ok(())
+        self.install_openal()
     }
 
-    fn install_openal(&mut self) {
+    fn install_openal(&mut self) -> io::Result<()> {
         if self.openal.is_none() {
-            self.openal = OpenAl::install(&mut self.cpu, self.sound_enabled);
+            let Some((cache, _)) = &self.cache else {
+                return Err(io::Error::other("OpenAL requires the shared cache"));
+            };
+            self.openal = OpenAl::install(&mut self.cpu, cache, self.sound_enabled)?;
         }
+        Ok(())
     }
 
     pub fn start_ios6_window_server(
@@ -1425,8 +1431,11 @@ impl Process {
             self.cpu.mark(address);
         }
         self.pattern_tiles = Some(PatternTiles::install(&mut self.cpu, &mut self.vm)?);
-        crate::system_sound::install(&mut self.cpu);
-        self.install_openal();
+        let Some((cache, _)) = &self.cache else {
+            return Err(io::Error::other("the window server has no shared cache"));
+        };
+        self.system_sound_play = crate::system_sound::install(&mut self.cpu, cache)?;
+        self.install_openal()?;
         #[cfg(any(target_vendor = "apple", target_os = "android"))]
         if self.can_forward_audio_queues
             && !self.mach.service_is_listening(b"com.apple.audio.AudioQueueServer")
@@ -1777,7 +1786,7 @@ impl Process {
                     self.cpu.skip_break = true;
                     continue;
                 }
-                if crate::system_sound::PLAY.contains(&address) {
+                if self.system_sound_play.contains(&address) {
                     let id = self.cpu.st.r[0];
                     let firmware = self.firmware.as_ref();
                     self.ui_sounds.play(id, |path| {

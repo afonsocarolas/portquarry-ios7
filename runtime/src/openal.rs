@@ -1,3 +1,4 @@
+use crate::firmware::SharedCache;
 use crate::vm::range_allows;
 use libloading::Library;
 use pqcpu::cpu::Cpu;
@@ -23,7 +24,6 @@ const LISTENER_GAIN: i32 = 0x100a;
 const MAX_OBJECTS: usize = 1024;
 const MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
-const BUFFER_DATA_STATIC: u32 = 0x3443f628;
 const SOURCE_BUFFER: u32 = 0x1009;
 const BUFFERS_QUEUED: i32 = 0x1015;
 const BUFFERS_PROCESSED: i32 = 0x1016;
@@ -35,34 +35,38 @@ const STREAM_POLL_INTERVAL: Duration = Duration::from_millis(4);
 const STREAM_REFILL_SLICE: Duration = Duration::from_millis(8);
 const STREAM_REFILL_BUFFERS: i32 = 3;
 
-// Verified iPhone3,1 10A403 shared-cache addresses. The process validates the image before installing.
-const HOOKS: &[(u32, Call)] = &[
-    (0x344346b4, Call::Open),
-    (0x34434988, Call::Close),
-    (0x34434c3c, Call::CreateContext),
-    (0x34435120, Call::DestroyContext),
-    (0x3443398c, Call::MakeCurrent),
-    (0x34435548, Call::GetProc),
-    (0x34434fb4, Call::CurrentContext),
-    (0x34434fe8, Call::ContextDevice),
-    (0x34437750, Call::GetError),
+const OPENAL: &str = "/System/Library/Frameworks/OpenAL.framework/OpenAL";
+/// Found when the extension is first requested; its address goes back to the guest.
+const BUFFER_DATA_STATIC: &str = "_alBufferDataStatic";
+
+/// Guest functions the runtime translates, found by name in the mapped shared cache.
+const HOOKS: &[(&str, Call)] = &[
+    ("_alcOpenDevice", Call::Open),
+    ("_alcCloseDevice", Call::Close),
+    ("_alcCreateContext", Call::CreateContext),
+    ("_alcDestroyContext", Call::DestroyContext),
+    ("_alcMakeContextCurrent", Call::MakeCurrent),
+    ("_alcGetProcAddress", Call::GetProc),
+    ("_alcGetCurrentContext", Call::CurrentContext),
+    ("_alcGetContextsDevice", Call::ContextDevice),
+    ("_alGetError", Call::GetError),
     (BUFFER_DATA_STATIC, Call::BufferData),
-    (0x344383f4, Call::BufferData),
-    (0x3443c548, Call::GetSource),
-    (0x344381f4, Call::IsBuffer),
-    (0x3443a2f8, Call::IsSource),
-    (0x3443cab4, Call::Play),
-    (0x3443a368, Call::SetSourceFloat),
-    (0x3443cba0, Call::Pause),
-    (0x3443cc8c, Call::Rewind),
-    (0x3443a20c, Call::Stop),
-    (0x3443afa0, Call::SetSourceInt),
-    (0x34437794, Call::GenBuffers),
-    (0x34439fec, Call::GenSources),
-    (0x34437dd0, Call::DeleteBuffers),
-    (0x3443a108, Call::DeleteSources),
-    (0x3443ce78, Call::QueueBuffers),
-    (0x3443d2a0, Call::UnqueueBuffers),
+    ("_alBufferData", Call::BufferData),
+    ("_alGetSourcei", Call::GetSource),
+    ("_alIsBuffer", Call::IsBuffer),
+    ("_alIsSource", Call::IsSource),
+    ("_alSourcePlay", Call::Play),
+    ("_alSourcef", Call::SetSourceFloat),
+    ("_alSourcePause", Call::Pause),
+    ("_alSourceRewind", Call::Rewind),
+    ("_alSourceStop", Call::Stop),
+    ("_alSourcei", Call::SetSourceInt),
+    ("_alGenBuffers", Call::GenBuffers),
+    ("_alGenSources", Call::GenSources),
+    ("_alDeleteBuffers", Call::DeleteBuffers),
+    ("_alDeleteSources", Call::DeleteSources),
+    ("_alSourceQueueBuffers", Call::QueueBuffers),
+    ("_alSourceUnqueueBuffers", Call::UnqueueBuffers),
 ];
 
 #[derive(Clone, Copy)]
@@ -95,6 +99,11 @@ enum Call {
 }
 
 pub(crate) struct OpenAl {
+    hooks: HashMap<u32, Call>,
+    /// `alBufferDataStatic` for `alcGetProcAddress`. It is Thumb code, but its address goes back
+    /// with bit 0 clear as it always has: the breakpoint there stops the call before any of its
+    /// instructions run, whatever the mode.
+    buffer_data_static: u32,
     host: Option<Host>,
     buffers: HashMap<u32, usize>,
     sources: HashSet<u32>,
@@ -115,15 +124,27 @@ struct Stream {
 }
 
 impl OpenAl {
-    pub(crate) fn install(cpu: &mut Cpu, enabled: bool) -> Option<Self> {
+    pub(crate) fn install(
+        cpu: &mut Cpu,
+        cache: &SharedCache,
+        enabled: bool,
+    ) -> io::Result<Option<Self>> {
         if !cfg!(any(target_vendor = "apple", target_os = "android")) {
-            return None;
+            return Ok(None);
         }
-        for &(address, _) in HOOKS {
-            cpu.breaks.insert(address);
-            cpu.mark(address);
+        let names: Vec<&str> = HOOKS.iter().map(|&(name, _)| name).collect();
+        let addresses = cache.require(OPENAL, &names)?;
+        let buffer_data_static = cache.require(OPENAL, &[BUFFER_DATA_STATIC])?[0] & !1;
+        let mut hooks = HashMap::new();
+        for (&(_, call), address) in HOOKS.iter().zip(addresses) {
+            // The guest PC at a Thumb function's entry has bit 0 clear.
+            hooks.insert(address & !1, call);
+            cpu.breaks.insert(address & !1);
+            cpu.mark(address & !1);
         }
-        Some(Self {
+        Ok(Some(Self {
+            hooks,
+            buffer_data_static,
             host: None,
             buffers: HashMap::new(),
             sources: HashSet::new(),
@@ -136,7 +157,7 @@ impl OpenAl {
             #[cfg(target_os = "ios")]
             benchmark: std::env::var_os("PQ_OPENAL_BENCHMARK")
                 .and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok()),
-        })
+        }))
     }
 
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
@@ -181,9 +202,7 @@ impl OpenAl {
     }
 
     pub(crate) fn invoke(&mut self, cpu: &mut Cpu, thread: u32) -> Option<u32> {
-        let &(_, call) = HOOKS
-            .iter()
-            .find(|&&(address, _)| address == cpu.st.r[15])?;
+        let &call = self.hooks.get(&cpu.st.r[15])?;
         let [first, second, ..] = cpu.st.r;
         let result = match call {
             Call::Open => {
@@ -261,7 +280,7 @@ impl OpenAl {
                     && cpu.mem.read_raw(second, &mut name)
                     && name == c"alBufferDataStatic".to_bytes_with_nul()
                 {
-                    BUFFER_DATA_STATIC
+                    self.buffer_data_static
                 } else {
                     0
                 }
@@ -838,5 +857,42 @@ impl PcmOutput {
             }
         }
         host.error().is_ok()
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::{BUFFER_DATA_STATIC, HOOKS, OPENAL};
+    use crate::cache_symbols::find;
+    use crate::system_sound::AUDIO_TOOLBOX;
+
+    /// Every OpenAL and system sound hook resolves in both firmwares.
+    #[test]
+    fn sound_hooks_resolve_in_ios6_and_ios7() {
+        let sounds = [
+            "_AudioServicesPlaySystemSound",
+            "_AudioServicesPlayAlertSound",
+            "_AudioServicesCreateSystemSoundID",
+            "_AudioServicesSetProperty",
+        ];
+        for variable in ["PQ_IOS6_CACHE", "PQ_IOS7_CACHE"] {
+            let Some(path) = std::env::var_os(variable) else { continue };
+            let cache = std::fs::read(path).unwrap();
+            for name in HOOKS.iter().map(|&(name, _)| name).chain([BUFFER_DATA_STATIC]) {
+                assert!(find(&cache, OPENAL, name).unwrap().is_some(), "{variable}: no {name}");
+            }
+            for name in sounds {
+                assert!(find(&cache, AUDIO_TOOLBOX, name).unwrap().is_some(), "{variable}: no {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn ios6_buffer_data_static_is_where_it_was() {
+        let Some(path) = std::env::var_os("PQ_IOS6_CACHE") else { return };
+        let cache = std::fs::read(path).unwrap();
+        let symbol = find(&cache, OPENAL, BUFFER_DATA_STATIC).unwrap().unwrap();
+        // Thumb code, which the runtime has always given out with bit 0 clear.
+        assert_eq!(symbol.address, 0x3443f629);
     }
 }

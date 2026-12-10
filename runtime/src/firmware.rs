@@ -823,6 +823,27 @@ impl SharedCache {
         Ok(crate::cache_symbols::find(self.bytes(), image_path, name)?.map(|symbol| symbol.address))
     }
 
+    /// The addresses of `names` in the image at `image_path`, in order and with the Thumb bit
+    /// as `symbol` gives it, or an error naming every one the cache lacks.
+    pub(crate) fn require(&self, image_path: &str, names: &[&str]) -> io::Result<Vec<u32>> {
+        let mut found = Vec::with_capacity(names.len());
+        let mut missing = Vec::new();
+        for &name in names {
+            match self.symbol(image_path, name)? {
+                Some(address) => found.push(address),
+                None => missing.push(name),
+            }
+        }
+        if missing.is_empty() {
+            Ok(found)
+        } else {
+            Err(io::Error::other(format!(
+                "the shared cache's {image_path} lacks {}",
+                missing.join(", ")
+            )))
+        }
+    }
+
     pub(crate) fn map(&mut self, memory: &mut Memory) -> io::Result<u32> {
         let bytes = self.bytes();
         if !CACHE_MAGICS.iter().any(|magic| bytes[..16] == magic[..]) {

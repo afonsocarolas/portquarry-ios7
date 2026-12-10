@@ -1,6 +1,7 @@
-use crate::macho::Image;
+use crate::{firmware::SharedCache, macho::Image};
 use pqcpu::{cpu::Cpu, mem::Memory, native};
 use sha2::{Digest, Sha256};
+use std::io;
 
 const FMOD_CORE_AUDIO_DEFAULT: [u32; 6] = [
     0xe350_0000,
@@ -106,56 +107,59 @@ fn unique_arm_pattern(bytes: &[u8], pattern: &[u32]) -> Option<usize> {
     matches.next().is_none().then_some(offset)
 }
 
+pub(crate) const AUDIO_TOOLBOX: &str =
+    "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox";
+
 /// The calls that play a system sound by its ID, the first argument. The runtime plays the
 /// predefined interface sounds itself (see `ui_sound`).
-pub(crate) const PLAY: [u32; 3] = [
-    0x37753464, // AudioServicesPlaySystemSound
-    0x37752d70, // AudioServicesPlayAlertSound
-    0x377534bc, // AudioServicesPlaySystemSoundWithVibration
+const PLAY: [&str; 3] = [
+    "_AudioServicesPlaySystemSound",
+    "_AudioServicesPlayAlertSound",
+    "_AudioServicesPlaySystemSoundWithVibration",
 ];
 
-/// The verified iOS 6 cache's alert and key-click calls normally contact the system sound daemon.
-/// The calls in `PLAY` stop for the runtime. The other operations complete silently at once, and
-/// sound creation is reported as unavailable.
-pub(crate) fn install(cpu: &mut Cpu) {
-    for address in PLAY {
+const OPERATIONS: [(u32, &[&str]); 3] = [
+    (
+        native::SYSTEM_SOUND_SILENT,
+        &[
+            "_AudioServicesPlaySoundWithBehavior",
+            "_AudioServicesStartSystemSound",
+            "_AudioServicesStopSystemSound",
+            "_AudioServicesDisposeSystemSoundID",
+            "_AudioServicesAddSystemSoundCompletion",
+            "_AudioServicesRemoveSystemSoundCompletion",
+        ],
+    ),
+    (
+        native::SYSTEM_SOUND_CREATE_UNAVAILABLE,
+        &["_AudioServicesCreateSystemSoundID", "_AudioServicesCreateSystemSoundIDWithPath"],
+    ),
+    (
+        native::SYSTEM_SOUND_UNAVAILABLE,
+        &[
+            "_AudioServicesGetProperty",
+            "_AudioServicesGetPropertyInfo",
+            "_AudioServicesSetProperty",
+        ],
+    ),
+];
+
+/// The cache's alert and key-click calls normally contact the system sound daemon. The calls in
+/// `PLAY` stop for the runtime, at the addresses this returns. The other operations complete
+/// silently at once, and sound creation is reported as unavailable.
+pub(crate) fn install(cpu: &mut Cpu, cache: &SharedCache) -> io::Result<Vec<u32>> {
+    let play: Vec<u32> = cache.require(AUDIO_TOOLBOX, &PLAY)?.into_iter().map(|a| a & !1).collect();
+    for &address in &play {
         cpu.breaks.insert(address);
         cpu.mark(address);
     }
-    let operations: &[(u32, &[u32])] = &[
-        (
-            native::SYSTEM_SOUND_SILENT,
-            &[
-                0x377534a0, // AudioServicesPlaySoundWithBehavior
-                0x37753610, // AudioServicesStartSystemSound
-                0x3775364c, // AudioServicesStopSystemSound
-                0x37754084, // AudioServicesDisposeSystemSoundID
-                0x37754f08, // AudioServicesAddSystemSoundCompletion
-                0x377552b8, // AudioServicesRemoveSystemSoundCompletion
-            ],
-        ),
-        (
-            native::SYSTEM_SOUND_CREATE_UNAVAILABLE,
-            &[
-                0x377539f4, // AudioServicesCreateSystemSoundID
-                0x3775388c, // AudioServicesCreateSystemSoundIDWithPath
-            ],
-        ),
-        (
-            native::SYSTEM_SOUND_UNAVAILABLE,
-            &[
-                0x37754424, // AudioServicesGetProperty
-                0x37754300, // AudioServicesGetPropertyInfo
-                0x3775498c, // AudioServicesSetProperty
-            ],
-        ),
-    ];
-    for &(routine, addresses) in operations {
-        for &address in addresses {
-            cpu.natives.insert(address, routine);
-            cpu.mark(address);
+    for (routine, names) in OPERATIONS {
+        for address in cache.require(AUDIO_TOOLBOX, names)? {
+            cpu.natives.insert(address & !1, routine);
+            cpu.mark(address & !1);
         }
     }
+    Ok(play)
 }
 
 #[cfg(test)]
