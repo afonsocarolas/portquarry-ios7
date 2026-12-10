@@ -1,5 +1,11 @@
 # Compatibility
 
+## PortQuarry 0.5.26 search
+
+- **Spotlight search ([issue #41](https://github.com/atomsprout/portquarry/issues/41)):** the search page now finds apps. Type part of an app's name, and the app is listed with its icon. Tapping it opens the app. Before, the search page found nothing, because SpringBoard's search daemon, `searchd`, wasn't running. The runtime now answers SpringBoard's search requests itself. It looks for matches at the start of the app's name or of any word in it, as iOS does. It searches only the names of the apps on the Home screen. Contacts, mail, notes, music and other content aren't searched yet.
+
+We checked this on the Mac with a new test, `make search-smoke`. It types "no" on the original SpringBoard search page, checks that Notes is listed with its icon, then taps the result and checks that Notes opens.
+
 ## PortQuarry 0.5.25 battery, system sounds, and search
 
 - **Battery in the status bar ([issue #43](https://github.com/atomsprout/portquarry/issues/43)):** the status bar now shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard hears of each change through IOKit, as on an iPhone. Plugging the phone in shows the large charging battery on the lock screen and plays the connected-to-power sound, and a low battery turns the icon red.
@@ -328,6 +334,7 @@ Flappy Bird and Touch & Go were imported by the tester. The tests verified playb
 | Gyroscope | Unsupported. `CMMotionManager` from Core Motion isn't supported yet. |
 | Camera | With iOS camera permission, the original Camera viewfinder can show the rear camera feed. See the app results above. |
 | Battery | The status bar shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard is told when the battery changes, as on an iPhone. |
+| Spotlight search | The search page finds apps by name, shows each with its icon, and opens the one you tap. Other content, such as contacts, mail and notes, isn't searched yet. |
 | System sounds | The original interface sounds play on the host: the keyboard click, the lock and unlock sounds, the camera shutter, and the other sounds iOS 6 plays by their system sound IDs. Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play yet. |
 | Microphone and location | Unsupported. |
 | Importing host photos into the guest | Unsupported. |

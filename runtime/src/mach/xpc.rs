@@ -12,7 +12,10 @@ const ARRAY: u32 = 0xe000;
 pub(super) const NULL: u32 = 0x1000;
 pub(super) const BOOL: u32 = 0x2000;
 pub(super) const INTEGER: u32 = 0x3000;
+pub(super) const UNSIGNED: u32 = 0x4000;
+pub(super) const DATA: u32 = 0x8000;
 pub(super) const STRING: u32 = 0x9000;
+pub(super) const SHARED_MEMORY: u32 = 0xc000;
 pub(super) const MACH_SEND_RIGHT: u32 = 0xd000;
 
 pub(super) struct Dictionary<'a>(BTreeMap<&'a [u8], &'a [u8]>);
@@ -75,9 +78,9 @@ fn cell_length(bytes: &[u8]) -> Option<usize> {
     Some(match kind {
         NULL | MACH_SEND_RIGHT => 4,
         BOOL => 8,
-        INTEGER | 0x4000 | 0x5000 | 0x6000 => 12,
+        INTEGER | UNSIGNED | 0x5000 | 0x6000 | SHARED_MEMORY => 12,
         0xa000 => 20,
-        0x8000 | STRING | ARRAY | DICTIONARY => {
+        DATA | STRING | ARRAY | DICTIONARY => {
             let length = u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
             length.checked_next_multiple_of(4)?.checked_add(8)?
         }
@@ -144,6 +147,14 @@ pub(super) fn array(cells: &[&[u8]]) -> Vec<u8> {
     body
 }
 
+pub(super) fn data(value: &[u8]) -> Vec<u8> {
+    let mut cell = Vec::from(DATA.to_le_bytes());
+    cell.extend((value.len() as u32).to_le_bytes());
+    cell.extend(value);
+    cell.resize(cell.len().next_multiple_of(4), 0);
+    cell
+}
+
 pub(super) fn string(value: &[u8]) -> Vec<u8> {
     let mut cell = Vec::from(STRING.to_le_bytes());
     cell.extend((value.len() as u32 + 1).to_le_bytes());
@@ -175,6 +186,7 @@ impl Mach {
                         .as_ref()
                         .is_some_and(|service| service.owns(port))
                     || self.web_bookmarks.as_ref().is_some_and(|service| service.owns(port))
+                    || self.search.as_ref().is_some_and(|service| service.owns(port))
                     || self
                         .workspace
                         .as_ref()

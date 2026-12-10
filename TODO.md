@@ -15,7 +15,7 @@
 
 See [docs/compatibility.md](docs/compatibility.md) for details.
 
-- [ ] Spotlight search ([#41](https://github.com/atomsprout/portquarry/issues/41)) finds nothing, because the search daemon `searchd` isn't running. SpringBoard's connection to it fails, and the first visit to the search page pauses for about 0.2 s while that happens and the keyboard loads. Later visits are smooth on the Mac.
+- [ ] Spotlight search ([#41](https://github.com/atomsprout/portquarry/issues/41)) finds only apps, by name. Contacts, mail, notes, music and other content aren't searched.
 - [ ] Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play.
 - [ ] Calendar and Reminders can't add entries, because the calendar daemon `calaccessd` isn't running.
 - [ ] Photos shows a new Camera photo as black, though the saved JPEG is valid.

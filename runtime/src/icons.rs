@@ -18,6 +18,11 @@ const ROW_BYTES: usize = WIDTH * PIXEL_SIZE;
 const FORMAT: u32 = 0x2002; // 32-bit little-endian, premultiplied alpha first.
 const MAX_IMAGE: u64 = 1024 * 1024;
 const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// UIKit's Retina variants: 15 and 25 are the Home screen icon, 16 the small icon Spotlight shows.
+const LARGE_VARIANTS: [u32; 2] = [15, 25];
+const SMALL_VARIANT: u32 = 16;
+const SMALL: usize = 58;
+const SMALL_STRIDE: usize = 256;
 
 pub(crate) fn prepare(firmware: &Firmware) -> io::Result<()> {
     let cache = Path::new(CACHE);
@@ -29,10 +34,12 @@ pub(crate) fn prepare(firmware: &Firmware) -> io::Result<()> {
         if Path::new(&id).file_name() != Some(OsStr::new(&id)) || id.contains('\0') {
             continue;
         }
-        let targets =
-            [15, 25].map(|role| cache.join(format!("{id}_defaultRole-defaultIcon-{role}")));
-        if targets
+        let target = |variant| cache.join(format!("{id}_defaultRole-defaultIcon-{variant}"));
+        let large = LARGE_VARIANTS.map(target);
+        let small = target(SMALL_VARIANT);
+        if large
             .iter()
+            .chain([&small])
             .all(|path| firmware.resolve(path).is_ok_and(|file| file.is_file()))
         {
             continue;
@@ -41,9 +48,10 @@ pub(crate) fn prepare(firmware: &Firmware) -> io::Result<()> {
             continue;
         };
         if let Some(bitmap) = application_bitmap(firmware, info) {
-            for target in &targets {
+            for target in &large {
                 write_missing(firmware, target, &bitmap)?;
             }
+            write_missing(firmware, &small, &small_bitmap(&bitmap))?;
         }
     }
     Ok(())
@@ -261,6 +269,38 @@ fn is_square_icon(width: usize, height: usize) -> bool {
     width == height && matches!(width, 57 | 114 | 120)
 }
 
+/// The Home icon's 114-pixel square, reduced by area averaging of its premultiplied pixels.
+fn small_bitmap(large: &[u8]) -> Vec<u8> {
+    const SOURCE: usize = 114;
+    const LEFT: usize = 2;
+    const TOP: usize = 1;
+    let mut pixels = vec![0; OFFSET + SMALL_STRIDE * SMALL];
+    let words = [OFFSET, SMALL, SMALL, SMALL_STRIDE, 8, 32, FORMAT as usize];
+    for (word, position) in words.into_iter().zip(pixels.chunks_exact_mut(4)) {
+        position.copy_from_slice(&(word as u32).to_le_bytes());
+    }
+    for y in 0..SMALL {
+        for x in 0..SMALL {
+            let [x0, x1, y0, y1] = [x, x + 1, y, y + 1].map(|edge| edge * SOURCE / SMALL);
+            let mut sum = [0u32; PIXEL_SIZE];
+            for source_y in y0..y1.max(y0 + 1) {
+                for source_x in x0..x1.max(x0 + 1) {
+                    let start = OFFSET + (TOP + source_y) * STRIDE + (LEFT + source_x) * PIXEL_SIZE;
+                    for (total, &value) in sum.iter_mut().zip(&large[start..start + PIXEL_SIZE]) {
+                        *total += u32::from(value);
+                    }
+                }
+            }
+            let count = ((x1.max(x0 + 1) - x0) * (y1.max(y0 + 1) - y0)) as u32;
+            let target = OFFSET + y * SMALL_STRIDE + x * PIXEL_SIZE;
+            for (output, total) in pixels[target..target + PIXEL_SIZE].iter_mut().zip(sum) {
+                *output = ((total + count / 2) / count) as u8;
+            }
+        }
+    }
+    pixels
+}
+
 fn empty_cache_bitmap() -> Vec<u8> {
     let mut pixels = vec![0; OFFSET + STRIDE * HEIGHT];
     let words = [
@@ -395,5 +435,14 @@ mod tests {
         assert_eq!(pixel(58, 57), &[9, 42, 120, 128]);
         assert_eq!(pixel(60, 57), &[180, 60, 30, 255]);
         assert_eq!(pixel(2, 1), &[0; 4]);
+
+        let small = small_bitmap(&cache);
+        let small_pixel = |x, y| {
+            let start = OFFSET + y * SMALL_STRIDE + x * PIXEL_SIZE;
+            &small[start..start + PIXEL_SIZE]
+        };
+        assert_eq!(&small[4..12], &[58, 0, 0, 0, 58, 0, 0, 0]);
+        assert_eq!(small_pixel(29, 28), &[9, 42, 120, 128]);
+        assert_eq!(small_pixel(0, 0), &[0; 4]);
     }
 }

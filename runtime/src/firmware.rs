@@ -459,6 +459,46 @@ impl Firmware {
         Ok(applications)
     }
 
+    /// The display identifier and English name of each application SpringBoard shows,
+    /// sorted by name, for the guest's Spotlight search.
+    pub(crate) fn search_applications(&self) -> Vec<(String, String)> {
+        let Ok(inventory) = self.application_inventory() else {
+            return Vec::new();
+        };
+        let mut applications: Vec<_> = inventory
+            .into_iter()
+            .filter_map(|(identifier, info)| {
+                let info = info.into_dictionary()?;
+                let hidden = info
+                    .get("SBAppTags")
+                    .and_then(plist::Value::as_array)
+                    .is_some_and(|tags| tags.iter().any(|tag| tag.as_string() == Some("hidden")));
+                // The web clip host has no icon of its own.
+                if hidden || identifier == "com.apple.webapp" {
+                    return None;
+                }
+                let bundle = Path::new(info.get("Path")?.as_string()?);
+                let strings = ["en.lproj", "English.lproj"].iter().find_map(|folder| {
+                    let path = self.resolve(&bundle.join(folder).join("InfoPlist.strings")).ok()?;
+                    plist::Value::from_file(path).ok()?.into_dictionary()
+                });
+                let name = [strings.as_ref(), Some(&info)]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|table| {
+                        ["CFBundleDisplayName~iphone", "CFBundleDisplayName", "CFBundleName"]
+                            .into_iter()
+                            .filter_map(|key| table.get(key)?.as_string())
+                    })
+                    .find(|name| !name.is_empty() && !name.contains('~'))?
+                    .to_owned();
+                Some((identifier, name))
+            })
+            .collect();
+        applications.sort_by_key(|(_, name)| name.to_lowercase());
+        applications
+    }
+
     fn application_record(&self, bundle: &Path, kind: &str) -> Option<(String, plist::Dictionary)> {
         if bundle.extension() != Some(OsStr::new("app")) {
             return None;

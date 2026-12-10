@@ -378,6 +378,10 @@ impl Process {
                     mach.install_mobile_installation(firmware.application_inventory()?)
                         .ok_or_else(|| io::Error::other("cannot register MobileInstallation"))?;
                 }
+                if args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard" {
+                    mach.install_search(firmware.search_applications())
+                        .ok_or_else(|| io::Error::other("cannot register the search daemon"))?;
+                }
             }
             if standalone {
                 mach.enable_status_bar();

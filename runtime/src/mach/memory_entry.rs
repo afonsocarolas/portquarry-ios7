@@ -111,6 +111,19 @@ impl Mach {
 }
 
 impl MemoryEntry {
+    /// A read-write entry holding `bytes`, as a daemon hands out shared memory.
+    pub(super) fn with_contents(bytes: &[u8]) -> Result<Self, u32> {
+        let size = (bytes.len() as u64).max(1).next_multiple_of(PAGE);
+        let mut contents = bytes.to_vec();
+        contents.resize(size as usize, 0);
+        Ok(Self {
+            backing: crate::shared_memory::Backing::new_with_contents(&contents)?,
+            size,
+            protection: 3,
+            purge_state: None,
+        })
+    }
+
     pub(super) fn map(
         &self,
         memory: &mut Memory,
