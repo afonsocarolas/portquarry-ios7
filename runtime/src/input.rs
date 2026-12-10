@@ -112,6 +112,8 @@ pub(crate) struct Input {
     pending_url: Option<Vec<u8>>,
     /// The latest accelerometer reading from the host, in g along the guest screen's axes.
     acceleration: Option<[f32; 3]>,
+    /// The latest gyroscope reading from the host, in radians a second about the same axes.
+    rotation: Option<[f32; 3]>,
     next_reading: Option<Instant>,
     /// A UIDeviceOrientation from the host: 1 to 4 upright and turned, 5 and 6 lying flat.
     orientation: u32,
@@ -147,6 +149,10 @@ impl Input {
         self.acceleration = acceleration.iter().all(|axis| axis.is_finite()).then_some(acceleration);
     }
 
+    pub(crate) fn set_rotation(&mut self, rotation: [f32; 3]) {
+        self.rotation = rotation.iter().all(|axis| axis.is_finite()).then_some(rotation);
+    }
+
     pub(crate) fn set_orientation(&mut self, orientation: u32) {
         if (1..=6).contains(&orientation) {
             self.orientation = orientation;
@@ -170,6 +176,8 @@ impl Input {
         {
             self.orientation_sent = orientation;
         }
+        // Core Motion reads both sensors from the HID event system.
+        mach.deliver_hid_motion(now, self.acceleration, self.rotation);
         let (Some(interval), Some([x, y, z])) = (mach.accelerometer_interval(), self.acceleration) else {
             self.next_reading = None;
             return;

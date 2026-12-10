@@ -58,7 +58,7 @@ impl Device {
     }
 
     pub fn touch(&self, phase: TouchPhase, (x, y): (f32, f32)) {
-        self.session.touch_inbox().post(phase, x, y, Duration::ZERO);
+        self.session.touch_inbox().post(0, phase, x, y, Duration::ZERO);
     }
 
     pub fn tap(&mut self, point: (f32, f32)) -> io::Result<()> {

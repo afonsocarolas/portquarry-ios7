@@ -3,6 +3,9 @@
 // Touches: "began|moved|ended|cancelled N of M", N touches in the call and M in the event.
 // UIAccelerometer, asked for 30 readings a second: "acceleration X Y Z" in g.
 // UIDevice: "orientation N" at launch and on each UIDeviceOrientationDidChangeNotification.
+// CMMotionManager, read twice a second: "motion available A G" at launch, with 1 for an
+// available accelerometer and gyroscope, then "motion acceleration X Y Z" in g and
+// "motion rotation X Y Z" in radians a second once each has a reading.
 
 typedef signed char BOOL;
 #define YES ((BOOL)1)
@@ -79,6 +82,27 @@ __attribute__((objc_root_class))
 + (NSNotificationCenter *)defaultCenter;
 - (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object;
 @end
+typedef struct { double x, y, z; } CMVector;
+@interface CMAccelerometerData : NSObject
+- (CMVector)acceleration;
+@end
+@interface CMGyroData : NSObject
+- (CMVector)rotationRate;
+@end
+@interface CMMotionManager : NSObject
+- (BOOL)isAccelerometerAvailable;
+- (BOOL)isGyroAvailable;
+- (void)setAccelerometerUpdateInterval:(NSTimeInterval)interval;
+- (void)setGyroUpdateInterval:(NSTimeInterval)interval;
+- (void)startAccelerometerUpdates;
+- (void)startGyroUpdates;
+- (CMAccelerometerData *)accelerometerData;
+- (CMGyroData *)gyroData;
+@end
+@interface NSTimer : NSObject
++ (NSTimer *)scheduledTimerWithTimeInterval:(NSTimeInterval)interval target:(id)target
+    selector:(SEL)selector userInfo:(id)info repeats:(BOOL)repeats;
+@end
 extern NSString *const UIDeviceOrientationDidChangeNotification;
 
 extern void NSLog(NSString *format, ...);
@@ -107,6 +131,7 @@ extern int UIApplicationMain(int argc, char *argv[], NSString *principal, NSStri
 
 @interface ProbeDelegate : UIResponder {
     UIWindow *window;
+    CMMotionManager *motion;
 }
 @end
 
@@ -130,8 +155,29 @@ extern int UIApplicationMain(int argc, char *argv[], NSString *principal, NSStri
     UIAccelerometer *accelerometer = [UIAccelerometer sharedAccelerometer];
     [accelerometer setUpdateInterval:1.0 / 30];
     [accelerometer setDelegate:self];
+    motion = [[CMMotionManager alloc] init];
+    NSLog(@"probe: motion available %d %d", (int)[motion isAccelerometerAvailable], (int)[motion isGyroAvailable]);
+    [motion setAccelerometerUpdateInterval:1.0 / 30];
+    [motion setGyroUpdateInterval:1.0 / 30];
+    [motion startAccelerometerUpdates];
+    [motion startGyroUpdates];
+    [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(readMotion)
+        userInfo:nil repeats:YES];
     NSLog(@"probe: ready");
     return YES;
+}
+
+- (void)readMotion {
+    CMAccelerometerData *acceleration = [motion accelerometerData];
+    if (acceleration) {
+        CMVector value = [acceleration acceleration];
+        NSLog(@"probe: motion acceleration %.2f %.2f %.2f", value.x, value.y, value.z);
+    }
+    CMGyroData *rotation = [motion gyroData];
+    if (rotation) {
+        CMVector value = [rotation rotationRate];
+        NSLog(@"probe: motion rotation %.2f %.2f %.2f", value.x, value.y, value.z);
+    }
 }
 
 - (void)orientationChanged {

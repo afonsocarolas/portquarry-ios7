@@ -16,7 +16,8 @@ use crate::touch_inbox::TouchInbox;
 use crate::vm::Vm;
 use crate::wallpaper::{self, WallpaperUpdates};
 use crate::workspace_snapshot::WorkspaceSnapshot;
-use crate::{checkpoint, events, photos};
+use crate::mach::bridge::{self, Bridge};
+use crate::{calendar, checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, State, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
@@ -252,11 +253,19 @@ pub struct Process {
     workspace_bundle: Option<String>,
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
+    calendar_session: Option<CalendarSession>,
     camera: Option<Camera>,
+    assetsd_screen_scale: bool,
     pattern_tiles: Option<PatternTiles>,
     guest_pvrtc: bool,
     network_online: bool,
     parked: bool,
+}
+
+struct CalendarSession {
+    bridge: Bridge,
+    daemon: Option<Box<Process>>,
+    next_pump: Instant,
 }
 
 struct PhotoSession {
@@ -401,6 +410,10 @@ impl Process {
                     mach.install_springboard_services()
                         .ok_or_else(|| io::Error::other("cannot register the motion requests"))?;
                 }
+                if args[0] != b"/System/Library/CoreServices/SpringBoard.app/SpringBoard" {
+                    mach.install_hid_events()
+                        .ok_or_else(|| io::Error::other("cannot register the HID event system"))?;
+                }
                 mach.install_web_bookmarks()
                     .ok_or_else(|| io::Error::other("cannot register the WebBookmarks service"))?;
                 if !mach.service_is_active(b"com.apple.audio.AudioSession")
@@ -420,6 +433,7 @@ impl Process {
             if firmware.commpage == 0xffff1000
                 && (args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
                     || args[0] == checkpoint::EXECUTABLE.as_bytes()
+                    || args[0] == crate::mach::ASSETSD.as_bytes()
                     || standalone)
             {
                 files
@@ -428,6 +442,20 @@ impl Process {
                     .map_err(shared_error)?;
             }
         }
+        let assetsd_screen_scale = args[0] == crate::mach::ASSETSD.as_bytes()
+            && firmware.as_ref().is_some_and(|firmware| firmware.commpage == 0xffff1000);
+        if assetsd_screen_scale {
+            photos::install_screen_scale(&mut cpu);
+        }
+        let calendar_session = firmware
+            .as_ref()
+            .filter(|firmware| firmware.commpage == 0xffff1000 && calendar::is_client(args[0]))
+            .and_then(|_| mach.install_bridged_service(calendar::SERVICE))
+            .map(|bridge| CalendarSession {
+                bridge,
+                daemon: None,
+                next_pump: Instant::now(),
+            });
         let photo_session = if let Some(client) = photo_client {
             mach.install_photo_proxy()
                 .ok_or_else(|| io::Error::other("cannot register the Photos peer service"))?;
@@ -499,7 +527,9 @@ impl Process {
             workspace_bundle: None,
             next_workspace_pid: PID + 1,
             photo_session,
+            calendar_session,
             camera: None,
+            assetsd_screen_scale,
             pattern_tiles: None,
             guest_pvrtc,
             network_online,
@@ -538,9 +568,16 @@ impl Process {
             for touch in touches.take() {
                 self.input.finger_touch(touch.finger, touch.phase, touch.x, touch.y, Some(touch.time));
             }
-            let motion = touches.exchange_motion(self.mach.accelerometer_interval());
+            let wanted = crate::touch_inbox::Wanted {
+                accelerometer: self.accelerometer_interval(),
+                gyro: self.gyro_interval(),
+            };
+            let motion = touches.exchange_motion(wanted);
             if let Some(acceleration) = motion.acceleration {
                 self.input.set_acceleration(acceleration);
+            }
+            if let Some(rotation) = motion.rotation {
+                self.input.set_rotation(rotation);
             }
             self.input.set_orientation(motion.orientation);
             if let Some(battery) = motion.battery {
@@ -565,9 +602,22 @@ impl Process {
         self.input.set_orientation(orientation);
     }
 
-    /// How often the guest wants accelerometer readings, if at all.
+    /// The gyroscope's reading in radians a second about the guest screen's axes.
+    pub fn set_rotation(&mut self, rotation: [f32; 3]) {
+        self.input.set_rotation(rotation);
+    }
+
+    /// How often the guest wants accelerometer readings, through UIAccelerometer or Core
+    /// Motion, if at all.
     pub fn accelerometer_interval(&self) -> Option<Duration> {
-        self.mach.accelerometer_interval()
+        let uikit = self.mach.accelerometer_interval();
+        let motion = self.mach.hid_interval(crate::mach::Sensor::Accelerometer);
+        uikit.into_iter().chain(motion).min()
+    }
+
+    /// How often the guest wants gyroscope readings, if at all.
+    pub fn gyro_interval(&self) -> Option<Duration> {
+        self.mach.hid_interval(crate::mach::Sensor::Gyro)
     }
 
     pub fn cancel_touch(&mut self) {
@@ -1542,6 +1592,7 @@ impl Process {
             }
             check_deadline(deadline)?;
             self.pump_photo_session(deadline, stderr, trace)?;
+            self.pump_calendar_session(deadline, stderr, trace)?;
             if self.parked {
                 if !self.wait_for_thread(boundary, stderr, trace)? {
                     return Err(io::Error::other("no runnable guest thread"));
@@ -1809,6 +1860,10 @@ impl Process {
                         FmodOutputStop::PassThrough => self.cpu.skip_break = true,
                         FmodOutputStop::Return(result) => self.return_from_break(result),
                     }
+                    continue;
+                }
+                if self.assetsd_screen_scale && address == photos::SCREEN_SCALE_STORE {
+                    photos::store_screen_scale(&mut self.cpu);
                     continue;
                 }
                 if let Some(tiles) = &mut self.pattern_tiles {
@@ -2510,6 +2565,61 @@ impl Process {
         Ok(())
     }
 
+    fn pump_calendar_session(
+        &mut self,
+        wall_deadline: Option<Instant>,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<()> {
+        let Some(session) = self.calendar_session.as_mut() else {
+            return Ok(());
+        };
+        let waiting = session.bridge.client_waiting(&self.mach);
+        if session.daemon.is_none() {
+            if !waiting {
+                return Ok(());
+            }
+            session.daemon = Some(Box::new(calendar::start_calendar_daemon_as(
+                self.firmware.as_ref().unwrap().clone(),
+                self.info.pid() + 2,
+                trace,
+            )?));
+        }
+        let now = Instant::now();
+        if now < session.next_pump && !waiting {
+            return Ok(());
+        }
+        let daemon = session.daemon.as_mut().unwrap();
+        let mut exchange = |client: &mut Mach, memory: &mut Memory, vm: &mut Vm, daemon: &mut Process| {
+            session.bridge.exchange(
+                bridge::Process { mach: client, memory, vm },
+                bridge::Process {
+                    mach: &mut daemon.mach,
+                    memory: &mut daemon.cpu.mem,
+                    vm: &mut daemon.vm,
+                },
+            )
+        };
+        exchange(&mut self.mach, &mut self.cpu.mem, &mut self.vm, daemon);
+        let slice = now + Duration::from_millis(2);
+        let deadline = wall_deadline.map_or(slice, |end| end.min(slice));
+        match daemon.run_until(
+            20_000_000,
+            &mut io::sink(),
+            stderr,
+            trace,
+            Boundary::DaemonSlice(deadline),
+        ) {
+            Ok(Completion::DaemonSlice) => (),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+            Ok(_) => return Err(io::Error::other("calaccessd exited while serving the app")),
+            Err(error) => return Err(io::Error::other(format!("calaccessd: {error}"))),
+        }
+        exchange(&mut self.mach, &mut self.cpu.mem, &mut self.vm, daemon);
+        session.next_pump = Instant::now() + Duration::from_millis(2);
+        Ok(())
+    }
+
     fn wait_for_thread(
         &mut self,
         boundary: Boundary<'_>,
@@ -2520,6 +2630,7 @@ impl Process {
         loop {
             check_deadline(wall_deadline)?;
             self.pump_photo_session(wall_deadline, stderr, trace)?;
+            self.pump_calendar_session(wall_deadline, stderr, trace)?;
             self.resume_waiters();
             self.pump_audio_output();
             if self
@@ -2579,6 +2690,12 @@ impl Process {
             .chain(self.input.deadline())
             .chain(
                 self.photo_session
+                    .as_ref()
+                    .filter(|session| session.daemon.is_some())
+                    .map(|session| session.next_pump),
+            )
+            .chain(
+                self.calendar_session
                     .as_ref()
                     .filter(|session| session.daemon.is_some())
                     .map(|session| session.next_pump),

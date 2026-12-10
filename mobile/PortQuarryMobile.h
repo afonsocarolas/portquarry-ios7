@@ -39,6 +39,10 @@ void pq_guest_release_frame(void *owner);
 void pq_guest_touch(uint32_t finger, uint32_t phase, float x, float y, uint64_t age_millis);
 /// An accelerometer reading in g along the guest screen: x right, y up, z out of the screen.
 void pq_guest_acceleration(float x, float y, float z);
+/// A gyroscope reading in radians a second about the guest screen's axes, counterclockwise.
+void pq_guest_rotation(float x, float y, float z);
+/// Seconds between the gyroscope readings the guest in front wants, or 0 when it wants none.
+double pq_guest_gyro_interval(void);
 /// The device's orientation relative to the guest screen, as a UIDeviceOrientation (1 to 6).
 void pq_guest_orientation(uint32_t orientation);
 /// The host's battery for the guest's status bar: the level in percent and the power source,

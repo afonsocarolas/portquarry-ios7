@@ -10,7 +10,8 @@ import android.os.Handler;
 /**
  * Feeds the guest the device's motion from the accelerometer: the orientation, worked out as
  * backboardd does on an iPhone, and the readings themselves while the app in front asks for them.
- * The activity stays in portrait, so the device's axes are the guest screen's.
+ * It also passes on the gyroscope while the app reads it through Core Motion. The activity stays
+ * in portrait, so the device's axes are the guest screen's.
  */
 final class MotionFeed implements SensorEventListener {
     /** Readings for the orientation alone: about five a second. */
@@ -18,7 +19,21 @@ final class MotionFeed implements SensorEventListener {
 
     private final SensorManager manager;
     private final Sensor accelerometer;
+    private final Sensor gyroscope;
     private final Handler worker;
+    /** The gyroscope's sampling period, or 0 while the guest doesn't want it. */
+    private int gyroPeriod;
+    private final SensorEventListener gyroListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            // Android and iOS both report radians a second, counterclockwise about the same axes.
+            NativeRuntime.nativeRotation(event.values[0], event.values[1], event.values[2]);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
     /** The sampling period registered, or 0 while stopped. */
     private int period;
     /** Seconds between the readings the guest wants, or 0. */
@@ -29,10 +44,21 @@ final class MotionFeed implements SensorEventListener {
         this.worker = worker;
         manager = context.getSystemService(SensorManager.class);
         accelerometer = manager == null ? null : manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+        gyroscope = manager == null ? null : manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
     }
 
-    /** Runs on the guest worker with how often the guest wants readings (0 for none). */
-    void update(double interval) {
+    /**
+     * Runs on the guest worker with how often the guest wants accelerometer and gyroscope
+     * readings, in seconds (0 for none).
+     */
+    void update(double interval, double gyroInterval) {
+        int gyroNeeded = gyroInterval > 0 && gyroscope != null
+                ? (int) Math.max(10_000, Math.min(1_000_000, gyroInterval * 1e6)) : 0;
+        if (gyroNeeded != gyroPeriod) {
+            manager.unregisterListener(gyroListener);
+            gyroPeriod = gyroNeeded;
+            if (gyroPeriod > 0) manager.registerListener(gyroListener, gyroscope, gyroPeriod, worker);
+        }
         wanted = interval;
         int needed = interval > 0 ? (int) Math.max(10_000, Math.min(ORIENTATION_PERIOD_US, interval * 1e6))
                 : ORIENTATION_PERIOD_US;
@@ -43,8 +69,12 @@ final class MotionFeed implements SensorEventListener {
     }
 
     void stop() {
-        if (manager != null) manager.unregisterListener(this);
+        if (manager != null) {
+            manager.unregisterListener(this);
+            manager.unregisterListener(gyroListener);
+        }
         period = 0;
+        gyroPeriod = 0;
     }
 
     @Override

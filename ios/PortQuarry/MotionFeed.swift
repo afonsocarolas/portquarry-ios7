@@ -2,7 +2,7 @@ import CoreMotion
 import UIKit
 
 /// Feeds the guest the device's motion: the orientation whenever it changes, and the accelerometer
-/// while the app in front asks for readings. Both are relative to the guest screen, which turns with
+/// and gyroscope while the app in front asks for readings. Both are relative to the guest screen, which turns with
 /// the host's interface on iPad and stays upright on iPhone. It also passes on the battery, which
 /// the guest's status bar shows.
 @MainActor
@@ -46,6 +46,7 @@ final class MotionFeed {
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
         UIDevice.current.isBatteryMonitoringEnabled = false
         motion.stopAccelerometerUpdates()
+        motion.stopGyroUpdates()
     }
 
     private func update() {
@@ -54,6 +55,7 @@ final class MotionFeed {
             pq_guest_orientation(orientation)
         }
         postBattery()
+        updateGyro()
         let interval = pq_guest_accelerometer_interval()
         guard interval > 0, motion.isAccelerometerAvailable else {
             if motion.isAccelerometerActive { motion.stopAccelerometerUpdates() }
@@ -68,6 +70,26 @@ final class MotionFeed {
             // CoreMotion and iOS 6's UIAccelerometer use the same axes and units (g).
             let (x, y) = Self.rotate(x: acceleration.x, y: acceleration.y, turns: turns)
             pq_guest_acceleration(Float(x), Float(y), Float(acceleration.z))
+        }
+    }
+
+    /// Runs the gyroscope while the app in front reads it through Core Motion.
+    private func updateGyro() {
+        let interval = pq_guest_gyro_interval()
+        guard interval > 0, motion.isGyroAvailable else {
+            if motion.isGyroActive { motion.stopGyroUpdates() }
+            return
+        }
+        if motion.isGyroActive && abs(motion.gyroUpdateInterval - interval) < 0.0005 { return }
+        motion.stopGyroUpdates()
+        motion.gyroUpdateInterval = interval
+        let turns = interfaceTurns
+        motion.startGyroUpdates(to: readings) { data, _ in
+            guard let rate = data?.rotationRate else { return }
+            // Radians a second about the device's axes, as iOS 6 reports them; the rotation turns
+            // with the interface as the acceleration does.
+            let (x, y) = Self.rotate(x: rate.x, y: rate.y, turns: turns)
+            pq_guest_rotation(Float(x), Float(y), Float(rate.z))
         }
     }
 

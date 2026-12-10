@@ -124,6 +124,19 @@ impl MemoryEntry {
         })
     }
 
+    /// A zeroed read-write entry, and its pages for the runtime to write into.
+    pub(super) fn shared(size: u64) -> Result<(Self, Rc<Backing>), u32> {
+        let size = size.max(1).next_multiple_of(PAGE);
+        let backing = Backing::zeroed(size)?;
+        let entry = Self {
+            backing: backing.clone(),
+            size,
+            protection: 3,
+            purge_state: None,
+        };
+        Ok((entry, backing))
+    }
+
     pub(super) fn map(
         &self,
         memory: &mut Memory,
