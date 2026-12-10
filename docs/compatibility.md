@@ -1,5 +1,13 @@
 # Compatibility
 
+## PortQuarry 0.5.23 multi-touch fix
+
+- **Fingers no longer take turns ([issue #39](https://github.com/atomsprout/portquarry/issues/39)):** in 0.5.22, when a second finger landed, UIKit ended the first finger's touch. In Minecraft PE, that meant you still couldn't walk while looking around. The touch events now match the original digitizer's reports:
+  - Every event lists every finger that is down. A finger that didn't move is listed where it was last.
+  - A finger that lands or lifts while others stay down is sent as GraphicsServices event type 5, a change in the fingers. Type 6 is used only when the last finger lifts, because type 6 ends every touch.
+
+We checked this with a small test app that logs UIKit's `touchesBegan`, `touchesMoved` and `touchesEnded` calls. On the Mac, we landed and lifted up to four fingers in several orders. Each call reported the right finger, and each event's touch count matched the fingers that were down. On an iPhone 14, the same test app showed the same calls with two fingers. Android uses the same event code.
+
 ## PortQuarry 0.5.22 multi-touch and app icon
 
 - **Multi-touch ([issue #36](https://github.com/atomsprout/portquarry/issues/36)):** apps now get every finger on the screen, up to five. Before, a second finger was dropped while the first was down. In Minecraft PE, that meant you couldn't look around while walking. iOS 6 UIKit keys each touch by the path index in the GraphicsServices hand event, so each finger now gets its own path index. Its down, move and up events carry its path. Moves of several fingers are sent in one event. A cancel ends all the fingers, as it does in UIKit.
