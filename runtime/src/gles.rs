@@ -1,10 +1,9 @@
 //! For the verified iPhone 4 iOS 6 cache, translate EAGL and OpenGL ES 1.1 and 2.0 guest calls.
 mod drawable;
 mod host;
-mod names;
 mod shared;
 
-use crate::{vm::Vm, DisplayFrame};
+use crate::{firmware::SharedCache, vm::Vm, DisplayFrame};
 use drawable::{Layout, Rotation};
 use host::Host;
 use pqcpu::{cpu::Cpu, mem::Memory};
@@ -12,6 +11,9 @@ use std::collections::HashMap;
 use std::ffi::{c_void, CStr};
 use std::io;
 use std::ptr;
+
+/// Every hook below is an exported function or EAGL method of this framework.
+const OPENGLES: &str = "/System/Library/Frameworks/OpenGLES.framework/OpenGLES";
 
 const WIDTH: i32 = 320;
 const HEIGHT: i32 = 480;
@@ -124,105 +126,107 @@ enum Operation {
     Error,
 }
 
-const HOOKS: &[(u32, Operation)] = &[
-    (0x36a63234, Operation::Initialize),
-    (0x36a632f4, Operation::InitializeShared),
-    (0x36a63ac8, Operation::SetCurrent),
-    (0x36a63b68, Operation::Current),
-    (0x36a63b7c, Operation::Api),
-    (0x36a63b90, Operation::Sharegroup),
-    (0x36a6479c, Operation::SharegroupApis),
-    (0x36a64708, Operation::SharegroupDeallocate),
-    (0x36a639b4, Operation::Deallocate),
-    (0x36a63ba4, Operation::Storage),
-    (0x36a63d8c, Operation::Present),
-    (0x36a62158, Operation::BindFramebuffer),
-    (0x36a62660, Operation::BindFramebuffer),
-    (0x36a62094, Operation::BindRenderbuffer),
-    (0x36a6259c, Operation::BindRenderbuffer),
-    (0x36a6222c, Operation::ConnectRenderbuffer),
-    (0x36a626d0, Operation::ConnectRenderbuffer),
-    (0x36a621c8, Operation::ConnectTexture),
-    (0x36a626fc, Operation::ConnectTexture),
-    (0x36a621ac, Operation::CheckFramebuffer),
-    (0x36a626b4, Operation::CheckFramebuffer),
-    (0x36a620e8, Operation::RenderbufferStorage),
-    (0x36a625f0, Operation::RenderbufferStorage),
-    (0x36a62114, Operation::RenderbufferParameter),
-    (0x36a6261c, Operation::RenderbufferParameter),
-    (0x36a62190, Operation::GenFramebuffers),
-    (0x36a62698, Operation::GenFramebuffers),
-    (0x36a620cc, Operation::GenRenderbuffers),
-    (0x36a625d4, Operation::GenRenderbuffers),
-    (0x36a605d0, Operation::GenTextures),
-    (0x36a62174, Operation::DeleteFramebuffers),
-    (0x36a6267c, Operation::DeleteFramebuffers),
-    (0x36a620b0, Operation::DeleteRenderbuffers),
-    (0x36a625b8, Operation::DeleteRenderbuffers),
-    (0x36a60328, Operation::DeleteTextures),
-    (0x36a62a30, Operation::DiscardFramebuffer),
-    (0x36a62284, Operation::GenerateMipmap),
-    (0x36a62758, Operation::GenerateMipmap),
-    (0x36a6047c, Operation::Finish),
-    (0x36a608b0, Operation::Hint),
-    (0x36a60044, Operation::BindTexture),
-    (0x36a610a8, Operation::TextureParameter),
-    (0x36a60f90, Operation::TextureEnvironment),
-    (0x36a61010, Operation::UploadTexture),
-    (0x36a613cc, Operation::CompressedTexture),
-    (0x36a61128, Operation::UpdateTexture),
-    (0x36a60ca0, Operation::PixelStore),
-    (0x36a60d6c, Operation::ReadPixels),
-    (0x36a60060, Operation::Blend),
-    (0x36a6156c, Operation::BlendSeparate),
-    (0x36a6023c, Operation::ColorMask),
-    (0x36a60344, Operation::DepthFunc),
-    (0x36a60360, Operation::DepthMask),
-    (0x36a6010c, Operation::ClearDepth),
-    (0x36a6030c, Operation::CullFace),
-    (0x36a60524, Operation::FrontFace),
-    (0x36a60ec0, Operation::StencilFunc),
-    (0x36a6200c, Operation::StencilOpSeparate),
-    (0x36a61fe0, Operation::StencilFuncSeparate),
-    (0x36a60ee0, Operation::StencilMask),
-    (0x36a60efc, Operation::StencilOp),
-    (0x36a60148, Operation::ClearStencil),
-    (0x36a61228, Operation::BlendColor),
-    (0x36a61274, Operation::BlendEquation),
-    (0x36a62054, Operation::BlendEquationSeparate),
-    (0x36a614b4, Operation::SampleCoverage),
-    (0x36a60494, Operation::Flush),
-    (0x36a608f0, Operation::IsTexture),
-    (0x36a61060, Operation::TextureParameterFloat),
-    (0x36a6007c, Operation::Clear),
-    (0x36a60094, Operation::ClearColor),
-    (0x36a60198, Operation::Color),
-    (0x36a603c0, Operation::Disable),
-    (0x36a60444, Operation::Enable),
-    (0x36a60a50, Operation::Identity),
-    (0x36a60a68, Operation::LoadMatrix),
-    (0x36a60b44, Operation::MatrixMode),
-    (0x36a60c10, Operation::Ortho),
-    (0x36a611fc, Operation::Viewport),
-    (0x36a60e78, Operation::Scissor),
-    (0x36a612e0, Operation::ActiveTexture),
-    (0x36a612c4, Operation::ClientActiveTexture),
-    (0x36a60268, Operation::ColorPointer),
-    (0x36a60f1c, Operation::TexcoordPointer),
-    (0x36a60bf0, Operation::NormalPointer),
-    (0x36a611d0, Operation::VertexPointer),
-    (0x36a603dc, Operation::DisableArray),
-    (0x36a60460, Operation::EnableArray),
-    (0x36a603f8, Operation::DrawArrays),
-    (0x36a60694, Operation::Integer),
-    (0x36a6074c, Operation::String),
-    (0x36a60640, Operation::Error),
+/// Guest symbols the runtime translates, found by name in the mapped shared cache.
+const HOOKS: &[(&str, Operation)] = &[
+    ("-[EAGLContext initWithAPI:]", Operation::Initialize),
+    ("-[EAGLContext initWithAPI:sharegroup:]", Operation::InitializeShared),
+    ("+[EAGLContext setCurrentContext:]", Operation::SetCurrent),
+    ("+[EAGLContext currentContext]", Operation::Current),
+    ("-[EAGLContext API]", Operation::Api),
+    ("-[EAGLContext sharegroup]", Operation::Sharegroup),
+    ("-[EAGLSharegroup APIs]", Operation::SharegroupApis),
+    ("-[EAGLSharegroup dealloc]", Operation::SharegroupDeallocate),
+    ("-[EAGLContext dealloc]", Operation::Deallocate),
+    ("-[EAGLContext renderbufferStorage:fromDrawable:]", Operation::Storage),
+    ("-[EAGLContext presentRenderbuffer:]", Operation::Present),
+    ("_glBindFramebuffer", Operation::BindFramebuffer),
+    ("_glBindFramebufferOES", Operation::BindFramebuffer),
+    ("_glBindRenderbuffer", Operation::BindRenderbuffer),
+    ("_glBindRenderbufferOES", Operation::BindRenderbuffer),
+    ("_glFramebufferRenderbuffer", Operation::ConnectRenderbuffer),
+    ("_glFramebufferRenderbufferOES", Operation::ConnectRenderbuffer),
+    ("_glFramebufferTexture2D", Operation::ConnectTexture),
+    ("_glFramebufferTexture2DOES", Operation::ConnectTexture),
+    ("_glCheckFramebufferStatus", Operation::CheckFramebuffer),
+    ("_glCheckFramebufferStatusOES", Operation::CheckFramebuffer),
+    ("_glRenderbufferStorage", Operation::RenderbufferStorage),
+    ("_glRenderbufferStorageOES", Operation::RenderbufferStorage),
+    ("_glGetRenderbufferParameteriv", Operation::RenderbufferParameter),
+    ("_glGetRenderbufferParameterivOES", Operation::RenderbufferParameter),
+    ("_glGenFramebuffers", Operation::GenFramebuffers),
+    ("_glGenFramebuffersOES", Operation::GenFramebuffers),
+    ("_glGenRenderbuffers", Operation::GenRenderbuffers),
+    ("_glGenRenderbuffersOES", Operation::GenRenderbuffers),
+    ("_glGenTextures", Operation::GenTextures),
+    ("_glDeleteFramebuffers", Operation::DeleteFramebuffers),
+    ("_glDeleteFramebuffersOES", Operation::DeleteFramebuffers),
+    ("_glDeleteRenderbuffers", Operation::DeleteRenderbuffers),
+    ("_glDeleteRenderbuffersOES", Operation::DeleteRenderbuffers),
+    ("_glDeleteTextures", Operation::DeleteTextures),
+    ("_glDiscardFramebufferEXT", Operation::DiscardFramebuffer),
+    ("_glGenerateMipmap", Operation::GenerateMipmap),
+    ("_glGenerateMipmapOES", Operation::GenerateMipmap),
+    ("_glFinish", Operation::Finish),
+    ("_glHint", Operation::Hint),
+    ("_glBindTexture", Operation::BindTexture),
+    ("_glTexParameteri", Operation::TextureParameter),
+    ("_glTexEnvi", Operation::TextureEnvironment),
+    ("_glTexImage2D", Operation::UploadTexture),
+    ("_glCompressedTexImage2D", Operation::CompressedTexture),
+    ("_glTexSubImage2D", Operation::UpdateTexture),
+    ("_glPixelStorei", Operation::PixelStore),
+    ("_glReadPixels", Operation::ReadPixels),
+    ("_glBlendFunc", Operation::Blend),
+    ("_glBlendFuncSeparate", Operation::BlendSeparate),
+    ("_glColorMask", Operation::ColorMask),
+    ("_glDepthFunc", Operation::DepthFunc),
+    ("_glDepthMask", Operation::DepthMask),
+    ("_glClearDepthf", Operation::ClearDepth),
+    ("_glCullFace", Operation::CullFace),
+    ("_glFrontFace", Operation::FrontFace),
+    ("_glStencilFunc", Operation::StencilFunc),
+    ("_glStencilOpSeparate", Operation::StencilOpSeparate),
+    ("_glStencilFuncSeparate", Operation::StencilFuncSeparate),
+    ("_glStencilMask", Operation::StencilMask),
+    ("_glStencilOp", Operation::StencilOp),
+    ("_glClearStencil", Operation::ClearStencil),
+    ("_glBlendColor", Operation::BlendColor),
+    ("_glBlendEquation", Operation::BlendEquation),
+    ("_glBlendEquationSeparate", Operation::BlendEquationSeparate),
+    ("_glSampleCoverage", Operation::SampleCoverage),
+    ("_glFlush", Operation::Flush),
+    ("_glIsTexture", Operation::IsTexture),
+    ("_glTexParameterf", Operation::TextureParameterFloat),
+    ("_glClear", Operation::Clear),
+    ("_glClearColor", Operation::ClearColor),
+    ("_glColor4f", Operation::Color),
+    ("_glDisable", Operation::Disable),
+    ("_glEnable", Operation::Enable),
+    ("_glLoadIdentity", Operation::Identity),
+    ("_glLoadMatrixf", Operation::LoadMatrix),
+    ("_glMatrixMode", Operation::MatrixMode),
+    ("_glOrthof", Operation::Ortho),
+    ("_glViewport", Operation::Viewport),
+    ("_glScissor", Operation::Scissor),
+    ("_glActiveTexture", Operation::ActiveTexture),
+    ("_glClientActiveTexture", Operation::ClientActiveTexture),
+    ("_glColorPointer", Operation::ColorPointer),
+    ("_glTexCoordPointer", Operation::TexcoordPointer),
+    ("_glNormalPointer", Operation::NormalPointer),
+    ("_glVertexPointer", Operation::VertexPointer),
+    ("_glDisableClientState", Operation::DisableArray),
+    ("_glEnableClientState", Operation::EnableArray),
+    ("_glDrawArrays", Operation::DrawArrays),
+    ("_glGetIntegerv", Operation::Integer),
+    ("_glGetString", Operation::String),
+    ("_glGetError", Operation::Error),
 ];
 
 type ContextHandle = *mut c_void;
 
 #[derive(Default)]
 pub(crate) struct Gles {
+    hooks: HashMap<u32, Operation>,
     hosts: [Option<Host>; 2],
     active_host: Option<usize>,
     strings: [[u32; 5]; 2],
@@ -273,16 +277,26 @@ struct Array {
 }
 
 impl Gles {
-    pub(crate) fn install(cpu: &mut Cpu) {
-        for &(address, _) in HOOKS
-            .iter()
-            .chain(shader::HOOKS)
-            .chain(geometry::HOOKS)
-            .chain(fixed::HOOKS)
-        {
+    /// Breaks on each hooked function of the mapped cache, found by name. Returns the hook
+    /// names the cache lacks, which would run the framework's own code.
+    pub(crate) fn install(
+        &mut self,
+        cpu: &mut Cpu,
+        cache: &SharedCache,
+    ) -> io::Result<Vec<&'static str>> {
+        let mut missing = Vec::new();
+        for &(name, operation) in all_hooks() {
+            let Some(address) = cache.symbol(OPENGLES, name)? else {
+                missing.push(name);
+                continue;
+            };
+            // The guest PC at a Thumb function's entry has bit 0 clear.
+            let address = address & !1;
+            self.hooks.insert(address, operation);
             cpu.breaks.insert(address);
             cpu.mark(address);
         }
+        Ok(missing)
     }
 
     pub(crate) fn has_frame(&self) -> bool {
@@ -374,15 +388,10 @@ impl Gles {
             let host = self.hosts[context.host_index].as_ref().unwrap();
             return Ok(Some(u32::from(context.allocate_drawable(host, layout)?)));
         }
-        let Some((_, operation)) = HOOKS
-            .iter()
-            .chain(shader::HOOKS)
-            .chain(geometry::HOOKS)
-            .chain(fixed::HOOKS)
-            .find(|(address, _)| *address == cpu.st.r[15])
-        else {
+        let Some(&operation) = self.hooks.get(&cpu.st.r[15]) else {
             return Err(io::Error::other("unhandled guest breakpoint"));
         };
+        let operation = &operation;
         let parts: [u32; 4] = cpu.st.r[..4].try_into().unwrap();
         let [receiver, _, argument, layer] = parts;
         let current = self.current.get(&thread).copied().unwrap_or(0);
@@ -633,6 +642,10 @@ impl Gles {
     }
 }
 
+fn all_hooks() -> impl Iterator<Item = &'static (&'static str, Operation)> {
+    HOOKS.iter().chain(shader::HOOKS).chain(geometry::HOOKS).chain(fixed::HOOKS)
+}
+
 /// The OpenGL ES functions an app imports that PortQuarry does not translate. A call to one of
 /// them runs the iOS 6 framework's own code, which does nothing on our contexts, so a missing
 /// function shows up only as missing drawing. Sorted and without duplicates.
@@ -640,7 +653,9 @@ pub(crate) fn untranslated_imports<'a>(symbols: impl Iterator<Item = &'a [u8]>) 
     let mut missing: Vec<String> = symbols
         .filter_map(|symbol| symbol.strip_prefix(b"_"))
         .filter(|name| name.starts_with(b"gl"))
-        .filter(|name| !names::NAMES.iter().any(|(known, _)| known.as_bytes() == *name))
+        .filter(|name| {
+            !all_hooks().any(|(known, _)| known.as_bytes().strip_prefix(b"_") == Some(*name))
+        })
         .map(|name| String::from_utf8_lossy(name).into_owned())
         .collect();
     missing.sort();
@@ -1701,23 +1716,50 @@ fn orient_drawable(pixels: &[u32], layout: Layout) -> DisplayFrame {
 
 #[cfg(test)]
 mod untranslated_tests {
-    use super::{fixed, geometry, names::NAMES, shader, untranslated_imports, HOOKS};
+    use super::{all_hooks, untranslated_imports, OPENGLES};
+    use crate::cache_symbols::find;
 
     #[test]
-    fn every_named_function_is_a_hook() {
-        let hooks: Vec<u32> = HOOKS.iter().map(|&(address, _)| address)
-            .chain(shader::HOOKS.iter().map(|&(address, _)| address))
-            .chain(geometry::HOOKS.iter().map(|&(address, _)| address))
-            .chain(fixed::HOOKS.iter().map(|&(address, _)| address))
-            .collect();
-        for (name, address) in NAMES {
-            assert!(hooks.contains(address), "{name} at {address:#x} has no hook");
+    fn hooks_name_gl_functions_and_eagl_methods_once() {
+        let mut names: Vec<&str> = all_hooks().map(|&(name, _)| name).collect();
+        assert!(names.iter().all(|name| name.starts_with("_gl") || name.contains("[EAGL")));
+        assert_eq!(names.iter().filter(|name| !name.starts_with("_gl")).count(), 11);
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all_hooks().count());
+    }
+
+    /// Every hook resolves in both firmwares, each to a function of its own.
+    #[test]
+    fn every_hook_resolves_in_ios6_and_ios7() {
+        for variable in ["PQ_IOS6_CACHE", "PQ_IOS7_CACHE"] {
+            let Some(path) = std::env::var_os(variable) else { continue };
+            let cache = std::fs::read(path).unwrap();
+            let mut addresses = Vec::new();
+            for &(name, _) in all_hooks() {
+                let symbol = find(&cache, OPENGLES, name).unwrap();
+                addresses.push(symbol.unwrap_or_else(|| panic!("{variable}: no {name}")).address & !1);
+            }
+            addresses.sort();
+            addresses.dedup();
+            assert_eq!(addresses.len(), all_hooks().count(), "{variable}");
         }
-        // Every hook except the 11 EAGLContext methods has its function name.
-        let mut unique = hooks.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), NAMES.len() + 11);
+    }
+
+    #[test]
+    fn ios6_hooks_keep_their_addresses() {
+        let Some(path) = std::env::var_os("PQ_IOS6_CACHE") else { return };
+        let cache = std::fs::read(path).unwrap();
+        for (name, address) in [
+            ("_glActiveTexture", 0x36a612e0),
+            ("_glViewport", 0x36a611fc),
+            ("_glCreateShader", 0x36a61974),
+            ("-[EAGLContext initWithAPI:]", 0x36a63234),
+            ("-[EAGLSharegroup APIs]", 0x36a6479c),
+        ] {
+            let symbol = find(&cache, OPENGLES, name).unwrap();
+            assert_eq!(symbol.map(|symbol| symbol.address & !1), Some(address), "{name}");
+        }
     }
 
     #[test]

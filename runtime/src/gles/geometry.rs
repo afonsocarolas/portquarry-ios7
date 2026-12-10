@@ -31,22 +31,22 @@ pub(super) enum Operation {
     UnmapBuffer,
 }
 
-pub(super) const HOOKS: &[(u32, Hook)] = &[
-    (0x36a61870, Hook::Geometry(Operation::AttributePointer)),
-    (0x36a618a4, Hook::Geometry(Operation::EnableAttribute)),
-    (0x36a618c0, Hook::Geometry(Operation::DisableAttribute)),
-    (0x36a60418, Hook::Geometry(Operation::DrawElements)),
-    (0x36a61598, Hook::Geometry(Operation::BindBuffer)),
-    (0x36a615d0, Hook::Geometry(Operation::GenerateBuffers)),
-    (0x36a615b4, Hook::Geometry(Operation::DeleteBuffers)),
-    (0x36a61610, Hook::Geometry(Operation::BufferData)),
-    (0x36a6163c, Hook::Geometry(Operation::BufferSubData)),
-    (0x36a62794, Hook::Geometry(Operation::MapBuffer)),
-    (0x36a627b4, Hook::Geometry(Operation::UnmapBuffer)),
-    (0x36a630b4, Hook::Geometry(Operation::BindVertexArray)),
-    (0x36a630d0, Hook::Geometry(Operation::DeleteVertexArrays)),
-    (0x36a630ec, Hook::Geometry(Operation::GenerateVertexArrays)),
-    (0x36a63108, Hook::Geometry(Operation::IsVertexArray)),
+pub(super) const HOOKS: &[(&str, Hook)] = &[
+    ("_glVertexAttribPointer", Hook::Geometry(Operation::AttributePointer)),
+    ("_glEnableVertexAttribArray", Hook::Geometry(Operation::EnableAttribute)),
+    ("_glDisableVertexAttribArray", Hook::Geometry(Operation::DisableAttribute)),
+    ("_glDrawElements", Hook::Geometry(Operation::DrawElements)),
+    ("_glBindBuffer", Hook::Geometry(Operation::BindBuffer)),
+    ("_glGenBuffers", Hook::Geometry(Operation::GenerateBuffers)),
+    ("_glDeleteBuffers", Hook::Geometry(Operation::DeleteBuffers)),
+    ("_glBufferData", Hook::Geometry(Operation::BufferData)),
+    ("_glBufferSubData", Hook::Geometry(Operation::BufferSubData)),
+    ("_glMapBufferOES", Hook::Geometry(Operation::MapBuffer)),
+    ("_glUnmapBufferOES", Hook::Geometry(Operation::UnmapBuffer)),
+    ("_glBindVertexArrayOES", Hook::Geometry(Operation::BindVertexArray)),
+    ("_glDeleteVertexArraysOES", Hook::Geometry(Operation::DeleteVertexArrays)),
+    ("_glGenVertexArraysOES", Hook::Geometry(Operation::GenerateVertexArrays)),
+    ("_glIsVertexArrayOES", Hook::Geometry(Operation::IsVertexArray)),
 ];
 
 #[derive(Clone, Copy, Default)]

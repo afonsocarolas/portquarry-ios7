@@ -819,8 +819,6 @@ impl SharedCache {
 
     /// The address of `name` in the image at `image_path`, with bit 0 set for a Thumb entry.
     /// The cache stays copy-on-write, so symbol tables read here match what the guest sees.
-    // Hooks start resolving through this in the next stage of the iOS 7 port.
-    #[allow(dead_code)]
     pub(crate) fn symbol(&self, image_path: &str, name: &str) -> io::Result<Option<u32>> {
         Ok(crate::cache_symbols::find(self.bytes(), image_path, name)?.map(|symbol| symbol.address))
     }

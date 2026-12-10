@@ -1436,7 +1436,16 @@ impl Process {
                 self.sound_enabled,
             ));
         }
-        Gles::install(&mut self.cpu);
+        let Some((cache, _)) = &self.cache else {
+            return Err(io::Error::other("the window server has no shared cache"));
+        };
+        let missing = self.gles.install(&mut self.cpu, cache)?;
+        if !missing.is_empty() {
+            return Err(io::Error::other(format!(
+                "the shared cache lacks OpenGL ES functions: {}",
+                missing.join(", ")
+            )));
+        }
         if self
             .photo_session
             .as_ref()
