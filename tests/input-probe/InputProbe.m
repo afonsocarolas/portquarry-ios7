@@ -89,7 +89,28 @@ typedef struct { double x, y, z; } CMVector;
 @interface CMGyroData : NSObject
 - (CMVector)rotationRate;
 @end
+@interface CMAttitude : NSObject
+- (double)roll;
+- (double)pitch;
+- (double)yaw;
+@end
+@interface CMDeviceMotion : NSObject
+- (CMVector)gravity;
+- (CMVector)userAcceleration;
+- (CMVector)rotationRate;
+- (CMAttitude *)attitude;
+@end
+@interface CMMagnetometerData : NSObject
+- (CMVector)magneticField;
+@end
 @interface CMMotionManager : NSObject
+- (BOOL)isDeviceMotionAvailable;
+- (BOOL)isMagnetometerAvailable;
+- (void)setDeviceMotionUpdateInterval:(NSTimeInterval)interval;
+- (void)startDeviceMotionUpdates;
+- (void)startMagnetometerUpdates;
+- (CMDeviceMotion *)deviceMotion;
+- (CMMagnetometerData *)magnetometerData;
 - (BOOL)isAccelerometerAvailable;
 - (BOOL)isGyroAvailable;
 - (void)setAccelerometerUpdateInterval:(NSTimeInterval)interval;
@@ -161,6 +182,9 @@ extern int UIApplicationMain(int argc, char *argv[], NSString *principal, NSStri
     [motion setGyroUpdateInterval:1.0 / 30];
     [motion startAccelerometerUpdates];
     [motion startGyroUpdates];
+    [motion setDeviceMotionUpdateInterval:1.0 / 30];
+    [motion startDeviceMotionUpdates];
+    [motion startMagnetometerUpdates];
     [NSTimer scheduledTimerWithTimeInterval:0.5 target:self selector:@selector(readMotion)
         userInfo:nil repeats:YES];
     NSLog(@"probe: ready");
@@ -172,6 +196,18 @@ extern int UIApplicationMain(int argc, char *argv[], NSString *principal, NSStri
     if (acceleration) {
         CMVector value = [acceleration acceleration];
         NSLog(@"probe: motion acceleration %.2f %.2f %.2f", value.x, value.y, value.z);
+    }
+    CMDeviceMotion *fused = [motion deviceMotion];
+    if (fused) {
+        CMVector gravity = [fused gravity];
+        CMAttitude *attitude = [fused attitude];
+        NSLog(@"probe: motion gravity %.2f %.2f %.2f", gravity.x, gravity.y, gravity.z);
+        NSLog(@"probe: motion attitude %.2f %.2f %.2f", [attitude roll], [attitude pitch], [attitude yaw]);
+    }
+    CMMagnetometerData *field = [motion magnetometerData];
+    if (field) {
+        CMVector value = [field magneticField];
+        NSLog(@"probe: motion field %.1f %.1f %.1f", value.x, value.y, value.z);
     }
     CMGyroData *rotation = [motion gyroData];
     if (rotation) {

@@ -18,7 +18,8 @@ See [docs/compatibility.md](docs/compatibility.md) for details.
 - [ ] Spotlight search ([#41](https://github.com/atomsprout/portquarry/issues/41)) finds only apps, by name. Contacts, mail, notes, music and other content aren't searched.
 - [ ] Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play.
 - [ ] Camera has no video recording, flash, or camera switching.
-- [ ] Core Motion's device motion (attitude, gravity, user acceleration) and the magnetometer deliver nothing yet, though both report themselves available. Device motion asks the gyroscope for 200 readings a second and looks up `com.apple.locationd.registration`, which the runtime doesn't serve; start there. The raw accelerometer and gyroscope work on the Mac and on both phones; turning a phone by hand is still unchecked.
+- [ ] Turn the phones (iPhone 14, Pixel 6) by hand in InputProbe and watch the gyroscope, device motion's attitude and the magnetometer follow. Lying still, all of them already read right on both.
+- [ ] Compass app and `CLLocationManager` headings: iOS 6 gets the heading from `locationd`, which the runtime doesn't serve (`com.apple.locationd.registration`). Core Motion's own magnetometer works.
 - [ ] Turn the phones (iPhone 14, Pixel 6) to landscape and upside down in InputProbe or a tilt game. Face up, the readings, and the rate the guest asks for are already checked on both.
 - [ ] Hardware keyboard input and importing photos from the host aren't supported.
 - [ ] Joining or selecting a host Wi-Fi network from the guest isn't supported.

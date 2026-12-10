@@ -57,7 +57,7 @@ fn main() -> io::Result<()> {
 
     // The app asked UIAccelerometer, and Core Motion for both sensors, for 30 readings a second.
     let near_30_hz = |interval: Option<Duration>| {
-        interval.is_some_and(|interval| interval.abs_diff(Duration::from_secs_f64(1.0 / 30.0)) < Duration::from_micros(10))
+        interval.is_some_and(|interval| interval <= Duration::from_secs_f64(1.0 / 30.0) + Duration::from_micros(10))
     };
     if !near_30_hz(probe.guest.accelerometer_interval()) {
         return Err(io::Error::other(format!(
@@ -102,6 +102,31 @@ fn main() -> io::Result<()> {
         }
     }
     println!("PASS: Core Motion read the gyroscope");
+
+    // Held still, device motion settles on gravity along the accelerometer's reading.
+    probe.guest.set_rotation([0.0; 3]);
+    probe.guest.set_magnetic_field([20.0, -5.0, -40.0]);
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        seen.extend(probe.settle()?);
+    }
+    if !seen.iter().any(|line| line == "motion field 20.0 -5.0 -40.0") {
+        return Err(io::Error::other(format!("Core Motion's magnetometer gave {seen:?}")));
+    }
+    println!("PASS: Core Motion read the magnetometer");
+    let gravity = seen
+        .iter()
+        .rev()
+        .find_map(|line| line.strip_prefix("motion gravity "))
+        .map(|axes| axes.split(' ').filter_map(|axis| axis.parse::<f32>().ok()).collect::<Vec<_>>());
+    let length = (0.5f32 * 0.5 + 0.25 * 0.25 + 0.75 * 0.75).sqrt();
+    let expected = [0.5 / length, -0.25 / length, -0.75 / length];
+    if !gravity.as_ref().is_some_and(|gravity| {
+        gravity.len() == 3 && gravity.iter().zip(expected).all(|(axis, want)| (axis - want).abs() < 0.1)
+    }) {
+        return Err(io::Error::other(format!("device motion's gravity was {gravity:?}, expected about {expected:?}")));
+    }
+    println!("PASS: Core Motion's device motion found gravity");
     Ok(())
 }
 

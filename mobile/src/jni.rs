@@ -301,6 +301,22 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeGyroInterval(
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeMagneticField(
+    _: JNIEnv,
+    _: JClass,
+    x: jfloat,
+    y: jfloat,
+    z: jfloat,
+) {
+    crate::host_touch::post_magnetic_field(x, y, z);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeMagnetometerInterval(_: JNIEnv, _: JClass) -> jdouble {
+    crate::host_touch::magnetometer_interval()
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOrientation(_: JNIEnv, _: JClass, orientation: jint) {
     crate::host_touch::post_orientation(orientation as u32);
 }

@@ -22,6 +22,8 @@ pub(crate) struct HostMotion {
     pub(crate) acceleration: Option<[f32; 3]>,
     /// A gyroscope reading in radians a second about the guest screen's axes.
     pub(crate) rotation: Option<[f32; 3]>,
+    /// A magnetometer reading in microtesla along the guest screen's axes.
+    pub(crate) magnetic_field: Option<[f32; 3]>,
     /// A UIDeviceOrientation, or 0 before the host knows.
     pub(crate) orientation: u32,
     /// The host's battery, once the host has reported it.
@@ -40,6 +42,7 @@ pub struct TouchInbox {
 pub(crate) struct Wanted {
     pub(crate) accelerometer: Option<Duration>,
     pub(crate) gyro: Option<Duration>,
+    pub(crate) magnetometer: Option<Duration>,
 }
 
 impl TouchInbox {
@@ -66,6 +69,11 @@ impl TouchInbox {
     /// y to the top and z out of the screen, counterclockwise positive, as iOS reports it.
     pub fn post_rotation(&self, rotation: [f32; 3]) {
         self.motion_lock().0.rotation = Some(rotation);
+    }
+
+    /// A magnetometer reading in microtesla along the guest screen's axes, as iOS reports it.
+    pub fn post_magnetic_field(&self, field: [f32; 3]) {
+        self.motion_lock().0.magnetic_field = Some(field);
     }
 
     /// The device's orientation as a UIDeviceOrientation, relative to the guest screen. A change
@@ -103,6 +111,11 @@ impl TouchInbox {
     /// How often the guest in front wants gyroscope readings, if at all.
     pub fn gyro_interval(&self) -> Option<Duration> {
         self.motion_lock().1.gyro
+    }
+
+    /// How often the guest in front wants magnetometer readings, if at all.
+    pub fn magnetometer_interval(&self) -> Option<Duration> {
+        self.motion_lock().1.magnetometer
     }
 
     /// Takes the latest motion and records how often the guest wants readings.

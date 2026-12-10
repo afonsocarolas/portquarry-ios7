@@ -390,6 +390,16 @@ extern "C" fn pq_guest_gyro_interval() -> f64 {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_magnetic_field(x: f32, y: f32, z: f32) {
+    crate::host_touch::post_magnetic_field(x, y, z);
+}
+
+#[no_mangle]
+extern "C" fn pq_guest_magnetometer_interval() -> f64 {
+    crate::host_touch::magnetometer_interval()
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_orientation(orientation: u32) {
     crate::host_touch::post_orientation(orientation);
 }

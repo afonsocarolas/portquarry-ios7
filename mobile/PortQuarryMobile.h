@@ -43,6 +43,10 @@ void pq_guest_acceleration(float x, float y, float z);
 void pq_guest_rotation(float x, float y, float z);
 /// Seconds between the gyroscope readings the guest in front wants, or 0 when it wants none.
 double pq_guest_gyro_interval(void);
+/// A magnetometer reading in microtesla along the guest screen's axes.
+void pq_guest_magnetic_field(float x, float y, float z);
+/// Seconds between the magnetometer readings the guest in front wants, or 0 when it wants none.
+double pq_guest_magnetometer_interval(void);
 /// The device's orientation relative to the guest screen, as a UIDeviceOrientation (1 to 6).
 void pq_guest_orientation(uint32_t orientation);
 /// The host's battery for the guest's status bar: the level in percent and the power source,

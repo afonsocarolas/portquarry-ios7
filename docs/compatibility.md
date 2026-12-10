@@ -1,5 +1,11 @@
 # Compatibility
 
+## PortQuarry 0.5.28 device motion and the magnetometer
+
+- **Device motion:** `CMMotionManager`'s device motion now reports attitude, gravity, user acceleration and rotation rate. Core Motion works these out inside the app from the accelerometer and gyroscope, and it reads the gyroscope 200 times a second. The runtime now wakes the app for each reading it is due, instead of only when something else woke it. Before, readings came too far apart and device motion delivered nothing.
+- **Magnetometer:** apps get the phone's magnetometer through `CMMotionManager`, in microtesla. The runtime offers it as a third sensor, the compass service an iPhone 4 has. The iOS and Android apps run the magnetometer only while the app in front reads it. Like iOS, the readings are raw and include the phone's own magnetic bias. The Compass app still has no heading: iOS 6 gets that from `locationd`.
+- `make input-probe-smoke` now checks that device motion finds gravity and that the magnetometer reading arrives. On the iPhone 14, InputProbe read gravity, a steady attitude and the magnetometer from the phone. On the Pixel 6, it turned on the gyroscope at 200 Hz, the accelerometer at 100 Hz and the magnetometer at 40 Hz, as Core Motion asked, and going Home turned them off.
+
 ## PortQuarry 0.5.27 Photos, Mail, Calendar, and motion
 
 - **New Camera photos in Photos:** a photo taken with the Camera app now shows in the Camera Roll and at full size. Before, both were black, though the saved JPEG was fine. The photo daemon, `assetsd`, has no screen of its own, so it believed it ran at the non-Retina scale and wrote small thumbnails. Photos looks for Retina thumbnails, found none, and reset the thumbnail files each time it opened. The runtime now gives `assetsd` the iPhone 4's Retina scale. It also no longer reports the JPEG hardware that the runtime doesn't have, so `assetsd` decodes photos in software. `make camera-smoke` now also opens the photo in Photos and checks that the thumbnail and the full-size photo show the captured frame.
@@ -339,7 +345,9 @@ Flappy Bird and Touch & Go were imported by the tester. The tests verified playb
 | Physical keyboards and host input methods | Unsupported. |
 | Accelerometer | Apps that use `UIAccelerometer` or Core Motion's `CMMotionManager` get the phone's accelerometer at the rate they ask for, as on an iPhone 4. The host runs the sensor only while the app in front asks for readings. |
 | Rotation | Apps get the device orientation through `UIDevice` and rotate their own interface, as on an iPhone 4. Like that phone's screen, the PortQuarry screen itself stays in portrait. |
-| Gyroscope | Apps that use `CMMotionManager` get the phone's gyroscope, in radians a second, at the rate they ask for (0.5.27). The host runs the sensor only while the app in front reads it. Device motion (attitude) and the magnetometer deliver no readings yet. |
+| Gyroscope | Apps that use `CMMotionManager` get the phone's gyroscope, in radians a second, at the rate they ask for (0.5.27), up to 200 a second for device motion (0.5.28). The host runs the sensor only while the app in front reads it. |
+| Device motion | `CMMotionManager`'s attitude, gravity, user acceleration and rotation rate, which Core Motion works out from the accelerometer and gyroscope (0.5.28). |
+| Magnetometer | Apps that use `CMMotionManager` get the phone's magnetometer in microtesla, raw as on iOS (0.5.28). The host runs it only while the app in front reads it. Headings from `CLLocationManager` and the Compass app aren't available. |
 | Camera | With iOS camera permission, the original Camera viewfinder can show the rear camera feed. See the app results above. |
 | Battery | The status bar shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard is told when the battery changes, as on an iPhone. |
 | Spotlight search | The search page finds apps by name, shows each with its icon, and opens the one you tap. Other content, such as contacts, mail and notes, isn't searched yet. |
