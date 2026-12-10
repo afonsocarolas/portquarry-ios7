@@ -1,5 +1,9 @@
 # TODO
 
+## Bugs
+
+- [ ] [#39](https://github.com/atomsprout/portquarry/issues/39): with 0.5.22, two fingers take turns instead of working together. In Minecraft PE, walking stops while the other finger looks around. A real iOS 6 hand event lists every finger that is down, but PortQuarry sends only the fingers that moved, so a held finger is missing from the other finger's events.
+
 ## Waiting on others
 
 - [ ] Test two-finger input on the Pixel 6 in Minecraft PE: hold the D-pad with one finger and drag to look with another. adb can't inject two fingers at once, so the 0.5.22 multi-touch change was only tested with one finger on Android.
