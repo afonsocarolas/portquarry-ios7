@@ -253,6 +253,7 @@ pub struct Process {
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
     camera: Option<Camera>,
+    assetsd_screen_scale: bool,
     pattern_tiles: Option<PatternTiles>,
     guest_pvrtc: bool,
     network_online: bool,
@@ -420,6 +421,7 @@ impl Process {
             if firmware.commpage == 0xffff1000
                 && (args[0] == b"/System/Library/CoreServices/SpringBoard.app/SpringBoard"
                     || args[0] == checkpoint::EXECUTABLE.as_bytes()
+                    || args[0] == crate::mach::ASSETSD.as_bytes()
                     || standalone)
             {
                 files
@@ -427,6 +429,11 @@ impl Process {
                     .seed(CAPABILITIES, &firmware.board_capabilities()?)
                     .map_err(shared_error)?;
             }
+        }
+        let assetsd_screen_scale = args[0] == crate::mach::ASSETSD.as_bytes()
+            && firmware.as_ref().is_some_and(|firmware| firmware.commpage == 0xffff1000);
+        if assetsd_screen_scale {
+            photos::install_screen_scale(&mut cpu);
         }
         let photo_session = if let Some(client) = photo_client {
             mach.install_photo_proxy()
@@ -500,6 +507,7 @@ impl Process {
             next_workspace_pid: PID + 1,
             photo_session,
             camera: None,
+            assetsd_screen_scale,
             pattern_tiles: None,
             guest_pvrtc,
             network_online,
@@ -1809,6 +1817,10 @@ impl Process {
                         FmodOutputStop::PassThrough => self.cpu.skip_break = true,
                         FmodOutputStop::Return(result) => self.return_from_break(result),
                     }
+                    continue;
+                }
+                if self.assetsd_screen_scale && address == photos::SCREEN_SCALE_STORE {
+                    photos::store_screen_scale(&mut self.cpu);
                     continue;
                 }
                 if let Some(tiles) = &mut self.pattern_tiles {

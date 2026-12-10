@@ -423,6 +423,9 @@ impl Firmware {
         ]
         .into_iter()
         .collect();
+        // The runtime has no JPEG hardware (AppleJPEGDriver). With this capability,
+        // assetsd decodes photos through Celestial, which deadlocks without the driver.
+        capabilities.remove("hw-encode-snapshots");
         capabilities.insert(
             "screen-dimensions".to_owned(),
             plist::Value::Dictionary(dimensions),

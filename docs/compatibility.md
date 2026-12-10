@@ -1,5 +1,11 @@
 # Compatibility
 
+## PortQuarry 0.5.27 Photos, Mail, Calendar, and motion
+
+- **New Camera photos in Photos:** a photo taken with the Camera app now shows in the Camera Roll and at full size. Before, both were black, though the saved JPEG was fine. The photo daemon, `assetsd`, has no screen of its own, so it believed it ran at the non-Retina scale and wrote small thumbnails. Photos looks for Retina thumbnails, found none, and reset the thumbnail files each time it opened. The runtime now gives `assetsd` the iPhone 4's Retina scale. It also no longer reports the JPEG hardware that the runtime doesn't have, so `assetsd` decodes photos in software. `make camera-smoke` now also opens the photo in Photos and checks that the thumbnail and the full-size photo show the captured frame.
+- **Mail account form:** tapping a field in the Mail account form brings up the keyboard, and typing works. A new test, `make mail-smoke`, checks this. This already worked in 0.5.26; earlier notes said the keyboard stayed hidden.
+- **Settings page transitions on Android:** opening General in Settings and going back slides between pages, as on an iPhone. We recorded both on a Pixel 6 with 0.5.26: the screen moved through the slide at about 40 frames a second. Earlier notes said the pages jumped.
+
 ## PortQuarry 0.5.26 search
 
 - **Spotlight search ([issue #41](https://github.com/atomsprout/portquarry/issues/41)):** the search page now finds apps. Type part of an app's name, and the app is listed with its icon. Tapping it opens the app. Before, the search page found nothing, because SpringBoard's search daemon, `searchd`, wasn't running. The runtime now answers SpringBoard's search requests itself. It looks for matches at the start of the app's name or of any word in it, as iOS does. It searches only the names of the apps on the Home screen. Contacts, mail, notes, music and other content aren't searched yet.
@@ -294,7 +300,7 @@ Each app was opened and exercised. “Mac” means the interpreter ran on macOS.
 | iTunes and App Store | Opening each app | Showed blank pages in these tests, as the original store services were unavailable. | Mac |
 | Calendar and Reminders | Opening each app and trying to add an entry | The apps appeared. Adding entries requires the calendar daemon, `calaccessd`, which was absent. | Mac |
 | Camera | Opening the app, checking the viewfinder, and pressing the shutter | The aperture opened and the viewfinder showed the host feed. The shutter saved a JPEG to the Camera Roll and registered it in the photo library. On an iPhone with camera permission, the viewfinder showed the rear camera feed and the shutter saved the current frame. Video, flash, switching cameras, and zoom were unimplemented. | Mac with color bars, iPhone 14 with a live camera feed |
-| Viewing a new photo in Photos | Opening the Camera Roll | The thumbnail and full-size image displayed black, though the saved JPEG was valid. | Mac |
+| Viewing a new photo in Photos | Opening the Camera Roll and the photo | The thumbnail and the full-size photo showed the captured frame. Before 0.5.27 both were black. | Mac |
 | Nike + iPod | Opening the app | Launch failed because firmware installation skips a framework the app depends on. A physical iPhone hides the app by default. | Mac |
 
 Mail delivery, Clock alarms, and Safari bookmarks and multiple tabs were outside these tests.
@@ -327,7 +333,7 @@ Flappy Bird and Touch & Go were imported by the tester. The tests verified playb
 | --- | --- |
 | Touch | Several fingers at once (tested with up to four), with down, move, and up events for each. For fast taps, the runtime delivers down and up separately so the original keyboard accepts them. |
 | Home button | The button below the display returns to the Home Screen in a Home Screen session. |
-| Original on-screen keyboard | Tested in Settings, Notes, Contacts, Messages, and the Safari address bar. The original window server draws and animates the keyboard. It reached up to 19 fps on iPhone 14. Tapping a Mail account form field leaves the keyboard hidden. |
+| Original on-screen keyboard | Tested in Settings, Notes, Contacts, Messages, and the Safari address bar. The original window server draws and animates the keyboard. It reached up to 19 fps on iPhone 14. The Mail account form also brings it up and takes typing. |
 | Physical keyboards and host input methods | Unsupported. |
 | Accelerometer | Apps that use `UIAccelerometer` get the phone's accelerometer at the rate they ask for, as on an iPhone 4. The host runs the sensor only while the app in front asks for readings. `CMMotionManager` from Core Motion isn't supported yet. |
 | Rotation | Apps get the device orientation through `UIDevice` and rotate their own interface, as on an iPhone 4. Like that phone's screen, the PortQuarry screen itself stays in portrait. |

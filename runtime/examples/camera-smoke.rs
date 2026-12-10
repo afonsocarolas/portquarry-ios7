@@ -89,6 +89,61 @@ fn reopen_photos(root: &Path, output: &Path, data: &Path) -> io::Result<()> {
         }
     }
     println!("PASS: a fresh Photos process listed Camera Roll");
+
+    settle(&mut photos, Duration::from_secs(2))?;
+    tap(&mut photos, 160.0, 92.0)?;
+    // The color bars of the new photo, not a black square.
+    expect(&mut photos, output, "photos-thumbnail", |frame| {
+        count_color(frame, [8, 136, 158, 286]) > 8_000
+    })?;
+    println!("PASS: Camera Roll showed the new photo's thumbnail");
+    settle(&mut photos, Duration::from_secs(2))?;
+    tap(&mut photos, 40.0, 100.0)?;
+    expect(&mut photos, output, "photos-full-size", |frame| {
+        count_color(frame, [0, 200, 640, 800]) > 200_000
+    })?;
+    println!("PASS: Photos showed the new photo at full size");
+    Ok(())
+}
+
+fn expect(
+    app: &mut Process,
+    output: &Path,
+    name: &str,
+    accept: impl Fn(&DisplayFrame) -> bool,
+) -> io::Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut last = None;
+    while Instant::now() < deadline {
+        if let Some(frame) = render(app)? {
+            if accept(&frame) {
+                return save_frame(output, name, &frame);
+            }
+            last = Some(frame);
+        }
+    }
+    if let Some(frame) = last {
+        save_frame(output, &format!("{name}-failed"), &frame)?;
+    }
+    Err(io::Error::other(format!("Photos did not show {name}")))
+}
+
+fn settle(app: &mut Process, duration: Duration) -> io::Result<()> {
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        render(app)?;
+    }
+    Ok(())
+}
+
+fn tap(app: &mut Process, x: f32, y: f32) -> io::Result<()> {
+    if !app.queue_touch(TouchPhase::Down, x, y) {
+        return Err(io::Error::other("Photos did not accept touch down"));
+    }
+    settle(app, Duration::from_millis(150))?;
+    if !app.queue_touch(TouchPhase::Up, x, y) {
+        return Err(io::Error::other("Photos did not accept touch up"));
+    }
     Ok(())
 }
 
