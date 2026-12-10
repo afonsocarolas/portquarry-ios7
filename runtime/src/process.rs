@@ -392,6 +392,10 @@ impl Process {
             }
             mach.declare_services(services, prefix);
             if firmware.commpage == 0xffff1000 {
+                if args[0] != b"/System/Library/CoreServices/SpringBoard.app/SpringBoard" {
+                    mach.install_springboard_services()
+                        .ok_or_else(|| io::Error::other("cannot register the motion requests"))?;
+                }
                 mach.install_web_bookmarks()
                     .ok_or_else(|| io::Error::other("cannot register the WebBookmarks service"))?;
                 if !mach.service_is_active(b"com.apple.audio.AudioSession")
@@ -528,7 +532,28 @@ impl Process {
             for touch in touches.take() {
                 self.input.finger_touch(touch.finger, touch.phase, touch.x, touch.y, Some(touch.time));
             }
+            let motion = touches.exchange_motion(self.mach.accelerometer_interval());
+            if let Some(acceleration) = motion.acceleration {
+                self.input.set_acceleration(acceleration);
+            }
+            self.input.set_orientation(motion.orientation);
         }
+    }
+
+    /// The accelerometer's reading in g along the guest screen: x to the right, y to the top
+    /// and z out of the screen, so a phone upright in portrait reads (0, -1, 0).
+    pub fn set_acceleration(&mut self, acceleration: [f32; 3]) {
+        self.input.set_acceleration(acceleration);
+    }
+
+    /// The device's orientation as a UIDeviceOrientation, 1 to 6.
+    pub fn set_orientation(&mut self, orientation: u32) {
+        self.input.set_orientation(orientation);
+    }
+
+    /// How often the guest wants accelerometer readings, if at all.
+    pub fn accelerometer_interval(&self) -> Option<Duration> {
+        self.mach.accelerometer_interval()
     }
 
     pub fn cancel_touch(&mut self) {

@@ -40,6 +40,11 @@ impl Notify {
         self.subscriptions.retain(|_, item| item.port != port);
     }
 
+    /// Sets the value `notify_get_state` returns for `name`, as the daemon that owns it would.
+    pub(crate) fn set_state(&mut self, name: &[u8], value: u64) {
+        self.states.insert(name.to_vec(), value);
+    }
+
     pub(crate) fn publish(&mut self, name: &[u8]) -> Vec<(u32, u32)> {
         let mut posts = Vec::new();
         for item in self.subscriptions.values_mut().filter(|item| item.name == name) {

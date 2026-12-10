@@ -4,6 +4,6 @@ targets: [ armv7-ios ]
 install-name: '/System/Library/Frameworks/UIKit.framework/UIKit'
 exports:
   - targets: [ armv7-ios ]
-    symbols: [ _UIApplicationMain ]
-    objc-classes: [ UIResponder, UIScreen, UIView, UIWindow, UIViewController, UIApplication, UIColor ]
+    symbols: [ _UIApplicationMain, _UIDeviceOrientationDidChangeNotification ]
+    objc-classes: [ UIResponder, UIScreen, UIView, UIWindow, UIViewController, UIApplication, UIColor, UIAccelerometer, UIDevice ]
 ...

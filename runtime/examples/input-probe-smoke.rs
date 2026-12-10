@@ -3,7 +3,7 @@ use portquarry_runtime::{Firmware, Process, TouchPhase};
 use std::env;
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -43,6 +43,34 @@ fn main() -> io::Result<()> {
         }
     }
     println!("PASS: {} touches of four fingers gave UIKit's expected calls", steps.len());
+
+    // Turning the phone: UIDevice posts its notification with the new orientation.
+    for orientation in [3, 1, 4] {
+        probe.guest.set_orientation(orientation);
+        let seen = probe.settle()?;
+        let expected = format!("orientation {orientation}");
+        if seen != [expected.clone()] {
+            return Err(io::Error::other(format!("expected [{expected}], the app saw {seen:?}")));
+        }
+    }
+    println!("PASS: UIDevice reported each new orientation once");
+
+    // The app asked UIAccelerometer for 30 readings a second.
+    if probe.guest.accelerometer_interval() != Some(Duration::from_secs_f64(1.0 / 30.0)) {
+        return Err(io::Error::other(format!(
+            "the app's accelerometer interval is {:?}",
+            probe.guest.accelerometer_interval()
+        )));
+    }
+    probe.guest.set_acceleration([0.5, -0.25, -0.75]);
+    let started = Instant::now();
+    let seen = probe.settle()?;
+    let seconds = started.elapsed().as_secs_f64();
+    let readings = seen.iter().filter(|line| *line == "acceleration 0.50 -0.25 -0.75").count();
+    if readings == 0 || readings != seen.len() || readings as f64 > seconds * 30.0 + 2.0 {
+        return Err(io::Error::other(format!("in {seconds:.2} s the app saw {seen:?}")));
+    }
+    println!("PASS: UIAccelerometer delivered {readings} readings in {seconds:.2} s");
     Ok(())
 }
 

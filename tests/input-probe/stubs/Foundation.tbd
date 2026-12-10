@@ -5,5 +5,5 @@ install-name: '/System/Library/Frameworks/Foundation.framework/Foundation'
 exports:
   - targets: [ armv7-ios ]
     symbols: [ _NSLog ]
-    objc-classes: [ NSString, NSSet ]
+    objc-classes: [ NSString, NSSet, NSNotificationCenter ]
 ...

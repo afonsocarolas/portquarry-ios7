@@ -1,4 +1,4 @@
-//! Touches handed over by the host's UI thread while the guest runs on its own thread.
+//! Touches and motion handed over by the host's UI thread while the guest runs on its own thread.
 
 use crate::input::TouchPhase;
 use std::collections::VecDeque;
@@ -15,10 +15,19 @@ pub(crate) struct HostTouch {
     pub(crate) time: Instant,
 }
 
+/// The device's latest motion, as the host last saw it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct HostMotion {
+    pub(crate) acceleration: Option<[f32; 3]>,
+    /// A UIDeviceOrientation, or 0 before the host knows.
+    pub(crate) orientation: u32,
+}
+
 #[derive(Default)]
 pub struct TouchInbox {
     touches: Mutex<VecDeque<HostTouch>>,
     arrived: Condvar,
+    motion: Mutex<(HostMotion, Option<Duration>)>,
 }
 
 impl TouchInbox {
@@ -34,6 +43,41 @@ impl TouchInbox {
         }
         drop(touches);
         self.arrived.notify_one();
+    }
+
+    /// An accelerometer reading in g along the guest screen's axes (see `Process::set_acceleration`).
+    pub fn post_acceleration(&self, acceleration: [f32; 3]) {
+        self.motion_lock().0.acceleration = Some(acceleration);
+    }
+
+    /// The device's orientation as a UIDeviceOrientation, relative to the guest screen. A change
+    /// wakes the guest, which tells the app at once.
+    pub fn post_orientation(&self, orientation: u32) {
+        let mut motion = self.motion_lock();
+        if motion.0.orientation == orientation {
+            return;
+        }
+        motion.0.orientation = orientation;
+        drop(motion);
+        let _touches = self.lock();
+        self.arrived.notify_one();
+    }
+
+    /// How often the guest in front wants accelerometer readings, so the host runs the sensor
+    /// only while one is listening.
+    pub fn accelerometer_interval(&self) -> Option<Duration> {
+        self.motion_lock().1
+    }
+
+    /// Takes the latest motion and records how often the guest wants readings.
+    pub(crate) fn exchange_motion(&self, interval: Option<Duration>) -> HostMotion {
+        let mut motion = self.motion_lock();
+        motion.1 = interval;
+        motion.0
+    }
+
+    fn motion_lock(&self) -> MutexGuard<'_, (HostMotion, Option<Duration>)> {
+        self.motion.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn take(&self) -> VecDeque<HostTouch> {

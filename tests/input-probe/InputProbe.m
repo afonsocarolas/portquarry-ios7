@@ -1,17 +1,22 @@
 // InputProbe: an iOS 6 app that logs the input UIKit hands it, so checks can compare what the
 // host sent with what an app sees. Each line starts with "probe:".
 // Touches: "began|moved|ended|cancelled N of M", N touches in the call and M in the event.
+// UIAccelerometer, asked for 30 readings a second: "acceleration X Y Z" in g.
+// UIDevice: "orientation N" at launch and on each UIDeviceOrientationDidChangeNotification.
 
 typedef signed char BOOL;
 #define YES ((BOOL)1)
 #define nil ((id)0)
 typedef float CGFloat;
 typedef unsigned int NSUInteger;
+typedef int NSInteger;
+typedef double NSTimeInterval;
 typedef struct { CGFloat x, y; } CGPoint;
 typedef struct { CGFloat width, height; } CGSize;
 typedef struct { CGPoint origin; CGSize size; } CGRect;
 typedef struct objc_class *Class;
 typedef struct objc_object { Class isa; } *id;
+typedef struct objc_selector *SEL;
 
 __attribute__((objc_root_class))
 @interface NSObject {
@@ -55,6 +60,26 @@ __attribute__((objc_root_class))
 @interface UIApplication : UIResponder
 - (void)setStatusBarHidden:(BOOL)hidden;
 @end
+@interface UIAcceleration : NSObject
+- (double)x;
+- (double)y;
+- (double)z;
+@end
+@interface UIAccelerometer : NSObject
++ (UIAccelerometer *)sharedAccelerometer;
+- (void)setUpdateInterval:(NSTimeInterval)interval;
+- (void)setDelegate:(id)delegate;
+@end
+@interface UIDevice : NSObject
++ (UIDevice *)currentDevice;
+- (void)beginGeneratingDeviceOrientationNotifications;
+- (NSInteger)orientation;
+@end
+@interface NSNotificationCenter : NSObject
++ (NSNotificationCenter *)defaultCenter;
+- (void)addObserver:(id)observer selector:(SEL)selector name:(NSString *)name object:(id)object;
+@end
+extern NSString *const UIDeviceOrientationDidChangeNotification;
 
 extern void NSLog(NSString *format, ...);
 extern int UIApplicationMain(int argc, char *argv[], NSString *principal, NSString *delegate);
@@ -97,8 +122,24 @@ extern int UIApplicationMain(int argc, char *argv[], NSString *principal, NSStri
     [controller setView:view];
     [window setRootViewController:controller];
     [window makeKeyAndVisible];
+    UIDevice *device = [UIDevice currentDevice];
+    [device beginGeneratingDeviceOrientationNotifications];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(orientationChanged)
+        name:UIDeviceOrientationDidChangeNotification object:nil];
+    NSLog(@"probe: orientation %d", (int)[device orientation]);
+    UIAccelerometer *accelerometer = [UIAccelerometer sharedAccelerometer];
+    [accelerometer setUpdateInterval:1.0 / 30];
+    [accelerometer setDelegate:self];
     NSLog(@"probe: ready");
     return YES;
+}
+
+- (void)orientationChanged {
+    NSLog(@"probe: orientation %d", (int)[[UIDevice currentDevice] orientation]);
+}
+
+- (void)accelerometer:(UIAccelerometer *)accelerometer didAccelerate:(UIAcceleration *)acceleration {
+    NSLog(@"probe: acceleration %.2f %.2f %.2f", [acceleration x], [acceleration y], [acceleration z]);
 }
 @end
 
