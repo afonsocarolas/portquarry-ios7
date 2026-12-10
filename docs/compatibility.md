@@ -4,7 +4,7 @@
 
 - **Spotlight search ([issue #41](https://github.com/atomsprout/portquarry/issues/41)):** the search page now finds apps. Type part of an app's name, and the app is listed with its icon. Tapping it opens the app. Before, the search page found nothing, because SpringBoard's search daemon, `searchd`, wasn't running. The runtime now answers SpringBoard's search requests itself. It looks for matches at the start of the app's name or of any word in it, as iOS does. It searches only the names of the apps on the Home screen. Contacts, mail, notes, music and other content aren't searched yet.
 
-We checked this on the Mac with a new test, `make search-smoke`. It types "no" on the original SpringBoard search page, checks that Notes is listed with its icon, then taps the result and checks that Notes opens.
+We checked this on the Mac with a new test, `make search-smoke`. It types "no" on the original SpringBoard search page, checks that Notes is listed with its icon, then taps the result and checks that Notes opens. We did the same on an iPhone 14 and a Pixel 6: Notes was listed with its icon, and tapping it opened Notes.
 
 ## PortQuarry 0.5.25 battery, system sounds, and search
 
