@@ -573,6 +573,7 @@ final class GuestSession: ObservableObject {
         }
         rustGuest = guest
         phase = .running(title)
+        Task { @MainActor in MotionFeed.shared.start() }
         let benchmarkData = captureTimer != nil && ProcessInfo.processInfo.environment["PQ_BENCHMARK"] == "1"
             ? FileManager.default.temporaryDirectory.appendingPathComponent("portquarry-benchmark-\(UUID())")
             : nil
@@ -585,6 +586,7 @@ final class GuestSession: ObservableObject {
         } finished: { [weak self] error in
             if let benchmarkData { try? FileManager.default.removeItem(at: benchmarkData) }
             guard let self else { return }
+            MotionFeed.shared.stop()
             self.endPreferencesTask()
             self.rustGuest = nil
             self.jitActive = false

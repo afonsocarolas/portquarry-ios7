@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.23
+PACKAGE_VERSION ?= 0.5.24
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20044
+ANDROID_VERSION_CODE ?= 20045
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -110,7 +110,8 @@ $(GUEST): build/abi-probe.o
 
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
-	rust-springboard-smoke app-resume-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke
+	rust-springboard-smoke app-resume-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
+	input-probe-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -137,6 +138,19 @@ rust-buzzbee-smoke: buzzbee
 	unzip -qo build/BuzzBee.ipa -d build/rust-buzzbee
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example buzzbee-smoke -- \
 		"$(FIRMWARE_ROOT)" build/rust-buzzbee/Payload/BuzzBee.app build/rust-buzzbee
+
+# InputProbe logs the input UIKit hands it; the check compares that with what the host sent.
+.PHONY: input-probe
+input-probe: | build
+	tests/input-probe/build.sh build/InputProbe.ipa
+
+.PHONY: input-probe-smoke
+input-probe-smoke: input-probe
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	mkdir -p build/input-probe
+	unzip -qo build/InputProbe.ipa -d build/input-probe
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example input-probe-smoke -- \
+		"$(FIRMWARE_ROOT)" build/input-probe/Payload/InputProbe.app
 
 .PHONY: rust-springboard-smoke
 rust-springboard-smoke:

@@ -20,6 +20,26 @@ const MOVE_TIMEOUT: Duration = Duration::from_millis(100);
 /// iOS 6 tracks up to five fingers on an iPhone.
 const MAX_FINGERS: usize = 5;
 
+/// GraphicsServices events SpringBoard sends the frontmost app about the device's motion.
+const ACCELERATE: u32 = 23;
+const DEVICE_ORIENTATION_CHANGED: u32 = 50;
+/// notify(3) states backboardd keeps with the device's orientation. UIDevice reads them when an
+/// app starts asking; the unambiguous one ignores lying face up or down.
+const ORIENTATION_STATE: &[u8] = b"com.apple.backboardd.orientation";
+const UNAMBIGUOUS_ORIENTATION_STATE: &[u8] = b"com.apple.backboardd.unambiguousOrientation";
+
+/// A GraphicsServices event with `info` after the 52-byte record: the accelerometer's three axes
+/// or the orientation, which UIKit reads at offset 0x3c of the event object, 8 bytes in.
+fn motion_event(kind: u32, info: &[u8], tick: u64) -> Vec<u8> {
+    let mut data = vec![0; 52];
+    data[..4].copy_from_slice(&kind.to_le_bytes());
+    data[28..36].copy_from_slice(&tick.to_le_bytes());
+    data.extend(info);
+    let size = (data.len() - 52) as u32;
+    data[48..52].copy_from_slice(&size.to_le_bytes());
+    data
+}
+
 #[derive(Clone, Copy)]
 struct Touch {
     phase: TouchPhase,
@@ -90,6 +110,13 @@ pub(crate) struct Input {
     wake: Option<Instant>,
     home_button: Option<Option<Instant>>,
     pending_url: Option<Vec<u8>>,
+    /// The latest accelerometer reading from the host, in g along the guest screen's axes.
+    acceleration: Option<[f32; 3]>,
+    next_reading: Option<Instant>,
+    /// A UIDeviceOrientation from the host: 1 to 4 upright and turned, 5 and 6 lying flat.
+    orientation: u32,
+    orientation_published: u32,
+    orientation_sent: u32,
 }
 
 impl Input {
@@ -114,6 +141,48 @@ impl Input {
         event.push(0);
         self.pending_url = Some(event);
         true
+    }
+
+    pub(crate) fn set_acceleration(&mut self, acceleration: [f32; 3]) {
+        self.acceleration = acceleration.iter().all(|axis| axis.is_finite()).then_some(acceleration);
+    }
+
+    pub(crate) fn set_orientation(&mut self, orientation: u32) {
+        if (1..=6).contains(&orientation) {
+            self.orientation = orientation;
+        }
+    }
+
+    /// Sends what SpringBoard would: the device's orientation when it changes, and the
+    /// accelerometer at the rate the app asked for.
+    fn deliver_motion(&mut self, mach: &mut Mach, now: Instant) {
+        let orientation = self.orientation;
+        if orientation != self.orientation_published {
+            mach.publish_state(ORIENTATION_STATE, orientation.into());
+            if orientation <= 4 {
+                mach.publish_state(UNAMBIGUOUS_ORIENTATION_STATE, orientation.into());
+            }
+            self.orientation_published = orientation;
+        }
+        if mach.wants_orientation_events()
+            && orientation != self.orientation_sent
+            && mach.post_input(&motion_event(DEVICE_ORIENTATION_CHANGED, &orientation.to_le_bytes(), mach.monotonic_ticks()))
+        {
+            self.orientation_sent = orientation;
+        }
+        let (Some(interval), Some([x, y, z])) = (mach.accelerometer_interval(), self.acceleration) else {
+            self.next_reading = None;
+            return;
+        };
+        if self.next_reading.is_some_and(|next| now < next) {
+            return;
+        }
+        // A guest still busy with the last reading skips this one rather than fall behind.
+        if mach.input_queue_empty() {
+            let axes: Vec<u8> = [x, y, z].iter().flat_map(|axis| axis.to_le_bytes()).collect();
+            mach.post_input(&motion_event(ACCELERATE, &axes, mach.monotonic_ticks()));
+        }
+        self.next_reading = Some(now + interval);
     }
 
     pub(crate) fn press_home(&mut self) {
@@ -199,6 +268,7 @@ impl Input {
 
     pub(crate) fn deliver_at(&mut self, mach: &mut Mach, now: Instant) {
         self.wake = None;
+        self.deliver_motion(mach, now);
         if self.down_delivered && self.down_taken.is_none() && mach.input_queue_empty() {
             // The guest can consume the press while the user is still holding it.
             // Start the spacing at that point, before a release enters the queue.
@@ -362,7 +432,7 @@ impl Input {
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
-        self.wake
+        self.wake.into_iter().chain(self.next_reading).min()
     }
 }
 
@@ -507,6 +577,25 @@ mod tests {
         assert_eq!(input.hand(1).len(), 1);
         input.sent(1);
         assert!(input.touching.is_empty());
+    }
+
+    #[test]
+    fn motion_events_carry_their_values_right_after_the_record() {
+        let axes: Vec<u8> = [0.5f32, -0.25, -1.0].iter().flat_map(|axis| axis.to_le_bytes()).collect();
+        let event = motion_event(ACCELERATE, &axes, 7);
+        assert_eq!((word(&event, 0), word(&event, 48), event.len()), (23, 12, 64));
+        assert_eq!((word(&event, 52), word(&event, 60)), (0.5f32.to_bits(), (-1.0f32).to_bits()));
+        let event = motion_event(DEVICE_ORIENTATION_CHANGED, &3u32.to_le_bytes(), 7);
+        assert_eq!((word(&event, 0), word(&event, 48), word(&event, 52)), (50, 4, 3));
+        // Only UIDeviceOrientation values reach the guest.
+        let mut input = Input::default();
+        input.set_orientation(7);
+        input.set_orientation(0);
+        assert_eq!(input.orientation, 0);
+        input.set_orientation(4);
+        assert_eq!(input.orientation, 4);
+        input.set_acceleration([f32::NAN, 0.0, 0.0]);
+        assert_eq!(input.acceleration, None);
     }
 
     #[test]

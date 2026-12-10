@@ -19,7 +19,8 @@ See [docs/compatibility.md](docs/compatibility.md) for details.
 - [ ] Photos shows a new Camera photo as black, though the saved JPEG is valid.
 - [ ] Camera has no video recording, flash, or camera switching.
 - [ ] Mail's account form doesn't bring up the keyboard.
-- [ ] Rotation, the accelerometer, and the gyroscope aren't supported. The display stays in portrait.
+- [ ] Core Motion (`CMMotionManager`) isn't supported, so there's no gyroscope, and apps that read the accelerometer through Core Motion instead of `UIAccelerometer` get nothing.
+- [ ] Turn the phones (iPhone 14, Pixel 6) to landscape and upside down in InputProbe or a tilt game. Face up, the readings, and the rate the guest asks for are already checked on both.
 - [ ] Hardware keyboard input and importing photos from the host aren't supported.
 - [ ] Joining or selecting a host Wi-Fi network from the guest isn't supported.
 - [ ] No one has tested PortQuarry on an iPad yet.

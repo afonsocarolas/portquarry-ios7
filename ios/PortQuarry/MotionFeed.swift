@@ -1,0 +1,105 @@
+import CoreMotion
+import UIKit
+
+/// Feeds the guest the device's motion: the orientation whenever it changes, and the accelerometer
+/// while the app in front asks for readings. Both are relative to the guest screen, which turns with
+/// the host's interface on iPad and stays upright on iPhone.
+@MainActor
+final class MotionFeed {
+    static let shared = MotionFeed()
+
+    private let motion = CMMotionManager()
+    private let readings = OperationQueue()
+    private var poll: Timer?
+    private var observer: NSObjectProtocol?
+    /// The interface's turn from portrait, in quarter turns counterclockwise, read on the main thread.
+    private var interfaceTurns = 0
+
+    private init() {
+        readings.name = "PortQuarry accelerometer"
+        readings.maxConcurrentOperationCount = 1
+    }
+
+    func start() {
+        guard poll == nil else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        observer = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { MotionFeed.shared.update() }
+        }
+        // The guest asks for readings from inside its own thread, so check a few times a second.
+        poll = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
+            MainActor.assumeIsolated { MotionFeed.shared.update() }
+        }
+        update()
+    }
+
+    func stop() {
+        poll?.invalidate()
+        poll = nil
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        motion.stopAccelerometerUpdates()
+    }
+
+    private func update() {
+        interfaceTurns = Self.turns(of: Self.interfaceOrientation)
+        if let orientation = Self.guestOrientation(UIDevice.current.orientation, interfaceTurns: interfaceTurns) {
+            pq_guest_orientation(orientation)
+        }
+        let interval = pq_guest_accelerometer_interval()
+        guard interval > 0, motion.isAccelerometerAvailable else {
+            if motion.isAccelerometerActive { motion.stopAccelerometerUpdates() }
+            return
+        }
+        if motion.isAccelerometerActive && abs(motion.accelerometerUpdateInterval - interval) < 0.0005 { return }
+        motion.stopAccelerometerUpdates()
+        motion.accelerometerUpdateInterval = interval
+        let turns = interfaceTurns
+        motion.startAccelerometerUpdates(to: readings) { data, _ in
+            guard let acceleration = data?.acceleration else { return }
+            // CoreMotion and iOS 6's UIAccelerometer use the same axes and units (g).
+            let (x, y) = Self.rotate(x: acceleration.x, y: acceleration.y, turns: turns)
+            pq_guest_acceleration(Float(x), Float(y), Float(acceleration.z))
+        }
+    }
+
+    private static var interfaceOrientation: UIInterfaceOrientation {
+        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.interfaceOrientation }.first ?? .portrait
+    }
+
+    /// How far the interface is turned from portrait, counterclockwise, in quarter turns. An
+    /// interface in landscape right sits on a device turned to landscape left, and the other way round.
+    nonisolated static func turns(of orientation: UIInterfaceOrientation) -> Int {
+        switch orientation {
+        case .landscapeRight: return 1
+        case .portraitUpsideDown: return 2
+        case .landscapeLeft: return 3
+        default: return 0
+        }
+    }
+
+    /// The device's orientation as the guest screen sees it, as a UIDeviceOrientation (1 to 6).
+    nonisolated static func guestOrientation(_ device: UIDeviceOrientation, interfaceTurns: Int) -> UInt32? {
+        let upright: [UIDeviceOrientation] = [.portrait, .landscapeLeft, .portraitUpsideDown, .landscapeRight]
+        switch device {
+        case .faceUp, .faceDown: return UInt32(device.rawValue)
+        case _ where upright.contains(device):
+            let turned = upright[(upright.firstIndex(of: device)! - interfaceTurns + 4) % 4]
+            return UInt32(turned.rawValue)
+        default: return nil
+        }
+    }
+
+    /// Turns a reading from the device's axes to the guest screen's.
+    nonisolated static func rotate(x: Double, y: Double, turns: Int) -> (Double, Double) {
+        switch turns {
+        case 1: return (-y, x)
+        case 2: return (-x, -y)
+        case 3: return (y, -x)
+        default: return (x, y)
+        }
+    }
+}

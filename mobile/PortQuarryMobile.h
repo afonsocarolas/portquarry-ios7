@@ -37,6 +37,12 @@ int32_t pq_guest_render(uint32_t timeout_ms, pq_frame_handler frame, void *conte
 void pq_guest_release_frame(void *owner);
 /// May be called from any thread while a session is open.
 void pq_guest_touch(uint32_t finger, uint32_t phase, float x, float y, uint64_t age_millis);
+/// An accelerometer reading in g along the guest screen: x right, y up, z out of the screen.
+void pq_guest_acceleration(float x, float y, float z);
+/// The device's orientation relative to the guest screen, as a UIDeviceOrientation (1 to 6).
+void pq_guest_orientation(uint32_t orientation);
+/// Seconds between the accelerometer readings the guest in front wants, or 0 when it wants none.
+double pq_guest_accelerometer_interval(void);
 void pq_guest_set_sound(bool enabled);
 void pq_guest_set_bitmap_acceleration(bool enabled);
 void pq_guest_set_uikit_window_server(bool enabled);

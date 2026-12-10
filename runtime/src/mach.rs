@@ -14,6 +14,7 @@ mod memory_entry;
 mod photos;
 mod plist15;
 mod port_notifications;
+mod springboard_services;
 mod status_bar;
 mod tcc;
 mod trust;
@@ -137,6 +138,7 @@ pub(crate) struct Mach {
     owned_prefix: Option<Vec<u8>>,
     timers: BTreeMap<u32, Option<u64>>,
     iokit: iokit::IoKit,
+    springboard_services: Option<springboard_services::SpringBoardServices>,
     status_bar: Option<status_bar::StatusBar>,
     wifi: wifi::Wifi,
     port_notifications: port_notifications::Requests,
@@ -181,6 +183,7 @@ impl Mach {
             owned_prefix: None,
             timers: BTreeMap::new(),
             iokit: iokit::IoKit::default(),
+            springboard_services: None,
             status_bar: None,
             wifi: wifi::Wifi::default(),
             port_notifications: port_notifications::Requests::default(),
@@ -996,6 +999,9 @@ impl Mach {
         if self.trust_port == Some(destination) {
             return self.trust_message(destination, request, memory, vm);
         }
+        if self.springboard_services.as_ref().is_some_and(|services| services.owns(destination)) {
+            return self.springboard_services_message(destination, request);
+        }
         if self.web_bookmarks.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.web_bookmarks_message(destination, request);
         }
@@ -1564,6 +1570,12 @@ impl Mach {
         body.extend(NDR);
         body.extend([0; 16]);
         Some((true, body))
+    }
+
+    /// Gives `name` a new state and tells its observers.
+    pub(crate) fn publish_state(&mut self, name: &[u8], value: u64) {
+        self.notify.set_state(name, value);
+        self.publish_notification(name);
     }
 
     pub(crate) fn publish_notification(&mut self, name: &[u8]) {
