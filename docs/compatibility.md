@@ -1,5 +1,13 @@
 # Compatibility
 
+## PortQuarry 0.5.24 accelerometer and rotation
+
+- **Accelerometer:** apps that use `UIAccelerometer` now get the phone's accelerometer, at the rate they ask for. The host runs the sensor only while the app in front wants readings. On Android, the readings are converted to iOS axes and units.
+- **Device orientation:** apps now learn which way the phone is turned, through `UIDevice`, and can rotate their own interface. As on an iPhone 4, the PortQuarry screen itself stays in portrait.
+- **Not yet:** apps that read motion through Core Motion (`CMMotionManager`) still get nothing, and there's no gyroscope.
+
+On iOS 6, apps ask SpringBoard for these, and SpringBoard sends them back as GraphicsServices events. Each app in PortQuarry runs without SpringBoard, so the runtime now answers those requests itself. We checked this with the test app from 0.5.23, which now also logs orientation changes and accelerometer readings. On the Mac, every orientation change arrived once, and readings came at the rate the app asked for. On an iPhone 14 lying flat, the app saw face up and about 30 readings a second of (0, 0, −1). On a Pixel 6, the sensor ran at 30 Hz while the app asked for it and stopped when the screen turned off. We haven't yet turned either phone to landscape during a test.
+
 ## PortQuarry 0.5.23 multi-touch fix
 
 - **Fingers no longer take turns ([issue #39](https://github.com/atomsprout/portquarry/issues/39)):** in 0.5.22, when a second finger landed, UIKit ended the first finger's touch. In Minecraft PE, that meant you still couldn't walk while looking around. The touch events now match the original digitizer's reports:
