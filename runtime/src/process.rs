@@ -16,7 +16,8 @@ use crate::touch_inbox::TouchInbox;
 use crate::vm::Vm;
 use crate::wallpaper::{self, WallpaperUpdates};
 use crate::workspace_snapshot::WorkspaceSnapshot;
-use crate::{checkpoint, events, photos};
+use crate::mach::bridge::{self, Bridge};
+use crate::{calendar, checkpoint, events, photos};
 use pqcpu::cpu::{Cpu, State, Stop};
 use pqcpu::mem::{Memory, PAGE_SIZE, PROT_R, PROT_W};
 use pqcpu::{state_reg_write, REG_PC_INTERWORK};
@@ -252,12 +253,19 @@ pub struct Process {
     workspace_bundle: Option<String>,
     next_workspace_pid: u32,
     photo_session: Option<PhotoSession>,
+    calendar_session: Option<CalendarSession>,
     camera: Option<Camera>,
     assetsd_screen_scale: bool,
     pattern_tiles: Option<PatternTiles>,
     guest_pvrtc: bool,
     network_online: bool,
     parked: bool,
+}
+
+struct CalendarSession {
+    bridge: Bridge,
+    daemon: Option<Box<Process>>,
+    next_pump: Instant,
 }
 
 struct PhotoSession {
@@ -435,6 +443,15 @@ impl Process {
         if assetsd_screen_scale {
             photos::install_screen_scale(&mut cpu);
         }
+        let calendar_session = firmware
+            .as_ref()
+            .filter(|firmware| firmware.commpage == 0xffff1000 && calendar::is_client(args[0]))
+            .and_then(|_| mach.install_bridged_service(calendar::SERVICE))
+            .map(|bridge| CalendarSession {
+                bridge,
+                daemon: None,
+                next_pump: Instant::now(),
+            });
         let photo_session = if let Some(client) = photo_client {
             mach.install_photo_proxy()
                 .ok_or_else(|| io::Error::other("cannot register the Photos peer service"))?;
@@ -506,6 +523,7 @@ impl Process {
             workspace_bundle: None,
             next_workspace_pid: PID + 1,
             photo_session,
+            calendar_session,
             camera: None,
             assetsd_screen_scale,
             pattern_tiles: None,
@@ -1550,6 +1568,7 @@ impl Process {
             }
             check_deadline(deadline)?;
             self.pump_photo_session(deadline, stderr, trace)?;
+            self.pump_calendar_session(deadline, stderr, trace)?;
             if self.parked {
                 if !self.wait_for_thread(boundary, stderr, trace)? {
                     return Err(io::Error::other("no runnable guest thread"));
@@ -2522,6 +2541,61 @@ impl Process {
         Ok(())
     }
 
+    fn pump_calendar_session(
+        &mut self,
+        wall_deadline: Option<Instant>,
+        stderr: &mut dyn Write,
+        trace: bool,
+    ) -> io::Result<()> {
+        let Some(session) = self.calendar_session.as_mut() else {
+            return Ok(());
+        };
+        let waiting = session.bridge.client_waiting(&self.mach);
+        if session.daemon.is_none() {
+            if !waiting {
+                return Ok(());
+            }
+            session.daemon = Some(Box::new(calendar::start_calendar_daemon_as(
+                self.firmware.as_ref().unwrap().clone(),
+                self.info.pid() + 2,
+                trace,
+            )?));
+        }
+        let now = Instant::now();
+        if now < session.next_pump && !waiting {
+            return Ok(());
+        }
+        let daemon = session.daemon.as_mut().unwrap();
+        let mut exchange = |client: &mut Mach, memory: &mut Memory, vm: &mut Vm, daemon: &mut Process| {
+            session.bridge.exchange(
+                bridge::Process { mach: client, memory, vm },
+                bridge::Process {
+                    mach: &mut daemon.mach,
+                    memory: &mut daemon.cpu.mem,
+                    vm: &mut daemon.vm,
+                },
+            )
+        };
+        exchange(&mut self.mach, &mut self.cpu.mem, &mut self.vm, daemon);
+        let slice = now + Duration::from_millis(2);
+        let deadline = wall_deadline.map_or(slice, |end| end.min(slice));
+        match daemon.run_until(
+            20_000_000,
+            &mut io::sink(),
+            stderr,
+            trace,
+            Boundary::DaemonSlice(deadline),
+        ) {
+            Ok(Completion::DaemonSlice) => (),
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => (),
+            Ok(_) => return Err(io::Error::other("calaccessd exited while serving the app")),
+            Err(error) => return Err(io::Error::other(format!("calaccessd: {error}"))),
+        }
+        exchange(&mut self.mach, &mut self.cpu.mem, &mut self.vm, daemon);
+        session.next_pump = Instant::now() + Duration::from_millis(2);
+        Ok(())
+    }
+
     fn wait_for_thread(
         &mut self,
         boundary: Boundary<'_>,
@@ -2532,6 +2606,7 @@ impl Process {
         loop {
             check_deadline(wall_deadline)?;
             self.pump_photo_session(wall_deadline, stderr, trace)?;
+            self.pump_calendar_session(wall_deadline, stderr, trace)?;
             self.resume_waiters();
             self.pump_audio_output();
             if self
@@ -2591,6 +2666,12 @@ impl Process {
             .chain(self.input.deadline())
             .chain(
                 self.photo_session
+                    .as_ref()
+                    .filter(|session| session.daemon.is_some())
+                    .map(|session| session.next_pump),
+            )
+            .chain(
+                self.calendar_session
                     .as_ref()
                     .filter(|session| session.daemon.is_some())
                     .map(|session| session.next_pump),

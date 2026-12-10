@@ -111,7 +111,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke search-smoke mail-smoke
+	input-probe-smoke battery-smoke search-smoke mail-smoke calendar-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -132,6 +132,13 @@ mail-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example mail-smoke -- \
 		"$(FIRMWARE_ROOT)" build/rust-mail
+
+# The original Calendar and Reminders save entries through the original calaccessd.
+.PHONY: calendar-smoke
+calendar-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the mounted iOS 6.0 image" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example calendar-smoke -- \
+		"$(FIRMWARE_ROOT)" build/rust-calendar
 
 # BuzzBee, the game that comes with PortQuarry: built from source, then played in the guest.
 .PHONY: buzzbee

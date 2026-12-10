@@ -34,6 +34,7 @@ mod notify;
 mod openal;
 mod pattern_tiles;
 mod photos;
+mod calendar;
 mod process;
 mod process_info;
 mod record_lock;

@@ -15,6 +15,9 @@ const PHOTOS_DATABASE: &str = "/var/mobile/Media/PhotoData/Photos.sqlite";
 enum Resource {
     AddressBook,
     Photos,
+    /// Calendars and reminders, which calaccessd checks for the app it serves.
+    Calendar,
+    Reminders,
 }
 
 const FIRMWARE_PROGRAMS: &[(&[u8], &str, Resource)] = &[
@@ -57,6 +60,21 @@ const FIRMWARE_PROGRAMS: &[(&[u8], &str, Resource)] = &[
         ASSETSD.as_bytes(),
         "fe35def5396b0d4883300f0e8a75bc45af266b5848b9e627a8f6f733380ccf7d",
         Resource::Photos,
+    ),
+    (
+        b"/Applications/MobileCal.app/MobileCal",
+        "779f024dfd32f88bb004fe95eec6148970b3d77f7a00b5835f91b8831fbd2280",
+        Resource::Calendar,
+    ),
+    (
+        b"/Applications/Reminders.app/Reminders",
+        "ce5460484822f1d7909bd7d5364b36d3fe0feca19c92f1c5539a35848174d979",
+        Resource::Reminders,
+    ),
+    (
+        crate::calendar::CALACCESSD.as_bytes(),
+        "24ddaaf23b3e99ae02adc87cf5d0eb5d963dc571e815c13b4b285c676bd86a64",
+        Resource::Calendar,
     ),
     (
         b"/Applications/Camera.app/Camera",
@@ -140,7 +158,12 @@ impl Mach {
             return Err(SEND_TIMED_OUT);
         }
         let requested = preflight(data)?;
-        let allowed = requested.is_some() && requested == privacy.resource;
+        let allowed = match (requested, privacy.resource) {
+            // calaccessd serves both Calendar and Reminders, and reads contacts for birthdays.
+            (Some(Resource::Reminders | Resource::AddressBook), Some(Resource::Calendar)) => true,
+            (Some(requested), Some(resource)) => requested == resource,
+            _ => false,
+        };
         let reply = xpc::message(&[(b"result", &xpc::boolean(allowed))]);
         self.enqueue_guest(local, xpc::packet(local, xpc::REPLY, 18, false, &reply));
         Ok(())
@@ -200,6 +223,8 @@ fn preflight(data: &[u8]) -> Result<Option<Resource>, u32> {
             xpc::NULL => &[][..],
             xpc::BOOL if word(cell, 4) <= 1 => &[][..],
             xpc::STRING => xpc::text(cell)?,
+            // An audit token: calaccessd asks on behalf of the app it serves.
+            xpc::DATA if word(cell, 4) == 32 && key == b"target_token" => &[][..],
             _ => return Err(SEND_INVALID_DATA),
         };
         let (field, valid) = match key {
@@ -209,11 +234,13 @@ fn preflight(data: &[u8]) -> Result<Option<Resource>, u32> {
                 resource = match contents {
                     b"kTCCServiceAddressBook" => Some(Resource::AddressBook),
                     b"kTCCServicePhotos" => Some(Resource::Photos),
+                    b"kTCCServiceCalendar" => Some(Resource::Calendar),
+                    b"kTCCServiceReminders" => Some(Resource::Reminders),
                     _ => None,
                 };
                 (4, kind == xpc::STRING)
             }
-            b"target_token" => (8, kind == xpc::NULL),
+            b"target_token" => (8, kind == xpc::NULL || kind == xpc::DATA),
             _ => return Err(SEND_INVALID_DATA),
         };
         if valid {

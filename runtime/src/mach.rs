@@ -15,6 +15,7 @@ mod photos;
 mod plist15;
 mod port_notifications;
 mod search;
+pub(crate) mod bridge;
 mod springboard_services;
 mod status_bar;
 mod tcc;
