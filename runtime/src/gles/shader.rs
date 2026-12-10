@@ -29,9 +29,11 @@ pub(super) enum Operation {
     UniformFloat3,
     UniformFloat4,
     UniformInteger,
-    UniformIntegerVector,
+    UniformIntegerVector(usize),
     UniformVector(usize),
-    UniformMatrix,
+    UniformMatrix(usize),
+    Detach,
+    VertexAttribute,
 }
 
 pub(super) const HOOKS: &[(u32, Hook)] = &[
@@ -57,12 +59,19 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a61adc, Hook::Shader(Operation::UniformFloat3)),
     (0x36a61b24, Hook::Shader(Operation::UniformFloat4)),
     (0x36a61b74, Hook::Shader(Operation::UniformInteger)),
-    (0x36a61c8c, Hook::Shader(Operation::UniformIntegerVector)),
+    (0x36a61c8c, Hook::Shader(Operation::UniformIntegerVector(1))),
+    (0x36a61cac, Hook::Shader(Operation::UniformIntegerVector(2))),
+    (0x36a61ccc, Hook::Shader(Operation::UniformIntegerVector(3))),
+    (0x36a61cec, Hook::Shader(Operation::UniformIntegerVector(4))),
     (0x36a61c0c, Hook::Shader(Operation::UniformVector(1))),
     (0x36a61c2c, Hook::Shader(Operation::UniformVector(2))),
     (0x36a61c4c, Hook::Shader(Operation::UniformVector(3))),
     (0x36a61c6c, Hook::Shader(Operation::UniformVector(4))),
-    (0x36a61d64, Hook::Shader(Operation::UniformMatrix)),
+    (0x36a61d0c, Hook::Shader(Operation::UniformMatrix(2))),
+    (0x36a61d38, Hook::Shader(Operation::UniformMatrix(3))),
+    (0x36a61d64, Hook::Shader(Operation::UniformMatrix(4))),
+    (0x36a61958, Hook::Shader(Operation::Detach)),
+    (0x36a61804, Hook::Shader(Operation::VertexAttribute)),
 ];
 
 pub(super) fn call(
@@ -226,23 +235,38 @@ pub(super) fn call(
                 f32::from_bits(fourth));
         }
         UniformInteger => gl!(host, c"glUniform1i", (i32, i32), a as i32, b as i32),
-        UniformIntegerVector => {
+        Detach => gl!(host, c"glDetachShader", (u32, u32), a, b),
+        VertexAttribute => {
+            let Some([w]) = words(memory, stack) else {
+                return Ok(context.reject());
+            };
+            gl!(host, c"glVertexAttrib4f", (u32, f32, f32, f32, f32),
+                a, f32::from_bits(b), f32::from_bits(c), f32::from_bits(d), f32::from_bits(w));
+        }
+        UniformIntegerVector(components) => {
             if b > 4096 {
                 return Ok(context.reject());
             }
-            let mut bytes = vec![0; b as usize * 4];
+            let mut bytes = vec![0; b as usize * components * 4];
             if !bytes.is_empty() && !memory.read_raw(c, &mut bytes) {
                 return Ok(context.reject());
             }
             let values: Vec<_> = bytes.as_chunks::<4>().0.iter()
                 .map(|value| i32::from_le_bytes(*value)).collect();
-            gl!(host, c"glUniform1iv", (i32, i32, *const i32),
-                a as i32, b as i32, values.as_ptr());
+            let function = match components {
+                1 => c"glUniform1iv",
+                2 => c"glUniform2iv",
+                3 => c"glUniform3iv",
+                _ => c"glUniform4iv",
+            };
+            let upload: unsafe extern "C" fn(i32, i32, *const i32) = symbol(host, function)?;
+            unsafe { upload(a as i32, b as i32, values.as_ptr()) };
         }
-        UniformVector(_) | UniformMatrix => {
+        UniformVector(_) | UniformMatrix(_) => {
+            // OpenGL ES 2.0 requires an untransposed matrix.
             let (components, address) = match operation {
                 UniformVector(components) => (components, c),
-                _ if c == 0 => (16, d),
+                UniformMatrix(size) if c == 0 => (size * size, d),
                 _ => return Ok(context.reject()),
             };
             if b > 4096 {
@@ -258,16 +282,14 @@ pub(super) fn call(
                 .iter()
                 .map(|value| f32::from_le_bytes(*value))
                 .collect();
-            if components == 16 {
-                gl!(
-                    host,
-                    c"glUniformMatrix4fv",
-                    (i32, i32, u8, *const f32),
-                    a as i32,
-                    b as i32,
-                    0,
-                    values.as_ptr()
-                );
+            if let UniformMatrix(size) = operation {
+                let function = match size {
+                    2 => c"glUniformMatrix2fv",
+                    3 => c"glUniformMatrix3fv",
+                    _ => c"glUniformMatrix4fv",
+                };
+                let upload: unsafe extern "C" fn(i32, i32, u8, *const f32) = symbol(host, function)?;
+                unsafe { upload(a as i32, b as i32, 0, values.as_ptr()) };
             } else {
                 let function = match components {
                     1 => c"glUniform1fv",
