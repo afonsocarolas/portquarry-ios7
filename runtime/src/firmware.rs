@@ -17,6 +17,9 @@ use std::rc::Rc;
 
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 const CACHE_PATH: &str = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7";
+/// iOS 7 for the A6 (iPhone5,x) ships only this cache.
+const ARMV7S_CACHE_PATH: &str = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_armv7s";
+const CACHE_MAGICS: [&[u8; 16]; 2] = [b"dyld_v1   armv7\0", b"dyld_v1  armv7s\0"];
 const BOARD_PROFILE: &str = "/System/Library/CoreServices/SpringBoard.app/N90AP.plist";
 pub(crate) const CAPABILITIES: &[u8] = b"GSCapabilities";
 
@@ -702,7 +705,11 @@ impl Firmware {
         if let Some(cache) = self.verified_window_server_cache.get() {
             return SharedCache::open(cache);
         }
-        SharedCache::open(&File::open(self.resolve(Path::new(CACHE_PATH))?)?)
+        let path = match self.resolve(Path::new(CACHE_PATH)) {
+            Ok(path) if path.is_file() => path,
+            _ => self.resolve(Path::new(ARMV7S_CACHE_PATH))?,
+        };
+        SharedCache::open(&File::open(path)?)
     }
 
     pub fn validate_ios6_window_server_cache(&self) -> io::Result<()> {
@@ -806,9 +813,21 @@ impl SharedCache {
         Ok(Self { pointer, length })
     }
 
+    fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.pointer.as_ptr(), self.length) }
+    }
+
+    /// The address of `name` in the image at `image_path`, with bit 0 set for a Thumb entry.
+    /// The cache stays copy-on-write, so symbol tables read here match what the guest sees.
+    // Hooks start resolving through this in the next stage of the iOS 7 port.
+    #[allow(dead_code)]
+    pub(crate) fn symbol(&self, image_path: &str, name: &str) -> io::Result<Option<u32>> {
+        Ok(crate::cache_symbols::find(self.bytes(), image_path, name)?.map(|symbol| symbol.address))
+    }
+
     pub(crate) fn map(&mut self, memory: &mut Memory) -> io::Result<u32> {
-        let bytes = unsafe { std::slice::from_raw_parts(self.pointer.as_ptr(), self.length) };
-        if &bytes[..16] != b"dyld_v1   armv7\0" {
+        let bytes = self.bytes();
+        if !CACHE_MAGICS.iter().any(|magic| bytes[..16] == magic[..]) {
             return Err(invalid_cache());
         }
         let offset = word(bytes, 16) as usize;
@@ -868,6 +887,6 @@ impl Drop for SharedCache {
 fn invalid_cache() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
-        "invalid ARMv7 dyld shared cache",
+        "invalid ARMv7 or ARMv7s dyld shared cache",
     )
 }

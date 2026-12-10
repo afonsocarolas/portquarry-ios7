@@ -111,6 +111,108 @@ impl CacheSymbols {
     }
 }
 
+/// N_ARM_THUMB_DEF in `n_desc`: the symbol is the entry of a Thumb function.
+const N_ARM_THUMB_DEF: u16 = 0x0008;
+
+/// A function or data symbol found by `find`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheSymbol {
+    /// The guest address, with bit 0 set for a Thumb function entry, as a call target needs.
+    pub address: u32,
+    pub external: bool,
+}
+
+/// Looks `name` up in the image at `image_path`, reading only that image's symbols, so a
+/// guest session can resolve the few hundred names it uses without indexing the whole cache.
+/// Exported symbols win over local ones of the same name.
+pub fn find(cache: &[u8], image_path: &str, name: &str) -> io::Result<Option<CacheSymbol>> {
+    if !cache.starts_with(b"dyld_v1 ") {
+        return Err(invalid("not a dyld_v1 shared cache"));
+    }
+    let mappings = mappings(cache)?;
+    let image_offset = u32_at(cache, 24)? as usize;
+    let image_count = u32_at(cache, 28)? as usize;
+    let mut header = None;
+    for index in 0..image_count {
+        let entry = image_offset + index * 32;
+        if c_string(cache, u32_at(cache, entry + 24)? as usize)? == image_path {
+            header = file_offset(&mappings, u64_at(cache, entry)?);
+            break;
+        }
+    }
+    let Some(header) = header else { return Ok(None) };
+    let wanted = name.as_bytes();
+    let found = |kind: u8, desc: u16, value: u32, external| CacheSymbol {
+        address: (value & !1) | u32::from(desc & N_ARM_THUMB_DEF != 0 || value & 1 != 0),
+        external: external || kind & N_EXT != 0,
+    };
+
+    // The image's own symbol table holds its exports.
+    if u32_at(cache, header)? != 0xfeed_face {
+        return Err(invalid("image is not a 32-bit Mach-O"));
+    }
+    let mut command = header + 28;
+    for _ in 0..u32_at(cache, header + 16)? {
+        let (kind, size) = (u32_at(cache, command)?, u32_at(cache, command + 4)? as usize);
+        if size < 8 {
+            return Err(invalid("truncated load command"));
+        }
+        if kind == LC_SYMTAB {
+            let table = u32_at(cache, command + 8)? as usize;
+            let strings = u32_at(cache, command + 16)? as usize;
+            for index in 0..u32_at(cache, command + 12)? as usize {
+                let entry = table + index * 12;
+                let kind = byte_at(cache, entry + 4)?;
+                if kind & N_STAB == 0
+                    && kind & N_TYPE == N_SECT
+                    && kind & N_EXT != 0
+                    && c_bytes(cache, strings + u32_at(cache, entry)? as usize)? == wanted
+                {
+                    let desc = u16::from_le_bytes([byte_at(cache, entry + 6)?, byte_at(cache, entry + 7)?]);
+                    return Ok(Some(found(kind, desc, u32_at(cache, entry + 8)?, true)));
+                }
+            }
+        }
+        command += size;
+    }
+
+    // Its local symbols live in the cache's local-symbols area.
+    let offset = u64_at(cache, 0x48)? as usize;
+    let size = u64_at(cache, 0x50)? as usize;
+    if offset == 0 || size == 0 {
+        return Ok(None);
+    }
+    let area = cache.get(offset..offset + size).ok_or_else(|| invalid("truncated local symbols"))?;
+    let (nlist, strings) = (u32_at(area, 0)? as usize, u32_at(area, 8)? as usize);
+    let (entries, entry_count) = (u32_at(area, 16)? as usize, u32_at(area, 20)? as usize);
+    for index in 0..entry_count {
+        let entry = entries + index * 12;
+        if u32_at(area, entry)? as usize != header {
+            continue;
+        }
+        let first = u32_at(area, entry + 4)? as usize;
+        for symbol in first..first + u32_at(area, entry + 8)? as usize {
+            let at = nlist + symbol * 12;
+            let kind = byte_at(area, at + 4)?;
+            if kind & N_STAB == 0
+                && kind & N_TYPE == N_SECT
+                && c_bytes(area, strings + u32_at(area, at)? as usize)? == wanted
+            {
+                let desc = u16::from_le_bytes([byte_at(area, at + 6)?, byte_at(area, at + 7)?]);
+                return Ok(Some(found(kind, desc, u32_at(area, at + 8)?, false)));
+            }
+        }
+        break;
+    }
+    Ok(None)
+}
+
+fn c_bytes(bytes: &[u8], offset: usize) -> io::Result<&[u8]> {
+    let tail = bytes.get(offset..).ok_or_else(|| invalid("string outside the shared cache"))?;
+    let end = tail.iter().position(|&byte| byte == 0).ok_or_else(|| invalid("unterminated string"))?;
+    Ok(&tail[..end])
+}
+
 fn mappings(cache: &[u8]) -> io::Result<Vec<(u64, u64, u64)>> {
     let offset = u32_at(cache, 16)? as usize;
     let count = u32_at(cache, 20)? as usize;
@@ -215,4 +317,76 @@ fn c_string(bytes: &[u8], offset: usize) -> io::Result<&str> {
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OBJC: &str = "/usr/lib/libobjc.A.dylib";
+    const OPENGLES: &str = "/System/Library/Frameworks/OpenGLES.framework/OpenGLES";
+    const CORE_FOUNDATION: &str = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
+    const AUDIO_TOOLBOX: &str = "/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox";
+
+    /// A cache named by an environment variable; these tests skip without one, since the
+    /// caches are Apple's and hundreds of megabytes.
+    fn cache(variable: &str) -> Option<Vec<u8>> {
+        let path = std::env::var_os(variable)?;
+        Some(std::fs::read(path).expect("cannot read the shared cache"))
+    }
+
+    #[test]
+    fn finds_the_ios6_addresses_the_runtime_uses() {
+        let Some(cache) = cache("PQ_IOS6_CACHE") else { return };
+        // Call targets are written into the runtime with bit 0 set for Thumb code, as
+        // `find` returns them.
+        for (image, name, address) in [
+            (OBJC, "_objc_msgSend", 0x31a225a1),
+            (CORE_FOUNDATION, "_CFPreferencesAppSynchronize", 0x321d1f0d),
+        ] {
+            let symbol = find(&cache, image, name).unwrap();
+            assert_eq!(symbol.map(|symbol| symbol.address), Some(address), "{name}");
+        }
+        // Hook addresses are compared with the guest PC, which never has bit 0 set.
+        for (image, name, address) in [
+            (OPENGLES, "_glActiveTexture", 0x36a612e0),
+            (OPENGLES, "-[EAGLContext initWithAPI:]", 0x36a63234),
+            (OPENGLES, "-[EAGLContext presentRenderbuffer:]", 0x36a63d8c),
+            (CORE_FOUNDATION, "_CFPreferencesSetAppValue", 0x321dd5d8),
+            (AUDIO_TOOLBOX, "_AudioServicesPlaySystemSound", 0x37753464),
+        ] {
+            let symbol = find(&cache, image, name).unwrap();
+            assert_eq!(symbol.map(|symbol| symbol.address & !1), Some(address), "{name}");
+        }
+        assert_eq!(find(&cache, OPENGLES, "_noSuchFunction").unwrap(), None);
+        assert_eq!(find(&cache, "/no/such/image", "_objc_msgSend").unwrap(), None);
+    }
+
+    #[test]
+    fn finds_the_same_names_in_ios7() {
+        let Some(cache) = cache("PQ_IOS7_CACHE") else { return };
+        let message = find(&cache, OBJC, "_objc_msgSend").unwrap().expect("objc_msgSend");
+        assert_eq!(message.address & 1, 1, "objc_msgSend is Thumb code");
+        for (image, name) in [
+            (OPENGLES, "_glActiveTexture"),
+            (OPENGLES, "-[EAGLContext initWithAPI:]"),
+            (CORE_FOUNDATION, "_CFPreferencesAppSynchronize"),
+            (AUDIO_TOOLBOX, "_AudioServicesPlaySystemSound"),
+        ] {
+            let symbol = find(&cache, image, name).unwrap();
+            assert!(symbol.is_some_and(|symbol| symbol.address >= 0x2c00_0000), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_full_index_and_the_single_image_lookup_agree() {
+        let Some(cache) = cache("PQ_IOS6_CACHE") else { return };
+        let index = CacheSymbols::read(&cache).unwrap();
+        for address in [0x31a225a1, 0x36a63234, 0x321d1f0d] {
+            let location = index.locate(address).unwrap();
+            assert_eq!(location.offset, 0);
+            let symbol = find(&cache, location.image, location.name).unwrap().unwrap();
+            assert_eq!(symbol.address & !1, address & !1, "{}", location.name);
+        }
+    }
 }
