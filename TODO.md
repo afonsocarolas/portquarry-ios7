@@ -19,7 +19,8 @@ See [docs/compatibility.md](docs/compatibility.md) for details.
 - [ ] Photos shows a new Camera photo as black, though the saved JPEG is valid.
 - [ ] Camera has no video recording, flash, or camera switching.
 - [ ] Mail's account form doesn't bring up the keyboard.
-- [ ] Rotation, the accelerometer, and the gyroscope aren't supported. The display stays in portrait.
+- [ ] Core Motion (`CMMotionManager`) isn't supported, so there's no gyroscope, and apps that read the accelerometer through Core Motion instead of `UIAccelerometer` get nothing.
+- [ ] Check accelerometer and orientation on the Pixel 6: open InputProbe (`make input-probe`) and turn the phone.
 - [ ] Hardware keyboard input and importing photos from the host aren't supported.
 - [ ] Joining or selecting a host Wi-Fi network from the guest isn't supported.
 - [ ] No one has tested PortQuarry on an iPad yet.

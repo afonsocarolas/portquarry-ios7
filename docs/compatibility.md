@@ -307,7 +307,9 @@ Flappy Bird and Touch & Go were imported by the tester. The tests verified playb
 | Home button | The button below the display returns to the Home Screen in a Home Screen session. |
 | Original on-screen keyboard | Tested in Settings, Notes, Contacts, Messages, and the Safari address bar. The original window server draws and animates the keyboard. It reached up to 19 fps on iPhone 14. Tapping a Mail account form field leaves the keyboard hidden. |
 | Physical keyboards and host input methods | Unsupported. |
-| Rotation, accelerometer, and gyroscope | Unsupported. The display stays in portrait orientation. |
+| Accelerometer | Apps that use `UIAccelerometer` get the phone's accelerometer at the rate they ask for, as on an iPhone 4. The host runs the sensor only while the app in front asks for readings. `CMMotionManager` from Core Motion isn't supported yet. |
+| Rotation | Apps get the device orientation through `UIDevice` and rotate their own interface, as on an iPhone 4. Like that phone's screen, the PortQuarry screen itself stays in portrait. |
+| Gyroscope | Unsupported. `CMMotionManager` from Core Motion isn't supported yet. |
 | Multitouch | Unsupported. |
 | Camera | With iOS camera permission, the original Camera viewfinder can show the rear camera feed. See the app results above. |
 | Microphone and location | Unsupported. |

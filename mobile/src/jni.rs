@@ -1,6 +1,6 @@
 use crate::{install_firmware, ipsw, GuestSession, InstallStage};
 use jni::objects::{JByteBuffer, JClass, JIntArray, JObject, JString, JValue};
-use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::sys::{jboolean, jdouble, jfloat, jint, jlong};
 use jni::JNIEnv;
 use portquarry_runtime::{CAMERA_FRAME_BYTES, CAMERA_HEIGHT, CAMERA_WIDTH};
 use std::cell::RefCell;
@@ -271,6 +271,27 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTouch(
 ) {
     let age = Duration::from_millis(age_millis.max(0) as u64);
     crate::host_touch::post(finger as u32, phase as u32, x, y, age);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAcceleration(
+    _: JNIEnv,
+    _: JClass,
+    x: jfloat,
+    y: jfloat,
+    z: jfloat,
+) {
+    crate::host_touch::post_acceleration(x, y, z);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOrientation(_: JNIEnv, _: JClass, orientation: jint) {
+    crate::host_touch::post_orientation(orientation as u32);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAccelerometerInterval(_: JNIEnv, _: JClass) -> jdouble {
+    crate::host_touch::accelerometer_interval()
 }
 
 #[no_mangle]

@@ -375,6 +375,21 @@ extern "C" fn pq_guest_touch(finger: u32, phase: u32, x: f32, y: f32, age_millis
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_acceleration(x: f32, y: f32, z: f32) {
+    crate::host_touch::post_acceleration(x, y, z);
+}
+
+#[no_mangle]
+extern "C" fn pq_guest_orientation(orientation: u32) {
+    crate::host_touch::post_orientation(orientation);
+}
+
+#[no_mangle]
+extern "C" fn pq_guest_accelerometer_interval() -> f64 {
+    crate::host_touch::accelerometer_interval()
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_set_bitmap_acceleration(enabled: bool) {
     portquarry_runtime::set_bitmap_acceleration(enabled);
 }

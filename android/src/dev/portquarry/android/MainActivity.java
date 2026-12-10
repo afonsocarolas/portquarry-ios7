@@ -92,6 +92,7 @@ public final class MainActivity extends Activity {
     private long frameDeadline;
     private Handler worker;
     private CameraFeed camera;
+    private MotionFeed motion;
     private SharedPreferences preferences;
     private FirmwareDownload firmwareDownload;
     private ScreenView screen;
@@ -120,6 +121,7 @@ public final class MainActivity extends Activity {
         guestThread.start();
         worker = new Handler(guestThread.getLooper());
         camera = new CameraFeed(this, worker);
+        motion = new MotionFeed(this, worker);
         FrameLayout layout = new FrameLayout(this);
         layout.setBackgroundColor(BACKGROUND);
         layout.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -467,6 +469,7 @@ public final class MainActivity extends Activity {
             frameDeadline = 0;
             worker.removeCallbacks(tick);
             camera.stop();
+            motion.stop();
             if (guestOpen) {
                 NativeRuntime.nativeSetSound(false);
                 NativeRuntime.nativeSetForeground(false);
@@ -853,6 +856,7 @@ public final class MainActivity extends Activity {
         try {
             boolean rendered = NativeRuntime.nativeRender(20, renderPixels);
             camera.update(NativeRuntime.nativeWantsCamera());
+            motion.update(NativeRuntime.nativeAccelerometerInterval());
             if (rendered) {
                 publishFrame(false);
                 // A frame can span several native render calls. Allow short frames
@@ -903,6 +907,7 @@ public final class MainActivity extends Activity {
         worker.removeCallbacks(tick);
         frameDeadline = 0;
         camera.stop();
+        motion.stop();
         NativeRuntime.nativeClose();
         guestOpen = false;
     }

@@ -28,6 +28,12 @@ final class NativeRuntime {
     /** May be called from any thread. */
     static native void nativeTouch(int finger, int phase, float x, float y, long ageMillis);
     static native boolean nativeWantsCamera();
+    /** An accelerometer reading in g along the guest screen: x right, y up, z out of the screen. */
+    static native void nativeAcceleration(float x, float y, float z);
+    /** The device's orientation as a UIDeviceOrientation, 1 to 6. */
+    static native void nativeOrientation(int orientation);
+    /** Seconds between the readings the guest in front wants, or 0 when it wants none. */
+    static native double nativeAccelerometerInterval();
     static native void nativeCameraFrame(int width, int height, int rotation,
                                          ByteBuffer y, int yRow, int yPixel,
                                          ByteBuffer u, int uRow, int uPixel,
