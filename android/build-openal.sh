@@ -10,8 +10,23 @@ archive="$cache/$archive_name"
 checksum=cb5e6197a1c0da0edcf2a81024953cc8fa8545c3b9474e48c852af709d587892
 
 verify() {
-    printf '%s  %s\n' "$checksum" "$1" | shasum -a 256 -c - >/dev/null
+    if command -v shasum >/dev/null; then
+        printf '%s  %s\n' "$checksum" "$1" | shasum -a 256 -c - >/dev/null
+    else
+        printf '%s  %s\n' "$checksum" "$1" | sha256sum -c - >/dev/null
+    fi
 }
+
+# CMake on Windows needs Windows paths and defaults to a Visual Studio generator,
+# which cannot use the NDK toolchain; Ninja can.
+generator=()
+native_path() { printf '%s\n' "$1"; }
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+        generator=(-G Ninja)
+        native_path() { cygpath -m "$1"; }
+        ;;
+esac
 
 stage=$(mktemp -d "$output/openal.XXXXXXXX")
 if [[ ! -f "$archive" ]] || ! verify "$archive" 2>/dev/null; then
@@ -22,12 +37,12 @@ if [[ ! -f "$archive" ]] || ! verify "$archive" 2>/dev/null; then
 fi
 tar -xf "$archive" -C "$stage"
 source="$stage/$source_name"
-cmake -S "$source" -B "$stage/build" \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+cmake ${generator[@]+"${generator[@]}"} -S "$(native_path "$source")" -B "$(native_path "$stage/build")" \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$(native_path "$ndk/build/cmake/android.toolchain.cmake")" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static \
     -DALSOFT_BACKEND_OBOE=OFF -DALSOFT_REQUIRE_OPENSL=ON -DALSOFT_BACKEND_WAVE=OFF \
     -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF -DALSOFT_EMBED_HRTF_DATA=OFF
-cmake --build "$stage/build" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+cmake --build "$(native_path "$stage/build")" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 cp "$stage/build/libopenal.so" "$output/package/lib/arm64-v8a/"
 cp "$archive" "$output/package/assets/"
 cat "$source/COPYING" "$source/BSD-3Clause" "$source/LICENSE-pffft" \

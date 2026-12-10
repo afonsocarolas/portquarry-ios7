@@ -90,6 +90,8 @@ The shared Rust session passes touches to the foreground guest and returns frame
 
 Android release artifacts use the release signing key. For Linux Android builds, set `PQ_BUZZBEE_IPA` to a BuzzBee IPA built from the same checkout on macOS.
 
+On Windows, run `bash android/build-apk.sh` from Git Bash with the same SDK, NDK and Rust target, and set `PQ_BUZZBEE_IPA` the same way; `assets/BuzzBee.ipa` from a released PortQuarry APK also works. The script uses the Windows NDK tools, the SDK's CMake and Ninja, and Python when `zip` is missing. From PowerShell, `make android-apk` can start the WSL `bash` instead of Git Bash.
+
 Use `PQ_ANDROID_JIT=0 make android-apk` to build an interpreter-only APK. For an iOS comparison under the debugger, set `PQ_IOS_JIT=0` in the launch environment. [JIT testing details](docs/interpreter.md#arm64-jit)
 
 With the supported firmware already unpacked, run the guest smoke tests on macOS.
