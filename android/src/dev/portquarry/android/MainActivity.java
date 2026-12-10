@@ -880,7 +880,8 @@ public final class MainActivity extends Activity {
         try {
             boolean rendered = NativeRuntime.nativeRender(20, renderPixels);
             camera.update(NativeRuntime.nativeWantsCamera());
-            motion.update(NativeRuntime.nativeAccelerometerInterval(), NativeRuntime.nativeGyroInterval());
+            motion.update(NativeRuntime.nativeAccelerometerInterval(), NativeRuntime.nativeGyroInterval(),
+                NativeRuntime.nativeMagnetometerInterval());
             if (rendered) {
                 publishFrame(false);
                 // A frame can span several native render calls. Allow short frames

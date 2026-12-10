@@ -571,6 +571,7 @@ impl Process {
             let wanted = crate::touch_inbox::Wanted {
                 accelerometer: self.accelerometer_interval(),
                 gyro: self.gyro_interval(),
+                magnetometer: self.magnetometer_interval(),
             };
             let motion = touches.exchange_motion(wanted);
             if let Some(acceleration) = motion.acceleration {
@@ -578,6 +579,9 @@ impl Process {
             }
             if let Some(rotation) = motion.rotation {
                 self.input.set_rotation(rotation);
+            }
+            if let Some(field) = motion.magnetic_field {
+                self.input.set_magnetic_field(field);
             }
             self.input.set_orientation(motion.orientation);
             if let Some(battery) = motion.battery {
@@ -618,6 +622,16 @@ impl Process {
     /// How often the guest wants gyroscope readings, if at all.
     pub fn gyro_interval(&self) -> Option<Duration> {
         self.mach.hid_interval(crate::mach::Sensor::Gyro)
+    }
+
+    /// The magnetometer's reading in microtesla along the guest screen's axes.
+    pub fn set_magnetic_field(&mut self, field: [f32; 3]) {
+        self.input.set_magnetic_field(field);
+    }
+
+    /// How often the guest wants magnetometer readings, if at all.
+    pub fn magnetometer_interval(&self) -> Option<Duration> {
+        self.mach.hid_interval(crate::mach::Sensor::Compass)
     }
 
     pub fn cancel_touch(&mut self) {
@@ -2688,6 +2702,7 @@ impl Process {
             .chain(self.mach.status_bar_deadline())
             .chain(self.mach.wifi_deadline())
             .chain(self.input.deadline())
+            .chain(self.mach.hid_deadline())
             .chain(
                 self.photo_session
                     .as_ref()

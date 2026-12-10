@@ -57,6 +57,11 @@ pub(crate) fn post_rotation(x: f32, y: f32, z: f32) {
     with_inbox(|inbox| inbox.post_rotation([x, y, z]));
 }
 
+/// A magnetometer reading in microtesla along the guest screen's axes.
+pub(crate) fn post_magnetic_field(x: f32, y: f32, z: f32) {
+    with_inbox(|inbox| inbox.post_magnetic_field([x, y, z]));
+}
+
 /// The device's orientation relative to the guest screen, as a UIDeviceOrientation (1 to 6).
 pub(crate) fn post_orientation(orientation: u32) {
     with_inbox(|inbox| inbox.post_orientation(orientation));
@@ -70,4 +75,9 @@ pub(crate) fn accelerometer_interval() -> f64 {
 /// Seconds between the gyroscope readings the guest in front wants, or 0 when it wants none.
 pub(crate) fn gyro_interval() -> f64 {
     with_inbox(|inbox| inbox.gyro_interval()).flatten().map_or(0.0, |interval| interval.as_secs_f64())
+}
+
+/// Seconds between the magnetometer readings the guest in front wants, or 0 when it wants none.
+pub(crate) fn magnetometer_interval() -> f64 {
+    with_inbox(|inbox| inbox.magnetometer_interval()).flatten().map_or(0.0, |interval| interval.as_secs_f64())
 }

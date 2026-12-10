@@ -10,7 +10,7 @@ import android.os.Handler;
 /**
  * Feeds the guest the device's motion from the accelerometer: the orientation, worked out as
  * backboardd does on an iPhone, and the readings themselves while the app in front asks for them.
- * It also passes on the gyroscope while the app reads it through Core Motion. The activity stays
+ * It also passes on the gyroscope and magnetometer while the app reads them through Core Motion. The activity stays
  * in portrait, so the device's axes are the guest screen's.
  */
 final class MotionFeed implements SensorEventListener {
@@ -20,6 +20,7 @@ final class MotionFeed implements SensorEventListener {
     private final SensorManager manager;
     private final Sensor accelerometer;
     private final Sensor gyroscope;
+    private final Sensor magnetometer;
     private final Handler worker;
     /** The gyroscope's sampling period, or 0 while the guest doesn't want it. */
     private int gyroPeriod;
@@ -28,6 +29,19 @@ final class MotionFeed implements SensorEventListener {
         public void onSensorChanged(SensorEvent event) {
             // Android and iOS both report radians a second, counterclockwise about the same axes.
             NativeRuntime.nativeRotation(event.values[0], event.values[1], event.values[2]);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+        }
+    };
+    /** The magnetometer's sampling period, or 0 while the guest doesn't want it. */
+    private int fieldPeriod;
+    private final SensorEventListener fieldListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            // Both report microtesla along the same axes.
+            NativeRuntime.nativeMagneticField(event.values[0], event.values[1], event.values[2]);
         }
 
         @Override
@@ -45,15 +59,24 @@ final class MotionFeed implements SensorEventListener {
         manager = context.getSystemService(SensorManager.class);
         accelerometer = manager == null ? null : manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         gyroscope = manager == null ? null : manager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        magnetometer = manager == null ? null : manager.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD);
     }
 
     /**
-     * Runs on the guest worker with how often the guest wants accelerometer and gyroscope
-     * readings, in seconds (0 for none).
+     * Runs on the guest worker with how often the guest wants accelerometer, gyroscope and
+     * magnetometer readings, in seconds (0 for none).
      */
-    void update(double interval, double gyroInterval) {
+    void update(double interval, double gyroInterval, double fieldInterval) {
+        // Device motion reads the gyroscope at 200 Hz.
         int gyroNeeded = gyroInterval > 0 && gyroscope != null
-                ? (int) Math.max(10_000, Math.min(1_000_000, gyroInterval * 1e6)) : 0;
+                ? (int) Math.max(5_000, Math.min(1_000_000, gyroInterval * 1e6)) : 0;
+        int fieldNeeded = fieldInterval > 0 && magnetometer != null
+                ? (int) Math.max(10_000, Math.min(1_000_000, fieldInterval * 1e6)) : 0;
+        if (fieldNeeded != fieldPeriod) {
+            manager.unregisterListener(fieldListener);
+            fieldPeriod = fieldNeeded;
+            if (fieldPeriod > 0) manager.registerListener(fieldListener, magnetometer, fieldPeriod, worker);
+        }
         if (gyroNeeded != gyroPeriod) {
             manager.unregisterListener(gyroListener);
             gyroPeriod = gyroNeeded;
@@ -72,9 +95,11 @@ final class MotionFeed implements SensorEventListener {
         if (manager != null) {
             manager.unregisterListener(this);
             manager.unregisterListener(gyroListener);
+            manager.unregisterListener(fieldListener);
         }
         period = 0;
         gyroPeriod = 0;
+        fieldPeriod = 0;
     }
 
     @Override

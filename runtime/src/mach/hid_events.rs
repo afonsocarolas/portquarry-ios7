@@ -1,6 +1,6 @@
 //! The part of the HID event system, `com.apple.iohideventsystem`, that Core Motion reads its
 //! sensors from. On a phone, backboardd serves it: an app's IOHIDEventSystemClient lists the
-//! accelerometer and gyroscope services, sets how often each reports, and reads their events
+//! accelerometer, gyroscope and compass services, sets how often each reports, and reads their events
 //! from a queue in memory it shares with the server. Here the runtime is that server, and the
 //! events carry the host's readings.
 
@@ -35,22 +35,26 @@ const ENTRY_HEADER: u32 = 4;
 /// A queue entry: the event list's timestamp, options and count, then one event record.
 const LIST_HEADER: usize = 16;
 const RECORD_SIZE: usize = 52;
-const FASTEST: Duration = Duration::from_millis(10);
+/// Device motion reads the gyroscope at 200 Hz.
+const FASTEST: Duration = Duration::from_millis(5);
 const SLOWEST: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Sensor {
     Accelerometer,
     Gyro,
+    /// The magnetometer, which iOS calls the compass.
+    Compass,
 }
 
 impl Sensor {
-    const ALL: [Sensor; 2] = [Sensor::Accelerometer, Sensor::Gyro];
+    const ALL: [Sensor; 3] = [Sensor::Accelerometer, Sensor::Gyro, Sensor::Compass];
 
     fn id(self) -> u64 {
         match self {
             Sensor::Accelerometer => 0x1_0000_0a01,
             Sensor::Gyro => 0x1_0000_0a02,
+            Sensor::Compass => 0x1_0000_0a03,
         }
     }
 
@@ -63,6 +67,7 @@ impl Sensor {
         match self {
             Sensor::Accelerometer => (0xff00, 3),
             Sensor::Gyro => (0xff00, 9),
+            Sensor::Compass => (0xff00, 10),
         }
     }
 
@@ -70,6 +75,7 @@ impl Sensor {
         match self {
             Sensor::Accelerometer => 13,
             Sensor::Gyro => 20,
+            Sensor::Compass => 21,
         }
     }
 
@@ -93,8 +99,10 @@ pub(super) struct HidEvents {
     service: u32,
     connections: Vec<u32>,
     /// How often each sensor reports, once the client asks for its events.
-    intervals: [Option<Duration>; 2],
-    last: [Option<Instant>; 2],
+    intervals: [Option<Duration>; 3],
+    last: [Option<Instant>; 3],
+    /// Which sensors the host has readings for.
+    fed: [bool; 3],
     queue: Option<Queue>,
 }
 
@@ -136,6 +144,21 @@ impl Mach {
 
     pub(crate) fn hid_interval(&self, sensor: Sensor) -> Option<Duration> {
         self.hid_events.interval(sensor)
+    }
+
+    /// When the next reading the client wants is due, so the guest wakes for it.
+    pub(crate) fn hid_deadline(&self) -> Option<Instant> {
+        let events = &self.hid_events;
+        events.queue.as_ref().filter(|queue| queue.started)?;
+        Sensor::ALL
+            .into_iter()
+            .filter(|sensor| events.fed[*sensor as usize])
+            .filter_map(|sensor| {
+                let slot = sensor as usize;
+                let interval = events.intervals[slot]?;
+                Some(events.last[slot].map_or_else(Instant::now, |last| last + interval))
+            })
+            .min()
     }
 
     /// The one-way requests: starting and stopping the event queue, and filter changes.
@@ -274,22 +297,26 @@ impl Mach {
         now: Instant,
         acceleration: Option<[f32; 3]>,
         rotation: Option<[f32; 3]>,
+        field: Option<[f32; 3]>,
     ) {
         let timestamp = self.monotonic_ticks();
         let events = &mut self.hid_events;
+        events.fed = [acceleration.is_some(), rotation.is_some(), field.is_some()];
         let Some(queue) = events.queue.as_mut().filter(|queue| queue.started) else {
             return;
         };
         let mut queued = false;
-        for (sensor, reading) in [(Sensor::Accelerometer, acceleration), (Sensor::Gyro, rotation)] {
+        for (sensor, reading) in [(Sensor::Accelerometer, acceleration), (Sensor::Gyro, rotation), (Sensor::Compass, field)] {
             let slot = sensor as usize;
             let (Some(interval), Some(reading)) = (events.intervals[slot], reading) else {
                 continue;
             };
-            if events.last[slot].is_some_and(|last| now.duration_since(last) < interval) {
+            let due = events.last[slot].map(|last| last + interval);
+            if due.is_some_and(|due| now < due) {
                 continue;
             }
-            events.last[slot] = Some(now);
+            // Keep to the rate when the guest woke a little late, without catching up a backlog.
+            events.last[slot] = Some(due.filter(|due| now.duration_since(*due) < interval).unwrap_or(now));
             queued |= queue.push(&event(sensor, reading, timestamp));
         }
         let notify = queue.notify;
@@ -352,12 +379,12 @@ impl Queue {
     }
 }
 
-/// A one-event list with an accelerometer or gyro event, as IOHIDEventCreateWithData reads it.
-/// The axes are 16.16 fixed point: g for the accelerometer and degrees a second for the gyro,
-/// which Core Motion turns into radians a second.
+/// A one-event list with a motion event, as IOHIDEventCreateWithData reads it. The axes are
+/// 16.16 fixed point: g for the accelerometer, degrees a second for the gyro, which Core Motion
+/// turns into radians a second, and microtesla for the compass.
 fn event(sensor: Sensor, reading: [f32; 3], timestamp: u64) -> Vec<u8> {
     let scale = match sensor {
-        Sensor::Accelerometer => 1.0,
+        Sensor::Accelerometer | Sensor::Compass => 1.0,
         Sensor::Gyro => 180.0 / std::f32::consts::PI,
     };
     let [x, y, z] = reading.map(|axis| axis * scale);
@@ -483,5 +510,11 @@ mod tests {
         assert!(!matches(Some(&accelerometer), Sensor::Gyro));
         assert!(matches(None, Sensor::Gyro));
         assert!(matches(Some(&vec![accelerometer].into()), Sensor::Accelerometer));
+        let mut compass = plist::Dictionary::new();
+        compass.insert("PrimaryUsagePage".into(), 0xff00.into());
+        compass.insert("PrimaryUsage".into(), 10.into());
+        let compass = plist::Value::Dictionary(compass);
+        assert!(matches(Some(&compass), Sensor::Compass));
+        assert!(!matches(Some(&compass), Sensor::Gyro));
     }
 }

@@ -40,6 +40,10 @@ final class NativeRuntime {
     static native void nativeRotation(float x, float y, float z);
     /** Seconds between the gyroscope readings the guest in front wants, or 0 for none. */
     static native double nativeGyroInterval();
+
+    static native void nativeMagneticField(float x, float y, float z);
+
+    static native double nativeMagnetometerInterval();
     static native void nativeCameraFrame(int width, int height, int rotation,
                                          ByteBuffer y, int yRow, int yPixel,
                                          ByteBuffer u, int uRow, int uPixel,

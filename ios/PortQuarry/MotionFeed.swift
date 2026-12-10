@@ -2,7 +2,7 @@ import CoreMotion
 import UIKit
 
 /// Feeds the guest the device's motion: the orientation whenever it changes, and the accelerometer
-/// and gyroscope while the app in front asks for readings. Both are relative to the guest screen, which turns with
+/// gyroscope and magnetometer while the app in front asks for readings. Both are relative to the guest screen, which turns with
 /// the host's interface on iPad and stays upright on iPhone. It also passes on the battery, which
 /// the guest's status bar shows.
 @MainActor
@@ -47,6 +47,7 @@ final class MotionFeed {
         UIDevice.current.isBatteryMonitoringEnabled = false
         motion.stopAccelerometerUpdates()
         motion.stopGyroUpdates()
+        motion.stopMagnetometerUpdates()
     }
 
     private func update() {
@@ -56,6 +57,7 @@ final class MotionFeed {
         }
         postBattery()
         updateGyro()
+        updateMagnetometer()
         let interval = pq_guest_accelerometer_interval()
         guard interval > 0, motion.isAccelerometerAvailable else {
             if motion.isAccelerometerActive { motion.stopAccelerometerUpdates() }
@@ -90,6 +92,25 @@ final class MotionFeed {
             // with the interface as the acceleration does.
             let (x, y) = Self.rotate(x: rate.x, y: rate.y, turns: turns)
             pq_guest_rotation(Float(x), Float(y), Float(rate.z))
+        }
+    }
+
+    /// Runs the magnetometer while the app in front reads it through Core Motion.
+    private func updateMagnetometer() {
+        let interval = pq_guest_magnetometer_interval()
+        guard interval > 0, motion.isMagnetometerAvailable else {
+            if motion.isMagnetometerActive { motion.stopMagnetometerUpdates() }
+            return
+        }
+        if motion.isMagnetometerActive && abs(motion.magnetometerUpdateInterval - interval) < 0.0005 { return }
+        motion.stopMagnetometerUpdates()
+        motion.magnetometerUpdateInterval = interval
+        let turns = interfaceTurns
+        motion.startMagnetometerUpdates(to: readings) { data, _ in
+            guard let field = data?.magneticField else { return }
+            // Microtesla along the device's axes, as iOS 6 reports them.
+            let (x, y) = Self.rotate(x: field.x, y: field.y, turns: turns)
+            pq_guest_magnetic_field(Float(x), Float(y), Float(field.z))
         }
     }
 
