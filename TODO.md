@@ -6,10 +6,6 @@
 - [ ] [#36](https://github.com/atomsprout/portquarry/issues/36): entity lighting in Minecraft PE 0.8.0 and later. Waiting for a retest on 0.5.22, plus the log line that lists the untranslated OpenGL ES functions.
 - [ ] [#2](https://github.com/atomsprout/portquarry/issues/2): slow on the iPhone 16 Pro Max. Waiting for a retest on the latest release.
 
-## Issues to answer
-
-- [ ] [#3](https://github.com/atomsprout/portquarry/issues/3): jailbreak tweaks. This is the same request as #33 (Cydia). Reply that it can't be done with the current design, maybe later, and close it.
-
 ## Next release
 
 - [ ] Investigate Android transitions within the original iOS 6 Settings app. Opening General and going back currently jump between pages. Verify forward and back navigation on Pixel 6 and check for added input or rendering delays.
