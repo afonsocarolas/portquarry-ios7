@@ -102,6 +102,43 @@ pub(crate) fn install_file(
     fs::rename(staging.path(), destination)
 }
 
+/// Decrypts and unpacks the root file system of any restore IPSW that uses an encrcdsa
+/// version 2 image, such as builds other than iPhone3,1 10A403. Unlike `install_ipsw`, it
+/// neither checks the published 10A403 checksum nor requires a firmware the runtime can
+/// start, so the result is for study, not for a guest session.
+pub fn unpack_ipsw(
+    source: &Path,
+    root_key: &str,
+    destination: &Path,
+    scratch: &Path,
+    full: bool,
+    mut progress: impl FnMut(InstallStage, u64, u64),
+) -> io::Result<()> {
+    let key = parse_key(root_key)?;
+    if destination.symlink_metadata().is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "firmware destination already exists",
+        ));
+    }
+    let parent = destination
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = tempfile::Builder::new()
+        .prefix(".portquarry-ipsw-")
+        .tempdir_in(parent)?;
+    let mut image = tempfile::tempfile_in(scratch)?;
+    decrypt_zip(File::open(source)?, &key, &mut image, |done, total| {
+        progress(InstallStage::Decrypt, done, total)
+    })?;
+    let mut volume = hfs::Volume::read(disk::Image::read(image)?)?;
+    volume.extract(staging.path(), full, |done, total| {
+        progress(InstallStage::Unpack, done, total)
+    })?;
+    fs::rename(staging.path(), destination)
+}
+
 fn verify(source: &mut BufReader<File>, mut progress: impl FnMut(u64, u64)) -> io::Result<()> {
     if source.get_ref().metadata()?.len() != IPSW_SIZE {
         return Err(invalid(WRONG_SIZE));
