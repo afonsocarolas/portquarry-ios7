@@ -1,5 +1,13 @@
 # Compatibility
 
+## PortQuarry 0.5.25 battery, system sounds, and search
+
+- **Battery in the status bar ([issue #43](https://github.com/atomsprout/portquarry/issues/43)):** the status bar now shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard hears of each change through IOKit, as on an iPhone. Plugging the phone in shows the large charging battery on the lock screen and plays the connected-to-power sound, and a low battery turns the icon red.
+- **System sounds ([issue #42](https://github.com/atomsprout/portquarry/issues/42)):** iOS 6's own interface sounds now play: the keyboard click, the lock and unlock sounds, the camera shutter, the connected-to-power beep, and the others the system plays by their system sound IDs. They come from the firmware's original sound files. Sounds that apps create from their own files still don't play.
+- **Search page ([issue #41](https://github.com/atomsprout/portquarry/issues/41)):** not fixed yet. Spotlight finds nothing because its search daemon, `searchd`, isn't running. The first visit to the search page pauses for about 0.2 s on the Mac while SpringBoard's connection to `searchd` fails and the keyboard loads. Later visits were smooth.
+
+We checked the battery on the Mac with a new test, `make battery-smoke`. It changes the battery while the original Notes app and SpringBoard's lock screen are open, and checks what each one draws. On an iPhone 14 and a Pixel 6, the status bar matched each phone's battery. We checked the sounds on the Mac: typing in Notes played the keyboard click twice for two keys, and plugging in on the lock screen played the connected-to-power beep. Nobody has listened to them on a phone yet.
+
 ## PortQuarry 0.5.24 accelerometer and rotation
 
 - **Accelerometer:** apps that use `UIAccelerometer` now get the phone's accelerometer, at the rate they ask for. The host runs the sensor only while the app in front wants readings. On Android, the readings are converted to iOS axes and units.
