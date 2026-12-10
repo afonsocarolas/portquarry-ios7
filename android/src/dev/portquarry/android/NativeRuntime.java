@@ -26,7 +26,7 @@ final class NativeRuntime {
     static native boolean nativeOpenShortcut(String identifier, boolean network, String url) throws IOException;
     static native boolean nativeRender(int timeoutMillis, int[] pixels) throws IOException;
     /** May be called from any thread. */
-    static native void nativeTouch(int phase, float x, float y, long ageMillis);
+    static native void nativeTouch(int finger, int phase, float x, float y, long ageMillis);
     static native boolean nativeWantsCamera();
     static native void nativeCameraFrame(int width, int height, int rotation,
                                          ByteBuffer y, int yRow, int yPixel,

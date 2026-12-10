@@ -49,7 +49,8 @@ final class RustGuest {
     }
 
     /// Reaches the guest at once, also while it is drawing a frame or waiting.
-    func touch(_ phase: String, x: CGFloat, y: CGFloat, at time: TimeInterval) {
+    /// `finger` tells apart the fingers that are down at once.
+    func touch(_ phase: String, finger: UInt32, x: CGFloat, y: CGFloat, at time: TimeInterval) {
         let code: UInt32
         switch phase {
         case "down": code = 1
@@ -59,7 +60,7 @@ final class RustGuest {
         default: return
         }
         let age = max(0, ProcessInfo.processInfo.systemUptime - time)
-        pq_guest_touch(code, Float(x), Float(y), UInt64(age * 1000))
+        pq_guest_touch(finger, code, Float(x), Float(y), UInt64(age * 1000))
     }
 
     func stop() {

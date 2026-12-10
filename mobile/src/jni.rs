@@ -263,12 +263,14 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeRender(
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeTouch(
     _: JNIEnv,
     _: JClass,
+    finger: jint,
     phase: jint,
     x: jfloat,
     y: jfloat,
     age_millis: jlong,
 ) {
-    crate::host_touch::post(phase as u32, x, y, Duration::from_millis(age_millis.max(0) as u64));
+    let age = Duration::from_millis(age_millis.max(0) as u64);
+    crate::host_touch::post(finger as u32, phase as u32, x, y, age);
 }
 
 #[no_mangle]

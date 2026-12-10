@@ -10,8 +10,9 @@ pub(crate) fn connect(inbox: Option<Arc<TouchInbox>>) {
     *INBOX.lock().unwrap_or_else(PoisonError::into_inner) = inbox;
 }
 
-/// Uses the guest's phase numbers. Touches without a running session are dropped.
-pub(crate) fn post(phase: u32, x: f32, y: f32, age: Duration) {
+/// Uses the guest's phase numbers. `finger` is the host's id for the finger. Touches without a
+/// running session are dropped.
+pub(crate) fn post(finger: u32, phase: u32, x: f32, y: f32, age: Duration) {
     let phase = match phase {
         1 => TouchPhase::Down,
         2 => TouchPhase::Move,
@@ -20,6 +21,6 @@ pub(crate) fn post(phase: u32, x: f32, y: f32, age: Duration) {
         _ => return,
     };
     if let Some(inbox) = &*INBOX.lock().unwrap_or_else(PoisonError::into_inner) {
-        inbox.post(phase, x, y, age);
+        inbox.post(finger, phase, x, y, age);
     }
 }

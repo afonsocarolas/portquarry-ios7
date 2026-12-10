@@ -974,7 +974,9 @@ public final class MainActivity extends Activity {
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final RectF bounds = new RectF();
         private Bitmap frame;
-        private int pointer = -1;
+        // The fingers on the guest screen, by pointer id. Games such as Minecraft PE walk with one
+        // finger and look around with another.
+        private final android.util.SparseBooleanArray pointers = new android.util.SparseBooleanArray();
         private float lastX;
         private float lastY;
         private boolean logsTouches;
@@ -1036,20 +1038,28 @@ public final class MainActivity extends Activity {
             int index = event.getActionIndex();
             if (action == MotionEvent.ACTION_DOWN) {
                 if (!running || busy || !bounds.contains(event.getX(), event.getY())) return false;
-                pointer = event.getPointerId(0);
-                sendTouch(1, event.getX(), event.getY(), event.getEventTime());
-            } else if (pointer == -1) {
+            } else if (pointers.size() == 0 && action != MotionEvent.ACTION_POINTER_DOWN) {
                 return false;
-            } else if (action == MotionEvent.ACTION_MOVE) {
-                int active = event.findPointerIndex(pointer);
-                if (active >= 0) {
-                    sendTouch(2, event.getX(active), event.getY(active), event.getEventTime());
+            }
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                int id = event.getPointerId(index);
+                if (pointers.size() > 0 || action == MotionEvent.ACTION_DOWN) {
+                    if (!bounds.contains(event.getX(index), event.getY(index))) return true;
+                    pointers.put(id, true);
+                    sendTouch(id, 1, event.getX(index), event.getY(index), event.getEventTime());
                 }
-            } else if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP)
-                && event.getPointerId(index) == pointer) {
-                sendTouch(6, event.getX(index), event.getY(index), event.getEventTime());
-                pointer = -1;
-                performClick();
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                for (int i = 0; i < event.getPointerCount(); i++) {
+                    int id = event.getPointerId(i);
+                    if (pointers.get(id)) sendTouch(id, 2, event.getX(i), event.getY(i), event.getEventTime());
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+                int id = event.getPointerId(index);
+                if (pointers.get(id)) {
+                    sendTouch(id, 6, event.getX(index), event.getY(index), event.getEventTime());
+                    pointers.delete(id);
+                }
+                if (action == MotionEvent.ACTION_UP) performClick();
             } else if (action == MotionEvent.ACTION_CANCEL) {
                 cancelTouch();
             }
@@ -1061,15 +1071,17 @@ public final class MainActivity extends Activity {
             return super.performClick();
         }
 
+        /** Ends every finger: the guest cancels all its touches at once. */
         void cancelTouch() {
-            if (pointer == -1) return;
-            pointer = -1;
-            postTouch(8, lastX, lastY, SystemClock.uptimeMillis());
+            if (pointers.size() == 0) return;
+            int id = pointers.keyAt(0);
+            pointers.clear();
+            postTouch(id, 8, lastX, lastY, SystemClock.uptimeMillis());
         }
 
-        private void sendTouch(int phase, float x, float y, long time) {
+        private void sendTouch(int finger, int phase, float x, float y, long time) {
             updateTouch(x, y, time);
-            postTouch(phase, lastX, lastY, time);
+            postTouch(finger, phase, lastX, lastY, time);
         }
 
         private void updateTouch(float x, float y, long time) {
@@ -1078,9 +1090,9 @@ public final class MainActivity extends Activity {
             lastY = Math.max(0, Math.min(GUEST_HEIGHT - 0.001f, (y - bounds.top) * GUEST_HEIGHT / bounds.height()));
         }
 
-        private void postTouch(int phase, float x, float y, long time) {
+        private void postTouch(int finger, int phase, float x, float y, long time) {
             // The guest takes this while it runs. Its worker thread may be in the middle of a frame.
-            NativeRuntime.nativeTouch(phase, x, y, Math.max(0, SystemClock.uptimeMillis() - time));
+            NativeRuntime.nativeTouch(finger, phase, x, y, Math.max(0, SystemClock.uptimeMillis() - time));
         }
     }
 }

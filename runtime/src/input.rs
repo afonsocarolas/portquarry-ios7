@@ -17,39 +17,60 @@ const SHORTEST_PRESS: Duration = Duration::from_micros(16_667);
 /// How long a busy guest may take to draw a move before it gets the next one anyway.
 const MOVE_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// iOS 6 tracks up to five fingers on an iPhone.
+const MAX_FINGERS: usize = 5;
+
 #[derive(Clone, Copy)]
 struct Touch {
     phase: TouchPhase,
     x: f32,
     y: f32,
+    /// UIKit keys each UITouch by its path index, so every finger down at once has its own.
+    index: u8,
     identity: u8,
     proximity: u8,
     time: Option<Instant>,
 }
 
 impl Touch {
-    fn data(self, tick: u64, wide: bool) -> Vec<u8> {
-        let mut data = vec![0; 52 + 36 + if wide { 28 } else { 24 }];
+    /// A GraphicsServices hand event with one path for each touch. UIKit starts a UITouch for a
+    /// touching path with a new index, moves the ones it knows, and ends one whose path is no
+    /// longer touching in an event of type 6. Touches without a path in the event stay as they are.
+    fn data(touches: &[Touch], tick: u64, wide: bool) -> Vec<u8> {
+        let first = touches[0];
+        let path = if wide { 28 } else { 24 };
+        let mut data = vec![0; 52 + 36 + path * touches.len()];
         data[..4].copy_from_slice(&3001u32.to_le_bytes());
-        data[16..20].copy_from_slice(&self.x.to_le_bytes());
-        data[20..24].copy_from_slice(&self.y.to_le_bytes());
+        data[16..20].copy_from_slice(&first.x.to_le_bytes());
+        data[20..24].copy_from_slice(&first.y.to_le_bytes());
         data[28..36].copy_from_slice(&tick.to_le_bytes());
         let payload = (data.len() - 52) as u32;
         data[48..52].copy_from_slice(&payload.to_le_bytes());
-        data[52..56].copy_from_slice(&(self.phase as u32).to_le_bytes());
-        data[86..88].copy_from_slice(&1u16.to_le_bytes());
-        data[88..92].copy_from_slice(&[1, self.identity, self.proximity, 0]);
-        data[100..104].copy_from_slice(&self.x.to_le_bytes());
-        data[104..108].copy_from_slice(&self.y.to_le_bytes());
+        data[52..56].copy_from_slice(&(first.phase as u32).to_le_bytes());
+        data[86..88].copy_from_slice(&(touches.len() as u16).to_le_bytes());
+        for (number, touch) in touches.iter().enumerate() {
+            let start = 88 + path * number;
+            data[start..start + 4].copy_from_slice(&[touch.index, touch.identity, touch.proximity, 0]);
+            data[start + 12..start + 16].copy_from_slice(&touch.x.to_le_bytes());
+            data[start + 16..start + 20].copy_from_slice(&touch.y.to_le_bytes());
+        }
         data
     }
+}
+
+#[derive(Clone, Copy)]
+struct Finger {
+    /// The host's id for the finger.
+    host: u32,
+    index: u8,
+    identity: u8,
+    position: (f32, f32),
 }
 
 #[derive(Default)]
 pub(crate) struct Input {
     pending: VecDeque<Touch>,
-    active: bool,
-    position: Option<(f32, f32)>,
+    fingers: Vec<Finger>,
     identity: u8,
     down_delivered: bool,
     down_taken: Option<Instant>,
@@ -92,6 +113,7 @@ impl Input {
         }
     }
 
+    /// One finger's touch, for hosts and checks that track a single finger.
     pub(crate) fn touch(
         &mut self,
         phase: TouchPhase,
@@ -99,36 +121,66 @@ impl Input {
         y: f32,
         time: Option<Instant>,
     ) -> bool {
+        self.finger_touch(0, phase, x, y, time)
+    }
+
+    pub(crate) fn finger_touch(
+        &mut self,
+        finger: u32,
+        phase: TouchPhase,
+        x: f32,
+        y: f32,
+        time: Option<Instant>,
+    ) -> bool {
+        let held = self.fingers.iter().position(|held| held.host == finger);
         if !(0.0..320.0).contains(&x)
             || !(0.0..480.0).contains(&y)
             // Reserve room for the end of an active gesture even if moves fill the queue.
             || (self.pending.len() >= 255 && matches!(phase, TouchPhase::Down | TouchPhase::Move))
-            || (phase == TouchPhase::Down) == self.active
+            || (phase == TouchPhase::Down) == held.is_some()
+            || (phase == TouchPhase::Down && self.fingers.len() >= MAX_FINGERS)
         {
             return false;
         }
-        self.position = Some((x, y));
-        if let Some(last) = self.pending.back_mut().filter(|last| {
+        if phase == TouchPhase::Cancel {
+            // Type 8 cancels every touch in UIKit, so it ends all the fingers at once.
+            self.fingers.clear();
+        }
+        let finger = match held {
+            Some(held) if phase != TouchPhase::Cancel => &mut self.fingers[held],
+            Some(_) => {
+                self.pending.push_back(Touch { phase, x, y, index: 1, identity: self.identity, proximity: 0, time });
+                return true;
+            }
+            None => {
+                let index = (1..).find(|index| self.fingers.iter().all(|held| held.index != *index)).unwrap();
+                self.identity = self.identity % 255 + 1;
+                self.fingers.push(Finger { host: finger, index, identity: self.identity, position: (x, y) });
+                self.fingers.last_mut().unwrap()
+            }
+        };
+        finger.position = (x, y);
+        let touch = Touch {
+            phase,
+            x,
+            y,
+            index: finger.index,
+            identity: finger.identity,
+            proximity: if phase == TouchPhase::Up { 0 } else { 3 },
+            time,
+        };
+        if phase == TouchPhase::Up {
+            let index = finger.index;
+            self.fingers.retain(|held| held.index != index);
+        }
+        if let Some(last) = self.pending.iter_mut().rev().find(|last| last.index == touch.index).filter(|last| {
             phase == TouchPhase::Move && last.phase == phase && last.time.is_some() && time.is_some()
         }) {
             // A slow guest continues from where the finger is now, not through a backlog.
             (last.x, last.y, last.time) = (x, y, time);
             return true;
         }
-        if phase == TouchPhase::Down {
-            self.active = true;
-            self.identity = self.identity % 255 + 1;
-        } else if matches!(phase, TouchPhase::Up | TouchPhase::Cancel) {
-            self.active = false;
-        }
-        self.pending.push_back(Touch {
-            phase,
-            x,
-            y,
-            identity: self.identity,
-            proximity: if self.active { 3 } else { 0 },
-            time,
-        });
+        self.pending.push_back(touch);
         true
     }
 
@@ -209,11 +261,23 @@ impl Input {
                 // The host's clock can give a quick tap one time for both ends, or the wrong order.
                 tick = tick.max((self.down_tick + SHORTEST_PRESS.as_nanos() as u64).min(now_tick));
             }
-            if !mach.post_input(&touch.data(tick, mach.uses_ios6_input())) {
+            // Moves of other fingers right behind this one go in the same event.
+            let mut count = 1;
+            while touch.phase == TouchPhase::Move
+                && self.pending.get(count).is_some_and(|next| {
+                    next.phase == TouchPhase::Move
+                        && next.time.is_some() == touch.time.is_some()
+                        && self.pending.iter().take(count).all(|taken| taken.index != next.index)
+                })
+            {
+                count += 1;
+            }
+            let touches: Vec<Touch> = self.pending.iter().take(count).copied().collect();
+            if !mach.post_input(&Touch::data(&touches, tick, mach.uses_ios6_input())) {
                 self.wake = Some(now + Duration::from_millis(2));
                 return;
             }
-            self.pending.pop_front();
+            self.pending.drain(..count);
             self.last_posted = Some(touch.phase);
             if touch.phase == TouchPhase::Move {
                 self.last_move = Some(now);
@@ -247,10 +311,10 @@ impl Input {
             && self.pending.iter().all(|touch| touch.phase == TouchPhase::Move)
     }
 
-    /// Ends a touch that the guest would otherwise wait for forever.
+    /// Ends the touches that the guest would otherwise wait for forever.
     pub(crate) fn cancel(&mut self) {
-        if let Some((x, y)) = self.position.filter(|_| self.active) {
-            self.touch(TouchPhase::Cancel, x, y, Some(Instant::now()));
+        if let Some(&Finger { host, position: (x, y), .. }) = self.fingers.last() {
+            self.finger_touch(host, TouchPhase::Cancel, x, y, Some(Instant::now()));
         }
     }
 
@@ -276,8 +340,8 @@ mod tests {
         assert!(input.touch(TouchPhase::Down, 118.0, 363.0, None));
         assert!(!input.touch(TouchPhase::Down, 118.0, 363.0, None));
         assert!(input.touch(TouchPhase::Up, 118.0, 363.0, None));
-        let down = input.pending[0].data(1, true);
-        let up = input.pending[1].data(2, true);
+        let down = Touch::data(&[input.pending[0]], 1, true);
+        let up = Touch::data(&[input.pending[1]], 2, true);
         assert_eq!(word(&down, 0), 3001);
         assert_eq!(word(&down, 48), 64);
         assert_eq!(word(&up, 48), 64);
@@ -327,6 +391,60 @@ mod tests {
         assert!(!input.touch(TouchPhase::Move, 295.0, 180.0, None));
         assert!(input.touch(TouchPhase::Up, 295.0, 180.0, None));
         assert_eq!(input.pending.len(), 256);
-        assert!(!input.active);
+        assert!(input.fingers.is_empty());
+    }
+
+    #[test]
+    fn two_fingers_have_their_own_paths_and_move_in_one_event() {
+        let now = Some(Instant::now());
+        let mut input = Input::default();
+        assert!(input.finger_touch(7, TouchPhase::Down, 40.0, 400.0, now));
+        assert!(input.finger_touch(9, TouchPhase::Down, 200.0, 100.0, now));
+        assert!(!input.finger_touch(9, TouchPhase::Down, 200.0, 100.0, now));
+        assert!(input.finger_touch(7, TouchPhase::Move, 42.0, 400.0, now));
+        assert!(input.finger_touch(9, TouchPhase::Move, 210.0, 100.0, now));
+        // A later position of the first finger replaces its waiting move.
+        assert!(input.finger_touch(7, TouchPhase::Move, 44.0, 400.0, now));
+        assert!(input.finger_touch(9, TouchPhase::Up, 210.0, 100.0, now));
+        let phases: Vec<_> = input.pending.iter().map(|touch| (touch.phase as u32, touch.index)).collect();
+        assert_eq!(phases, [(1, 1), (1, 2), (2, 1), (2, 2), (6, 2)]);
+        assert_eq!(input.pending[2].x, 44.0);
+
+        let moves = [input.pending[2], input.pending[3]];
+        let event = Touch::data(&moves, 1, true);
+        assert_eq!(event.len(), 52 + 36 + 2 * 28);
+        assert_eq!(word(&event, 48), 36 + 2 * 28);
+        assert_eq!(u16::from_le_bytes([event[86], event[87]]), 2);
+        assert_eq!((event[88], event[90]), (1, 3));
+        assert_eq!((event[116], event[118]), (2, 3));
+        assert_eq!(word(&event, 116 + 12), 210f32.to_bits());
+        let up = Touch::data(&[input.pending[4]], 2, true);
+        assert_eq!((word(&up, 52), up[88], up[90]), (6, 2, 0));
+
+        // The first finger is still down, and a new finger takes the free path index.
+        assert!(input.finger_touch(3, TouchPhase::Down, 100.0, 100.0, now));
+        assert_eq!(input.pending.back().unwrap().index, 2);
+    }
+
+    #[test]
+    fn a_cancel_ends_every_finger() {
+        let now = Some(Instant::now());
+        let mut input = Input::default();
+        assert!(input.finger_touch(1, TouchPhase::Down, 40.0, 400.0, now));
+        assert!(input.finger_touch(2, TouchPhase::Down, 200.0, 100.0, now));
+        input.cancel();
+        assert!(input.fingers.is_empty());
+        assert_eq!(input.pending.back().unwrap().phase, TouchPhase::Cancel);
+        assert!(!input.finger_touch(1, TouchPhase::Move, 41.0, 400.0, now));
+        assert!(input.finger_touch(1, TouchPhase::Down, 41.0, 400.0, now));
+    }
+
+    #[test]
+    fn at_most_five_fingers_are_down() {
+        let mut input = Input::default();
+        for finger in 0..5 {
+            assert!(input.finger_touch(finger, TouchPhase::Down, 10.0, 10.0, None));
+        }
+        assert!(!input.finger_touch(5, TouchPhase::Down, 10.0, 10.0, None));
     }
 }
