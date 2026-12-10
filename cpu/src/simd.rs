@@ -441,6 +441,15 @@ fn op64(a: u64, b: u64, mode: Mode, f: impl Fn(f64, f64) -> f64) -> u64 {
     out64(f(in64(a, mode), in64(b, mode)), mode)
 }
 
+/// `a * b + acc` with a single rounding, as VFPv4's fused multiply-adds compute it.
+fn fused32(a: u32, b: u32, acc: u32, mode: Mode) -> u32 {
+    out32(in32(a, mode).mul_add(in32(b, mode), in32(acc, mode)), mode)
+}
+
+fn fused64(a: u64, b: u64, acc: u64, mode: Mode) -> u64 {
+    out64(in64(a, mode).mul_add(in64(b, mode), in64(acc, mode)), mode)
+}
+
 fn expand_imm32(imm8: u32) -> u32 {
     let sign = imm8 >> 7 & 1;
     let b6 = imm8 >> 6 & 1;
@@ -764,6 +773,15 @@ fn vfp(cpu: &mut Cpu, w: u32) -> R {
         (3, false) => binary!(|a, b, _, m| op32(a, b, m, |x, y| x + y), |a, b, _, m| op64(a, b, m, |x, y| x + y)),
         (3, true) => binary!(|a, b, _, m| op32(a, b, m, |x, y| x - y), |a, b, _, m| op64(a, b, m, |x, y| x - y)),
         (8, false) => binary!(|a, b, _, m| op32(a, b, m, |x, y| x / y), |a, b, _, m| op64(a, b, m, |x, y| x / y)),
+        // VFPv4 fused multiply-adds (ARMv7s), rounded once: VFNMS (bit 6 clear) is -d + n*m,
+        // VFNMA -d - n*m, VFMA d + n*m and VFMS d - n*m.
+        (9, false) => binary!(|a, b, acc, m| fused32(a, b, acc ^ 0x8000_0000, m), |a, b, acc, m| fused64(a, b, acc ^ (1 << 63), m)),
+        (9, true) => binary!(
+            |a, b, acc, m| fused32(a ^ 0x8000_0000, b, acc ^ 0x8000_0000, m),
+            |a, b, acc, m| fused64(a ^ (1 << 63), b, acc ^ (1 << 63), m)
+        ),
+        (0xa, false) => binary!(|a, b, acc, m| fused32(a, b, acc, m), |a, b, acc, m| fused64(a, b, acc, m)),
+        (0xa, true) => binary!(|a, b, acc, m| fused32(a ^ 0x8000_0000, b, acc, m), |a, b, acc, m| fused64(a ^ (1 << 63), b, acc, m)),
         (0xb, _) => {}
         _ => return Err(Trap::Unimplemented),
     }
@@ -1326,6 +1344,16 @@ fn three_same(cpu: &mut Cpu, w: u32, u: u32, d: u32, n: u32, m: u32, quad: bool)
                 return Err(Trap::Undefined);
             }
             pairwise(vn, vm, bits, count, |x, y| x.wrapping_add(y))
+        }
+        (12, 1) => {
+            // VFMA.F32 and VFMS.F32 (VFPv4, ARMv7s): vd += vn * vm per lane, rounded once.
+            if unsigned || size & 1 != 0 {
+                return Err(Trap::Undefined);
+            }
+            let negate = if size & 2 != 0 { 0x8000_0000 } else { 0 };
+            build(32, width / 32, |i| {
+                fused32(el(vn, 32, i) as u32 ^ negate, el(vm, 32, i) as u32, el(vd, 32, i) as u32, NEON_MODE) as u64
+            })
         }
         (13..=15, _) => {
             let lanes = width / 32;

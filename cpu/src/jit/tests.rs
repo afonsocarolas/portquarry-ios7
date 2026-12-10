@@ -1798,3 +1798,39 @@ fn muls_in_thumb_it_keeps_the_interpreter_flags() {
         assert!(cpu.st.z && cpu.st.c && !cpu.st.n && !cpu.st.v);
     }
 }
+
+#[test]
+fn compiled_armv7s_divides_match_the_interpreter() {
+    // (dividend, divisor, SDIV, UDIV): rounding toward zero, a zero divisor and INT_MIN / -1.
+    let cases: [(u32, u32, u32, u32); 5] = [
+        (7, 2, 3, 3),
+        (-7i32 as u32, 2, -3i32 as u32, 0x7fff_fffc),
+        (7, -2i32 as u32, -3i32 as u32, 0),
+        (5, 0, 0, 0),
+        (0x8000_0000, u32::MAX, 0x8000_0000, 0),
+    ];
+    // sdiv r0,r1,r2; udiv r3,r1,r2; then the same into r1 to check rd == rn.
+    let arm_code = arm(&[0xe710_f211, 0xe733_f211, 0xe711_f211, 0xef00_0000]);
+    let thumb_code = thumb(&[0xfb91, 0xf0f2, 0xfbb1, 0xf3f2, 0xfb91, 0xf1f2, 0xdf00]);
+    for (code, thumb_mode) in [(&arm_code, false), (&thumb_code, true)] {
+        let mut cpu = machine(code, thumb_mode);
+        let (n, m, _, _) = cases[0];
+        cpu.st.r[1] = n;
+        cpu.st.r[2] = m;
+        for _ in 0..WARM_RUNS {
+            cpu.st.r[1] = n;
+            assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 4));
+        }
+        assert!(cpu.jit_active(), "the divide block should have been compiled");
+        for (n, m, signed, unsigned) in cases {
+            cpu.st.r[1] = n;
+            cpu.st.r[2] = m;
+            assert_eq!(run_from_entry(&mut cpu, 64, NO_STOP_ADDRESS), (Stop::Svc, 4));
+            assert_eq!(
+                (cpu.st.r[0], cpu.st.r[3], cpu.st.r[1]),
+                (signed, unsigned, signed),
+                "{n:#x} / {m:#x}, thumb {thumb_mode}"
+            );
+        }
+    }
+}

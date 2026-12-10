@@ -677,6 +677,14 @@ pub fn decode32(hw1: u32, hw2: u32) -> Inst {
                         i.a = (sub & 1) as u8 | 2;
                         Op::Smlald
                     }
+                    (1, 15) | (3, 15) => {
+                        // SDIV and UDIV (ARMv7s): bits 15:12 must be all ones.
+                        if rt != 15 {
+                            return undefined;
+                        }
+                        i.rs = 0;
+                        if (hw1 >> 4) & 7 == 1 { Op::Sdiv } else { Op::Udiv }
+                    }
                     (6, 0) => Op::Umlal,
                     (6, 6) => Op::Umaal,
                     _ => return undefined,

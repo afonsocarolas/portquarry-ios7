@@ -33,6 +33,10 @@ pub enum Op {
     Smmla,
     Usad8,
     Usada8,
+    /// ARMv7s (and ARMv7VE) integer divides: rd = rn / rm, rounding toward zero; a zero
+    /// divisor gives 0, as with SCTLR.DZ clear.
+    Sdiv,
+    Udiv,
     Clz,
     Rbit,
     Rev,

@@ -7,6 +7,8 @@ use std::path::Path;
 const CPU_ARM: u32 = 12;
 const ARM_V6: u32 = 6;
 const ARM_V7: u32 = 9;
+/// The A6's ARMv7 with hardware divide and VFPv4, which iOS 7 for iPhone 5 and 5c targets.
+const ARM_V7S: u32 = 11;
 const HEADER_SIZE: usize = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +64,8 @@ fn arm_slice(bytes: &[u8]) -> io::Result<Range<usize>> {
         return Err(invalid("truncated universal architecture table"));
     }
     let table = &bytes[8..8 + 20 * count];
-    for subtype in [ARM_V7, ARM_V6] {
+    // ARMv7 first, so an app with both slices runs the code it has always run here.
+    for subtype in [ARM_V7, ARM_V7S, ARM_V6] {
         for arch in table.as_chunks::<20>().0 {
             if be_word(arch, 0) == CPU_ARM && be_word(arch, 4) & 0xffffff == subtype {
                 let start = be_word(arch, 8) as usize;
@@ -74,7 +77,7 @@ fn arm_slice(bytes: &[u8]) -> io::Result<Range<usize>> {
             }
         }
     }
-    Err(invalid("universal binary has no ARMv6 or ARMv7 slice"))
+    Err(invalid("universal binary has no ARMv6, ARMv7 or ARMv7s slice"))
 }
 
 impl Image {
@@ -94,9 +97,9 @@ impl Image {
         }
         if word(data, 0) != 0xfeedface
             || word(data, 4) != CPU_ARM
-            || !matches!(word(data, 8) & 0xffffff, ARM_V6 | ARM_V7)
+            || !matches!(word(data, 8) & 0xffffff, ARM_V6 | ARM_V7 | ARM_V7S)
         {
-            return Err(invalid("expected a 32-bit ARMv6 or ARMv7 Mach-O"));
+            return Err(invalid("expected a 32-bit ARMv6, ARMv7 or ARMv7s Mach-O"));
         }
         let file_type = match word(data, 12) {
             2 => FileType::Executable,

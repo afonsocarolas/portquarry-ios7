@@ -323,3 +323,93 @@ fn a_branch_leaves_a_decoded_run_early() {
     assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
     assert_eq!((cpu.st.r[0], cpu.executed), (3, 5));
 }
+
+/// (dividend, divisor, SDIV result, UDIV result), covering rounding toward zero, a zero
+/// divisor (0 with divide-by-zero traps off) and the one signed overflow.
+const DIVISIONS: [(u32, u32, u32, u32); 5] = [
+    (7, 2, 3, 3),
+    (-7i32 as u32, 2, -3i32 as u32, 0x7fff_fffc),
+    (7, -2i32 as u32, -3i32 as u32, 0),
+    (5, 0, 0, 0),
+    (0x8000_0000, u32::MAX, 0x8000_0000, 0),
+];
+
+#[test]
+fn armv7s_divides_in_arm_and_thumb() {
+    // sdiv r0,r1,r2; udiv r3,r1,r2; svc 0x80
+    let arm = words(&[0xe710_f211, 0xe733_f211, 0xef00_0080]);
+    let thumb = halves(&[0xfb91, 0xf0f2, 0xfbb1, 0xf3f2, 0xdf80]);
+    for (code, thumb_mode) in [(&arm, false), (&thumb, true)] {
+        for (n, m, signed, unsigned) in DIVISIONS {
+            let mut cpu = machine(code, thumb_mode);
+            cpu.st.r[1] = n;
+            cpu.st.r[2] = m;
+            assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+            assert_eq!((cpu.st.r[0], cpu.st.r[3]), (signed, unsigned), "{n:#x} / {m:#x}, thumb {thumb_mode}");
+        }
+    }
+}
+
+#[test]
+fn divide_encodings_with_bits_15_to_12_clear_stay_undefined() {
+    use pqcpu::inst::Op;
+    assert_eq!(pqcpu::arm::decode(0xe710_0211).op, Op::Undefined);
+    assert_eq!(pqcpu::thumb::decode32(0xfb91, 0x00f2).op, Op::Undefined);
+}
+
+// 1 + 2^-12 squared is 1 + 2^-11 + 2^-24. Rounded on its own the product loses 2^-24, so
+// adding -(1 + 2^-11) gives 0 unless the multiply-add rounds once, as VFPv4's do.
+const A32: u32 = 0x3f80_0800;
+const A32_SQUARED_ROUNDED: f32 = 1.0 + 1.0 / 2048.0;
+const A64: u64 = 0x3ff0_0000_0200_0000; // 1 + 2^-27, squared is 1 + 2^-26 + 2^-54.
+const A64_SQUARED_ROUNDED: f64 = 1.0 + 1.0 / 67_108_864.0;
+
+#[test]
+fn vfpv4_fused_multiply_adds_round_once() {
+    let tiny = 2f32.powi(-24);
+    // (instruction, accumulator, expected s0): s0 = f(s0, s1 * s2).
+    for (word, acc, expected) in [
+        (0xeea0_0a81, -A32_SQUARED_ROUNDED, tiny),  // vfma.f32 s0,s1,s2
+        (0xeea0_0ac1, A32_SQUARED_ROUNDED, -tiny),  // vfms.f32: s0 - s1*s2
+        (0xee90_0ac1, -A32_SQUARED_ROUNDED, -tiny), // vfnma.f32: -s0 - s1*s2
+        (0xee90_0a81, A32_SQUARED_ROUNDED, tiny),   // vfnms.f32: -s0 + s1*s2
+    ] {
+        for thumb_mode in [false, true] {
+            let code = if thumb_mode {
+                halves(&[(word >> 16) as u16, word as u16, 0xdf80])
+            } else {
+                words(&[word, 0xef00_0080])
+            };
+            let mut cpu = machine(&code, thumb_mode);
+            cpu.st.d[0] = u64::from(A32) << 32 | u64::from(acc.to_bits());
+            cpu.st.d[1] = u64::from(A32);
+            assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+            assert_eq!(f32::from_bits(cpu.st.d[0] as u32), expected, "{word:#x}, thumb {thumb_mode}");
+        }
+    }
+
+    // vfma.f64 d0,d1,d2; svc 0x80
+    let mut cpu = machine(&words(&[0xeea1_0b02, 0xef00_0080]), false);
+    cpu.st.d[0] = (-A64_SQUARED_ROUNDED).to_bits();
+    cpu.st.d[1] = A64;
+    cpu.st.d[2] = A64;
+    assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+    assert_eq!(f64::from_bits(cpu.st.d[0]), 2f64.powi(-54));
+}
+
+#[test]
+fn neon_fused_multiply_adds_round_once_per_lane() {
+    let tiny = 2f32.powi(-24);
+    let lanes = |value: f32| u64::from(value.to_bits()) * 0x1_0000_0001;
+    // vfma.f32 q0,q1,q2 and vfms.f32 q0,q1,q2
+    for (word, acc, expected) in [(0xf202_0c54, -A32_SQUARED_ROUNDED, tiny), (0xf222_0c54, A32_SQUARED_ROUNDED, -tiny)] {
+        let mut cpu = machine(&words(&[word, 0xef00_0080]), false);
+        cpu.st.d[0] = lanes(acc);
+        cpu.st.d[1] = lanes(acc);
+        for register in 2..6 {
+            cpu.st.d[register] = u64::from(A32) * 0x1_0000_0001;
+        }
+        assert_eq!(cpu.run(u64::MAX, u32::MAX), Stop::Svc);
+        assert_eq!((cpu.st.d[0], cpu.st.d[1]), (lanes(expected), lanes(expected)), "{word:#x}");
+    }
+}

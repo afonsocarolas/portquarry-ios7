@@ -1628,6 +1628,15 @@ impl Cpu {
                 }
                 self.st.r[i.rd as usize & 15] = sum;
             }
+            Op::Sdiv => {
+                let (n, m) = (self.reg(i.rn) as i32, self.reg(i.rm) as i32);
+                // A zero divisor gives 0, and wrapping_div gives INT_MIN for INT_MIN / -1.
+                self.st.r[i.rd as usize & 15] = if m == 0 { 0 } else { n.wrapping_div(m) as u32 };
+            }
+            Op::Udiv => {
+                let (n, m) = (self.reg(i.rn), self.reg(i.rm));
+                self.st.r[i.rd as usize & 15] = n.checked_div(m).unwrap_or(0);
+            }
             Op::Pkh => {
                 let operand = shift_c(self.reg(i.rm), i.rs, i.b as u32, self.st.c).0;
                 let rn = self.reg(i.rn);

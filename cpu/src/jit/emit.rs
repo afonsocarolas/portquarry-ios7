@@ -83,6 +83,7 @@ pub(super) fn supports(i: &Inst) -> bool {
             Op::Nop => true,
             Op::Mul => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.s <= S_OUTSIDE_IT,
             Op::Mla => i.rd < 15 && i.rn < 15 && i.rm < 15 && i.rs < 15 && i.s <= S_YES,
+            Op::Sdiv | Op::Udiv => i.rd < 15 && i.rn < 15 && i.rm < 15,
             Op::B | Op::Bl | Op::BlxImm => true,
             Op::Bx | Op::BlxReg => i.rm < 15,
             Op::Cbz => i.rn < 15 && i.cond == 14,
@@ -238,6 +239,16 @@ pub(super) fn emit(ops: &[(u32, Inst)], end_pc: u32, thumb: bool) -> Vec<u32> {
                     pending.replace_native(&mut code, NZ);
                     arithmetic_imm(&mut code, ZERO, RESULT, 0, true, true);
                 }
+                recent = Some(i.rd);
+            }
+            Op::Sdiv | Op::Udiv => {
+                // AArch64 SDIV/UDIV give 0 for a zero divisor and INT_MIN for INT_MIN / -1,
+                // as ARMv7s does with divide-by-zero traps off.
+                let left = operand(&mut code, LEFT, i.rn, recent);
+                let right = operand(&mut code, RIGHT, i.rm, recent);
+                let divide = if i.op == Op::Sdiv { 0x1ac0_0c00 } else { 0x1ac0_0800 };
+                code.push(reg3(divide, RESULT, left, right));
+                store_reg(&mut code, RESULT, i.rd);
                 recent = Some(i.rd);
             }
             Op::Adr => {

@@ -434,6 +434,10 @@ fn decode_media(w: u32) -> Inst {
             }
             i
         }
+        17 | 19 if op2 == 0 && rd == 15 => {
+            // SDIV and UDIV (ARMv7s): rd is bits 19:16, rm bits 11:8, rn bits 3:0.
+            simple(if op1 == 17 { Op::Sdiv } else { Op::Udiv }, rn, rm, (w >> 8) & 15)
+        }
         24 if op2 == 0 => {
             let ra = rd;
             let mut i = simple(if ra == 15 { Op::Usad8 } else { Op::Usada8 }, rn, rm, (w >> 8) & 15);
