@@ -311,15 +311,16 @@ Flappy Bird and Touch & Go were imported by the tester. The tests verified playb
 
 | Feature | Status |
 | --- | --- |
-| Touch | A single point with down, move, and up events. For fast taps, the runtime delivers down and up separately so the original keyboard accepts them. |
+| Touch | Several fingers at once (tested with up to four), with down, move, and up events for each. For fast taps, the runtime delivers down and up separately so the original keyboard accepts them. |
 | Home button | The button below the display returns to the Home Screen in a Home Screen session. |
 | Original on-screen keyboard | Tested in Settings, Notes, Contacts, Messages, and the Safari address bar. The original window server draws and animates the keyboard. It reached up to 19 fps on iPhone 14. Tapping a Mail account form field leaves the keyboard hidden. |
 | Physical keyboards and host input methods | Unsupported. |
 | Accelerometer | Apps that use `UIAccelerometer` get the phone's accelerometer at the rate they ask for, as on an iPhone 4. The host runs the sensor only while the app in front asks for readings. `CMMotionManager` from Core Motion isn't supported yet. |
 | Rotation | Apps get the device orientation through `UIDevice` and rotate their own interface, as on an iPhone 4. Like that phone's screen, the PortQuarry screen itself stays in portrait. |
 | Gyroscope | Unsupported. `CMMotionManager` from Core Motion isn't supported yet. |
-| Multitouch | Unsupported. |
 | Camera | With iOS camera permission, the original Camera viewfinder can show the rear camera feed. See the app results above. |
+| Battery | The status bar shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard is told when the battery changes, as on an iPhone. |
+| System sounds | The original interface sounds play on the host: the keyboard click, the lock and unlock sounds, the camera shutter, and the other sounds iOS 6 plays by their system sound IDs. Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play yet. |
 | Microphone and location | Unsupported. |
 | Importing host photos into the guest | Unsupported. |
 | Wi-Fi | The guest switch controls a virtual network. Joining or selecting a host Wi-Fi network from the guest is unavailable. |

@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -93,6 +96,20 @@ public final class MainActivity extends Activity {
     private Handler worker;
     private CameraFeed camera;
     private MotionFeed motion;
+    /** Passes the battery to the guest's status bar. The first report arrives on registering. */
+    private final BroadcastReceiver battery = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            int level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1);
+            int scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1);
+            int status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1);
+            int plugged = intent.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0);
+            if (level < 0 || scale <= 0) return;
+            // 0 unplugged, 1 charging, 2 full on external power, as iOS 6's status bar has them.
+            int state = plugged == 0 ? 0 : status == android.os.BatteryManager.BATTERY_STATUS_FULL ? 2 : 1;
+            NativeRuntime.nativeBattery(Math.round(level * 100f / scale), state);
+        }
+    };
     private SharedPreferences preferences;
     private FirmwareDownload firmwareDownload;
     private ScreenView screen;
@@ -122,6 +139,12 @@ public final class MainActivity extends Activity {
         worker = new Handler(guestThread.getLooper());
         camera = new CameraFeed(this, worker);
         motion = new MotionFeed(this, worker);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), null, worker,
+                    Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED), null, worker);
+        }
         FrameLayout layout = new FrameLayout(this);
         layout.setBackgroundColor(BACKGROUND);
         layout.setPadding(dp(10), dp(8), dp(10), dp(8));
@@ -492,6 +515,7 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         destroyed = true;
         main.removeCallbacks(checkDownload);
+        unregisterReceiver(battery);
         worker.post(() -> {
             closeGuest();
             guestThread.quitSafely();

@@ -385,6 +385,11 @@ extern "C" fn pq_guest_orientation(orientation: u32) {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_battery(level: u32, state: u32) {
+    crate::host_touch::post_battery(level, state);
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_accelerometer_interval() -> f64 {
     crate::host_touch::accelerometer_interval()
 }

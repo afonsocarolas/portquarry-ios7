@@ -3,7 +3,8 @@ import UIKit
 
 /// Feeds the guest the device's motion: the orientation whenever it changes, and the accelerometer
 /// while the app in front asks for readings. Both are relative to the guest screen, which turns with
-/// the host's interface on iPad and stays upright on iPhone.
+/// the host's interface on iPad and stays upright on iPhone. It also passes on the battery, which
+/// the guest's status bar shows.
 @MainActor
 final class MotionFeed {
     static let shared = MotionFeed()
@@ -11,7 +12,7 @@ final class MotionFeed {
     private let motion = CMMotionManager()
     private let readings = OperationQueue()
     private var poll: Timer?
-    private var observer: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
     /// The interface's turn from portrait, in quarter turns counterclockwise, read on the main thread.
     private var interfaceTurns = 0
 
@@ -23,10 +24,12 @@ final class MotionFeed {
     func start() {
         guard poll == nil else { return }
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        observer = NotificationCenter.default.addObserver(
-            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
-        ) { _ in
-            MainActor.assumeIsolated { MotionFeed.shared.update() }
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        observers = [UIDevice.orientationDidChangeNotification, UIDevice.batteryLevelDidChangeNotification,
+                     UIDevice.batteryStateDidChangeNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { MotionFeed.shared.update() }
+            }
         }
         // The guest asks for readings from inside its own thread, so check a few times a second.
         poll = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
@@ -38,9 +41,10 @@ final class MotionFeed {
     func stop() {
         poll?.invalidate()
         poll = nil
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        UIDevice.current.isBatteryMonitoringEnabled = false
         motion.stopAccelerometerUpdates()
     }
 
@@ -49,6 +53,7 @@ final class MotionFeed {
         if let orientation = Self.guestOrientation(UIDevice.current.orientation, interfaceTurns: interfaceTurns) {
             pq_guest_orientation(orientation)
         }
+        postBattery()
         let interval = pq_guest_accelerometer_interval()
         guard interval > 0, motion.isAccelerometerAvailable else {
             if motion.isAccelerometerActive { motion.stopAccelerometerUpdates() }
@@ -64,6 +69,19 @@ final class MotionFeed {
             let (x, y) = Self.rotate(x: acceleration.x, y: acceleration.y, turns: turns)
             pq_guest_acceleration(Float(x), Float(y), Float(acceleration.z))
         }
+    }
+
+    /// The bridge keeps the last report, so posting the same values again costs nothing.
+    private func postBattery() {
+        let device = UIDevice.current
+        // The simulator, and a device that can't tell, reports an unknown state and level -1.
+        guard device.batteryState != .unknown, device.batteryLevel >= 0 else { return }
+        let state: UInt32 = switch device.batteryState {
+        case .charging: 1
+        case .full: 2
+        default: 0
+        }
+        pq_guest_battery(UInt32((device.batteryLevel * 100).rounded()), state)
     }
 
     private static var interfaceOrientation: UIInterfaceOrientation {

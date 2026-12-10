@@ -41,6 +41,9 @@ void pq_guest_touch(uint32_t finger, uint32_t phase, float x, float y, uint64_t 
 void pq_guest_acceleration(float x, float y, float z);
 /// The device's orientation relative to the guest screen, as a UIDeviceOrientation (1 to 6).
 void pq_guest_orientation(uint32_t orientation);
+/// The host's battery for the guest's status bar: the level in percent and the power source,
+/// 0 unplugged, 1 charging, 2 full. Kept for sessions that start later.
+void pq_guest_battery(uint32_t level, uint32_t state);
 /// Seconds between the accelerometer readings the guest in front wants, or 0 when it wants none.
 double pq_guest_accelerometer_interval(void);
 void pq_guest_set_sound(bool enabled);

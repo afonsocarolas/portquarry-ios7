@@ -1,5 +1,6 @@
 //! Touches and motion handed over by the host's UI thread while the guest runs on its own thread.
 
+use crate::battery::HostBattery;
 use crate::input::TouchPhase;
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -21,6 +22,8 @@ pub(crate) struct HostMotion {
     pub(crate) acceleration: Option<[f32; 3]>,
     /// A UIDeviceOrientation, or 0 before the host knows.
     pub(crate) orientation: u32,
+    /// The host's battery, once the host has reported it.
+    pub(crate) battery: Option<HostBattery>,
 }
 
 #[derive(Default)]
@@ -58,6 +61,19 @@ impl TouchInbox {
             return;
         }
         motion.0.orientation = orientation;
+        drop(motion);
+        let _touches = self.lock();
+        self.arrived.notify_one();
+    }
+
+    /// The host's battery level and power source. A change wakes the guest, which updates the
+    /// status bar at once.
+    pub fn post_battery(&self, battery: HostBattery) {
+        let mut motion = self.motion_lock();
+        if motion.0.battery == Some(battery) {
+            return;
+        }
+        motion.0.battery = Some(battery);
         drop(motion);
         let _touches = self.lock();
         self.arrived.notify_one();
