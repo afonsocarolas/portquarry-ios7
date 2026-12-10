@@ -35,7 +35,8 @@ struct Touch {
 impl Touch {
     /// A GraphicsServices hand event with one path for each touch. UIKit starts a UITouch for a
     /// touching path with a new index, moves the ones it knows, and ends one whose path is no
-    /// longer touching in an event of type 6. Touches without a path in the event stay as they are.
+    /// longer touching. It also ends the touches an event has no path for, so every event lists
+    /// every finger that is down, as the digitizer's reports do.
     fn data(touches: &[Touch], tick: u64, wide: bool) -> Vec<u8> {
         let first = touches[0];
         let path = if wide { 28 } else { 24 };
@@ -46,7 +47,13 @@ impl Touch {
         data[28..36].copy_from_slice(&tick.to_le_bytes());
         let payload = (data.len() - 52) as u32;
         data[48..52].copy_from_slice(&payload.to_le_bytes());
-        data[52..56].copy_from_slice(&(first.phase as u32).to_le_bytes());
+        // Type 6 lifts the whole hand, ending every touch. When one finger lands or lifts while
+        // others stay down, the digitizer reports type 5, a change in the fingers.
+        let kind = match first.phase {
+            TouchPhase::Down | TouchPhase::Up if touches.len() > 1 => 5,
+            phase => phase as u32,
+        };
+        data[52..56].copy_from_slice(&kind.to_le_bytes());
         data[86..88].copy_from_slice(&(touches.len() as u16).to_le_bytes());
         for (number, touch) in touches.iter().enumerate() {
             let start = 88 + path * number;
@@ -71,6 +78,8 @@ struct Finger {
 pub(crate) struct Input {
     pending: VecDeque<Touch>,
     fingers: Vec<Finger>,
+    /// The fingers the guest has been told are down, where it was last told they are.
+    touching: Vec<Touch>,
     identity: u8,
     down_delivered: bool,
     down_taken: Option<Instant>,
@@ -272,12 +281,11 @@ impl Input {
             {
                 count += 1;
             }
-            let touches: Vec<Touch> = self.pending.iter().take(count).copied().collect();
-            if !mach.post_input(&Touch::data(&touches, tick, mach.uses_ios6_input())) {
+            if !mach.post_input(&Touch::data(&self.hand(count), tick, mach.uses_ios6_input())) {
                 self.wake = Some(now + Duration::from_millis(2));
                 return;
             }
-            self.pending.drain(..count);
+            self.sent(count);
             self.last_posted = Some(touch.phase);
             if touch.phase == TouchPhase::Move {
                 self.last_move = Some(now);
@@ -287,6 +295,36 @@ impl Input {
                 self.down_delivered = true;
                 self.down_tick = tick;
                 self.down_taken = None;
+            }
+        }
+    }
+
+    /// The paths of the next event: the first `count` waiting touches, then every other finger the
+    /// guest knows is down, where it last saw it.
+    fn hand(&self, count: usize) -> Vec<Touch> {
+        let mut touches: Vec<Touch> = self.pending.iter().take(count).copied().collect();
+        if touches[0].phase != TouchPhase::Cancel {
+            let still: Vec<Touch> = self
+                .touching
+                .iter()
+                .filter(|held| touches.iter().all(|touch| touch.index != held.index))
+                .copied()
+                .collect();
+            touches.extend(still);
+        }
+        touches
+    }
+
+    /// The first `count` waiting touches reached the guest.
+    fn sent(&mut self, count: usize) {
+        for sent in self.pending.drain(..count) {
+            match sent.phase {
+                TouchPhase::Cancel => self.touching.clear(),
+                TouchPhase::Up => self.touching.retain(|held| held.index != sent.index),
+                _ => match self.touching.iter_mut().find(|held| held.index == sent.index) {
+                    Some(held) => *held = sent,
+                    None => self.touching.push(sent),
+                },
             }
         }
     }
@@ -424,6 +462,51 @@ mod tests {
         // The first finger is still down, and a new finger takes the free path index.
         assert!(input.finger_touch(3, TouchPhase::Down, 100.0, 100.0, now));
         assert_eq!(input.pending.back().unwrap().index, 2);
+    }
+
+    #[test]
+    fn every_event_lists_every_finger_that_is_down() {
+        let now = Some(Instant::now());
+        let mut input = Input::default();
+        let paths = |touches: Vec<Touch>| touches.iter().map(|touch| (touch.index, touch.proximity, touch.x)).collect::<Vec<_>>();
+        // Finger 1 holds the D-pad.
+        assert!(input.finger_touch(1, TouchPhase::Down, 80.0, 30.0, now));
+        assert_eq!(paths(input.hand(1)), [(1, 3, 80.0)]);
+        input.sent(1);
+        // Finger 2 comes down and drags while finger 1 stays where it is.
+        assert!(input.finger_touch(2, TouchPhase::Down, 130.0, 300.0, now));
+        assert!(input.finger_touch(2, TouchPhase::Move, 150.0, 300.0, now));
+        // A finger that has not reached the guest yet is not listed in earlier events.
+        assert!(input.finger_touch(3, TouchPhase::Down, 200.0, 200.0, now));
+        assert_eq!(paths(input.hand(1)), [(2, 3, 130.0), (1, 3, 80.0)]);
+        input.sent(1);
+        assert_eq!(paths(input.hand(1)), [(2, 3, 150.0), (1, 3, 80.0)]);
+        input.sent(1);
+        assert_eq!(paths(input.hand(1)), [(3, 3, 200.0), (1, 3, 80.0), (2, 3, 150.0)]);
+        input.sent(1);
+        // Lifting finger 2 keeps the other fingers in the event, or UIKit would end them.
+        assert!(input.finger_touch(2, TouchPhase::Up, 150.0, 300.0, now));
+        let up = input.hand(1);
+        assert_eq!((up[0].phase, paths(up.clone())), (TouchPhase::Up, vec![(2, 0, 150.0), (1, 3, 80.0), (3, 3, 200.0)]));
+        // While other fingers stay down, a finger lifting is a change (5), not the hand lifting (6).
+        assert_eq!(word(&Touch::data(&up, 1, true), 52), 5);
+        input.sent(1);
+        assert!(input.finger_touch(3, TouchPhase::Up, 200.0, 200.0, now));
+        input.sent(1);
+        assert_eq!(paths(input.touching.clone()), [(1, 3, 80.0)]);
+        // The last finger lifting lifts the hand.
+        assert!(input.finger_touch(1, TouchPhase::Up, 80.0, 30.0, now));
+        assert_eq!(word(&Touch::data(&input.hand(1), 1, true), 52), 6);
+        input.sent(1);
+        assert!(input.touching.is_empty());
+        // A cancel ends every finger and lists only its own path.
+        assert!(input.finger_touch(1, TouchPhase::Down, 80.0, 30.0, now));
+        assert!(input.finger_touch(2, TouchPhase::Down, 90.0, 30.0, now));
+        input.sent(2);
+        input.cancel();
+        assert_eq!(input.hand(1).len(), 1);
+        input.sent(1);
+        assert!(input.touching.is_empty());
     }
 
     #[test]

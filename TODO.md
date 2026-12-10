@@ -1,12 +1,9 @@
 # TODO
 
-## Bugs
-
-- [ ] [#39](https://github.com/atomsprout/portquarry/issues/39): with 0.5.22, two fingers take turns instead of working together. In Minecraft PE, walking stops while the other finger looks around. A real iOS 6 hand event lists every finger that is down, but PortQuarry sends only the fingers that moved, so a held finger is missing from the other finger's events.
-
 ## Waiting on others
 
-- [ ] Test two-finger input on the Pixel 6 in Minecraft PE: hold the D-pad with one finger and drag to look with another. adb can't inject two fingers at once, so the 0.5.22 multi-touch change was only tested with one finger on Android.
+- [ ] Test two-finger input on the Pixel 6 in Minecraft PE with 0.5.23: hold the D-pad with one finger and drag to look with another. adb can't inject two fingers at once, so Android multi-touch has only been tested with one finger.
+- [ ] [#39](https://github.com/atomsprout/portquarry/issues/39): fingers took turns in 0.5.22. 0.5.23 fixes it; waiting for the reporter to confirm.
 - [ ] [#36](https://github.com/atomsprout/portquarry/issues/36): entity lighting in Minecraft PE 0.8.0 and later. Waiting for a retest on 0.5.22, plus the log line that lists the untranslated OpenGL ES functions.
 - [ ] [#2](https://github.com/atomsprout/portquarry/issues/2): slow on the iPhone 16 Pro Max. Waiting for a retest on the latest release.
 
