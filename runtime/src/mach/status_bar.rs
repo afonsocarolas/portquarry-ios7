@@ -1,4 +1,5 @@
 use super::{Mach, HEADER_SIZE, NDR};
+use crate::battery::{BatteryState, HostBattery};
 use crate::vm::Vm;
 use pqcpu::mem::Memory;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,6 +15,20 @@ pub(super) struct StatusBar {
 impl Mach {
     pub(crate) fn enable_status_bar(&mut self) {
         self.status_bar = Some(StatusBar::default());
+    }
+
+    /// Shows the host's battery: the status bar this runtime serves changes at once, and
+    /// SpringBoard, which reads the battery through IOKit, is told it changed.
+    pub(crate) fn set_battery(&mut self, battery: HostBattery, memory: &mut Memory, vm: &mut Vm) {
+        if self.battery == battery {
+            return;
+        }
+        self.battery = battery;
+        self.notify_battery_changed();
+        if let Some(bar) = self.status_bar.as_mut().filter(|bar| bar.port.is_some()) {
+            bar.deadline = Some(Instant::now());
+            self.refresh_status_bar(memory, vm);
+        }
     }
 
     pub(crate) fn status_bar_deadline(&self) -> Option<Instant> {
@@ -64,7 +79,7 @@ impl Mach {
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let record = record(self.wide_context, wall.as_secs() as libc::time_t);
+        let record = record(self.wide_context, wall.as_secs() as libc::time_t, self.battery);
         let length = record.len() as u32;
         let Ok(address) = vm.allocate(memory, length, 3) else {
             return false;
@@ -93,7 +108,10 @@ impl Mach {
     }
 }
 
-fn record(wide: bool, seconds: libc::time_t) -> Vec<u8> {
+/// UIStatusBarComposedData's item for the battery percentage, next to the battery item (6).
+const BATTERY_PERCENT_ITEM: usize = 7;
+
+fn record(wide: bool, seconds: libc::time_t, battery: HostBattery) -> Vec<u8> {
     let (size, clock_offset, battery_offset) = if wide {
         (1964, 0x18, 0x600)
     } else {
@@ -109,6 +127,16 @@ fn record(wide: bool, seconds: libc::time_t) -> Vec<u8> {
         data[clock_offset..clock_offset + clock.len()].copy_from_slice(clock.as_bytes());
     }
     data[6] = 1;
-    data[battery_offset..battery_offset + 4].copy_from_slice(&100u32.to_le_bytes());
+    data[BATTERY_PERCENT_ITEM] = 1;
+    // The capacity, the state (unplugged, charging or charged) and the percentage shown beside it.
+    let state = match battery.state {
+        BatteryState::Unplugged => 0u32,
+        BatteryState::Charging => 1,
+        BatteryState::Full => 2,
+    };
+    data[battery_offset..battery_offset + 4].copy_from_slice(&u32::from(battery.level).to_le_bytes());
+    data[battery_offset + 4..battery_offset + 8].copy_from_slice(&state.to_le_bytes());
+    let percent = format!("{}%", battery.level);
+    data[battery_offset + 8..battery_offset + 8 + percent.len()].copy_from_slice(percent.as_bytes());
     data
 }

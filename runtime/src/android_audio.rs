@@ -191,6 +191,9 @@ impl PcmStream {
         }
     }
 
+    /// The stream plays whatever has been pushed, so there's nothing to start.
+    pub(crate) fn start(&mut self) {}
+
     pub(crate) fn needs_samples(&self) -> bool {
         self.stream.as_ref().is_some_and(|stream| {
             stream.callback.pcm.buffered_frames() < stream.rate as usize * 80 / 1000

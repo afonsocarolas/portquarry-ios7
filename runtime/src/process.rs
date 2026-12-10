@@ -232,6 +232,7 @@ pub struct Process {
     can_forward_audio_queues: bool,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
     fmod_output: Option<crate::fmod_output::FmodOutput>,
+    ui_sounds: crate::ui_sound::UiSounds,
     sound_enabled: bool,
     firmware: Option<Firmware>,
     cache: Option<(SharedCache, u32)>,
@@ -474,6 +475,7 @@ impl Process {
             can_forward_audio_queues: crate::audio_queue::AudioQueues::supports(image),
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
             fmod_output,
+            ui_sounds: crate::ui_sound::UiSounds::new(true),
             sound_enabled: true,
             firmware,
             cache: None,
@@ -537,7 +539,15 @@ impl Process {
                 self.input.set_acceleration(acceleration);
             }
             self.input.set_orientation(motion.orientation);
+            if let Some(battery) = motion.battery {
+                self.mach.set_battery(battery, &mut self.cpu.mem, &mut self.vm);
+            }
         }
+    }
+
+    /// The host's battery, for the status bar and for SpringBoard.
+    pub fn set_battery(&mut self, battery: crate::battery::HostBattery) {
+        self.mach.set_battery(battery, &mut self.cpu.mem, &mut self.vm);
     }
 
     /// The accelerometer's reading in g along the guest screen: x to the right, y to the top
@@ -1242,6 +1252,7 @@ impl Process {
 
     pub fn set_sound(&mut self, enabled: bool) {
         self.sound_enabled = enabled;
+        self.ui_sounds.set_enabled(enabled);
         if let Some(openal) = &mut self.openal {
             openal.set_enabled(enabled);
         }
@@ -1686,6 +1697,15 @@ impl Process {
                         }
                     }
                     self.cpu.skip_break = true;
+                    continue;
+                }
+                if crate::system_sound::PLAY.contains(&address) {
+                    let id = self.cpu.st.r[0];
+                    let firmware = self.firmware.as_ref();
+                    self.ui_sounds.play(id, |path| {
+                        std::fs::read(firmware?.resolve(Path::new(path)).ok()?).ok()
+                    });
+                    self.return_from_break(0);
                     continue;
                 }
                 if address == crate::guest_inflate::ENTRY {

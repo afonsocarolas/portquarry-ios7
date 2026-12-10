@@ -1,5 +1,6 @@
 #[cfg(any(target_vendor = "apple", target_os = "android"))]
 mod audio_queue;
+mod battery;
 mod brightness;
 mod bsd;
 mod camera;
@@ -45,6 +46,7 @@ mod threads;
 mod time_zone;
 mod touch_inbox;
 mod uikit;
+mod ui_sound;
 mod uikit_output;
 mod vm;
 mod wallpaper;
@@ -64,5 +66,6 @@ pub use pqcpu::profile;
 /// Compares every native drawing routine with the guest code it stands for, in guests started later.
 pub fn check_native_routines() { pqcpu::mem::LOG_WRITES.store(true, std::sync::atomic::Ordering::Relaxed); }
 pub use pqcpu::native::{bitmap_acceleration_enabled, set_bitmap_acceleration};
+pub use battery::{BatteryState, HostBattery};
 pub use touch_inbox::TouchInbox;
 pub use uikit_output::{set_uikit_window_server, uikit_window_server_enabled};

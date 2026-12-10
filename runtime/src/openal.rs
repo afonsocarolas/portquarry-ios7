@@ -728,6 +728,13 @@ impl PcmStream {
             .as_mut()
             .is_some_and(|output| output.queue(samples))
     }
+
+    /// Starts playing what is queued, also when it's less than the headroom a stream keeps.
+    pub(crate) fn start(&mut self) {
+        if let Some(output) = &self.output {
+            output.start();
+        }
+    }
 }
 
 #[cfg(target_vendor = "apple")]
@@ -769,6 +776,19 @@ impl PcmOutput {
             sample_rate,
             channels,
         })
+    }
+
+    fn start(&self) {
+        let Some(_active) = self.host.activate() else {
+            return;
+        };
+        let mut state = 0;
+        unsafe {
+            (self.host.alGetSourcei)(self.source, Self::SOURCE_STATE, &mut state);
+            if state != Self::PLAYING {
+                (self.host.alSourcePlay)(self.source);
+            }
+        }
     }
 
     fn queue(&mut self, samples: &[u8]) -> bool {

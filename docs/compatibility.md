@@ -1,5 +1,13 @@
 # Compatibility
 
+## PortQuarry 0.5.25 battery, system sounds, and search
+
+- **Battery in the status bar ([issue #43](https://github.com/atomsprout/portquarry/issues/43)):** the status bar now shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard hears of each change through IOKit, as on an iPhone. Plugging the phone in shows the large charging battery on the lock screen and plays the connected-to-power sound, and a low battery turns the icon red.
+- **System sounds ([issue #42](https://github.com/atomsprout/portquarry/issues/42)):** iOS 6's own interface sounds now play: the keyboard click, the lock and unlock sounds, the camera shutter, the connected-to-power beep, and the others the system plays by their system sound IDs. They come from the firmware's original sound files. Sounds that apps create from their own files still don't play.
+- **Search page ([issue #41](https://github.com/atomsprout/portquarry/issues/41)):** not fixed yet. Spotlight finds nothing because its search daemon, `searchd`, isn't running. The first visit to the search page pauses for about 0.2 s on the Mac while SpringBoard's connection to `searchd` fails and the keyboard loads. Later visits were smooth.
+
+We checked the battery on the Mac with a new test, `make battery-smoke`. It changes the battery while the original Notes app and SpringBoard's lock screen are open, and checks what each one draws. On an iPhone 14 and a Pixel 6, the status bar matched each phone's battery. We checked the sounds on the Mac: typing two keys in Notes played the keyboard click twice, and switching the test battery to charging on the lock screen played the connected-to-power beep. Nobody has listened to them on a phone yet.
+
 ## PortQuarry 0.5.24 accelerometer and rotation
 
 - **Accelerometer:** apps that use `UIAccelerometer` now get the phone's accelerometer, at the rate they ask for. The host runs the sensor only while the app in front wants readings. On Android, the readings are converted to iOS axes and units.
@@ -311,15 +319,16 @@ Flappy Bird and Touch & Go were imported by the tester. The tests verified playb
 
 | Feature | Status |
 | --- | --- |
-| Touch | A single point with down, move, and up events. For fast taps, the runtime delivers down and up separately so the original keyboard accepts them. |
+| Touch | Several fingers at once (tested with up to four), with down, move, and up events for each. For fast taps, the runtime delivers down and up separately so the original keyboard accepts them. |
 | Home button | The button below the display returns to the Home Screen in a Home Screen session. |
 | Original on-screen keyboard | Tested in Settings, Notes, Contacts, Messages, and the Safari address bar. The original window server draws and animates the keyboard. It reached up to 19 fps on iPhone 14. Tapping a Mail account form field leaves the keyboard hidden. |
 | Physical keyboards and host input methods | Unsupported. |
 | Accelerometer | Apps that use `UIAccelerometer` get the phone's accelerometer at the rate they ask for, as on an iPhone 4. The host runs the sensor only while the app in front asks for readings. `CMMotionManager` from Core Motion isn't supported yet. |
 | Rotation | Apps get the device orientation through `UIDevice` and rotate their own interface, as on an iPhone 4. Like that phone's screen, the PortQuarry screen itself stays in portrait. |
 | Gyroscope | Unsupported. `CMMotionManager` from Core Motion isn't supported yet. |
-| Multitouch | Unsupported. |
 | Camera | With iOS camera permission, the original Camera viewfinder can show the rear camera feed. See the app results above. |
+| Battery | The status bar shows the phone's battery level, with the percentage, and whether it's charging or full. SpringBoard is told when the battery changes, as on an iPhone. |
+| System sounds | The original interface sounds play on the host: the keyboard click, the lock and unlock sounds, the camera shutter, and the other sounds iOS 6 plays by their system sound IDs. Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play yet. |
 | Microphone and location | Unsupported. |
 | Importing host photos into the guest | Unsupported. |
 | Wi-Fi | The guest switch controls a virtual network. Joining or selecting a host Wi-Fi network from the guest is unavailable. |

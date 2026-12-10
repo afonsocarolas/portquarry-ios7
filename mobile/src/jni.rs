@@ -290,6 +290,11 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOrientation(_
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeBattery(_: JNIEnv, _: JClass, level: jint, state: jint) {
+    crate::host_touch::post_battery(level.max(0) as u32, state.max(0) as u32);
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAccelerometerInterval(_: JNIEnv, _: JClass) -> jdouble {
     crate::host_touch::accelerometer_interval()
 }

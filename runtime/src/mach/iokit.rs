@@ -1,4 +1,5 @@
 use super::{append_port, Mach, HEADER_SIZE, IO_MASTER_PORT, NDR, SEND_INVALID_DATA, TASK_PORT};
+use crate::battery::{BatteryState, HostBattery};
 use crate::brightness::Brightness;
 use crate::macho::word;
 use crate::vm::Vm;
@@ -38,12 +39,27 @@ enum Connection {
     KeyStore,
 }
 
+#[derive(Clone, Copy)]
+struct Interest {
+    device: Device,
+    destination: u32,
+    reference: [u32; 4],
+}
+
+/// The message IOKit sends a client about a service it registered interest in.
+const NOTIFICATION_MESSAGE: u32 = 53;
+const SERVICE_MESSAGE_NOTIFICATION: u32 = 160;
+/// kIOPMMessageBatteryStatusHasChanged.
+const BATTERY_STATUS_CHANGED: u32 = 0xe002_4100;
+
 #[derive(Default)]
 pub(super) struct IoKit {
     registry: HashMap<Device, u32>,
     connections: HashMap<u32, Connection>,
     iterators: HashMap<u32, (u32, bool)>,
-    interests: HashMap<u32, u32>,
+    /// Interest notifications by name: the device, the port to notify, and the caller's
+    /// async reference, which goes back in every notification.
+    interests: HashMap<u32, Interest>,
     display: Display,
     surfaces: Surfaces,
     backboard: Option<u32>,
@@ -91,7 +107,7 @@ impl IoKit {
     }
 
     pub(super) fn remove_destination(&mut self, port: u32) {
-        self.interests.retain(|_, recipient| *recipient != port);
+        self.interests.retain(|_, interest| interest.destination != port);
         self.display.remove_destination(port);
     }
 
@@ -311,14 +327,14 @@ impl Mach {
             return match id {
                 2805 => {
                     let (key, _) = mig_string(data, 128).ok_or(SEND_INVALID_DATA)?;
-                    if let Some(xml) = property_xml(device, key) {
+                    if let Some(xml) = property_xml(device, key, self.battery) {
                         Ok((true, mapped_property(xml, memory, vm)?))
                     } else {
                         Ok((false, status(NOT_FOUND)))
                     }
                 }
                 2811 if device == Device::Battery && data.is_empty() => {
-                    Ok((true, mapped_property(all_battery_properties(), memory, vm)?))
+                    Ok((true, mapped_property(all_battery_properties(self.battery), memory, vm)?))
                 }
                 2850 => self.iokit_interest(device, data),
                 2862 => self.iokit_open(device, data),
@@ -430,6 +446,50 @@ impl Mach {
         self.replies.contains_key(&port).then_some(port)
     }
 
+    /// Tells everyone interested in the battery that its status changed, as the PMU driver does.
+    /// SpringBoard then reads the battery's properties again.
+    pub(super) fn notify_battery_changed(&mut self) {
+        let Some(&service) = self.iokit.registry.get(&Device::Battery) else {
+            return;
+        };
+        let interests: Vec<_> = self
+            .iokit
+            .interests
+            .values()
+            .filter(|interest| interest.device == Device::Battery)
+            .copied()
+            .collect();
+        for interest in interests {
+            let Some(queue) = self.replies.get(&interest.destination) else {
+                continue;
+            };
+            if queue.messages.len() >= queue.queue_limit {
+                continue;
+            }
+            // As the kernel sends it to a 32-bit task: a complex message whose one port
+            // descriptor carries the service, then an OSNotificationHeader with the caller's
+            // reference. IOKit passes the service to the callback.
+            let service = self.issue_send(service);
+            let mut message: Vec<u8> = [0x8000_1100, HEADER_SIZE as u32 + 64, 0, interest.destination, 0, NOTIFICATION_MESSAGE]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect();
+            append_port(&mut message, service, 17);
+            let mut reference = [0u32; 8];
+            reference[..4].copy_from_slice(&interest.reference);
+            message.extend(
+                // The content size and the notification type, then the reference.
+                [8, SERVICE_MESSAGE_NOTIFICATION]
+                    .into_iter()
+                    .chain(reference)
+                    // IOServiceInterestContent: the message and its one argument.
+                    .chain([BATTERY_STATUS_CHANGED, 0])
+                    .flat_map(u32::to_le_bytes),
+            );
+            self.enqueue_guest(interest.destination, message);
+        }
+    }
+
     fn iokit_interest(&mut self, device: Device, data: &[u8]) -> Result<(bool, Vec<u8>), u32> {
         let interest: &[u8] = match device {
             Device::Power => b"IOAppPowerStateInterest",
@@ -441,8 +501,9 @@ impl Mach {
         if name != interest || refs.len() != 20 || word(refs, 0) != 4 {
             return Err(SEND_INVALID_DATA);
         }
+        let reference = std::array::from_fn(|index| word(refs, 4 + 4 * index));
         let name = self.allocate_name().ok_or(SEND_INVALID_DATA)?;
-        self.iokit.interests.insert(name, destination);
+        self.iokit.interests.insert(name, Interest { device, destination, reference });
         Ok((true, port_reply(self.issue_send(name))))
     }
 
@@ -557,20 +618,23 @@ fn status(code: u32) -> Vec<u8> {
     bytes
 }
 
-const BATTERY_PROPERTIES: [(&str, &str); 10] = [
-    ("CurrentCapacity", "<integer size=\"32\">0x64</integer>"),
-    ("MaxCapacity", "<integer size=\"32\">0x64</integer>"),
-    ("Voltage", "<integer size=\"32\">0xed8</integer>"),
-    ("ExternalConnected", "<false/>"),
-    ("ExternalChargeCapable", "<false/>"),
-    ("IsCharging", "<false/>"),
-    ("FullyCharged", "<false/>"),
-    ("BatteryInstalled", "<true/>"),
-    ("CapacityEstimated", "<false/>"),
-    ("AtCriticalLevel", "<false/>"),
-];
+fn battery_properties(battery: HostBattery) -> [(&'static str, String); 10] {
+    let flag = |on: bool| if on { "<true/>" } else { "<false/>" }.to_owned();
+    [
+        ("CurrentCapacity", format!("<integer size=\"32\">{:#x}</integer>", battery.level)),
+        ("MaxCapacity", "<integer size=\"32\">0x64</integer>".to_owned()),
+        ("Voltage", "<integer size=\"32\">0xed8</integer>".to_owned()),
+        ("ExternalConnected", flag(battery.external_power())),
+        ("ExternalChargeCapable", flag(battery.external_power())),
+        ("IsCharging", flag(battery.state == BatteryState::Charging)),
+        ("FullyCharged", flag(battery.state == BatteryState::Full)),
+        ("BatteryInstalled", flag(true)),
+        ("CapacityEstimated", flag(false)),
+        ("AtCriticalLevel", flag(false)),
+    ]
+}
 
-fn property_xml(device: Device, key: &[u8]) -> Option<Vec<u8>> {
+fn property_xml(device: Device, key: &[u8], battery: HostBattery) -> Option<Vec<u8>> {
     let xml = match (device, key) {
         (Device::Root, b"model") => "<data ID=\"0\">aVBob25lMywxAA==</data>",
         (Device::Root, b"compatible") => {
@@ -581,10 +645,14 @@ fn property_xml(device: Device, key: &[u8]) -> Option<Vec<u8>> {
         }
         (Device::Display, b"swap_notify_trace") => "<integer size=\"32\" ID=\"0\">0x0</integer>",
         (Device::Battery, key) => {
-            BATTERY_PROPERTIES
-                .iter()
-                .find(|(name, _)| name.as_bytes() == key)?
-                .1
+            return battery_properties(battery)
+                .into_iter()
+                .find(|(name, _)| name.as_bytes() == key)
+                .map(|(_, value)| {
+                    let mut xml = value.into_bytes();
+                    xml.push(0);
+                    xml
+                });
         }
         _ => return None,
     };
@@ -593,9 +661,9 @@ fn property_xml(device: Device, key: &[u8]) -> Option<Vec<u8>> {
     Some(xml)
 }
 
-fn all_battery_properties() -> Vec<u8> {
+fn all_battery_properties(battery: HostBattery) -> Vec<u8> {
     let mut xml = b"<dict>".to_vec();
-    for (name, value) in BATTERY_PROPERTIES {
+    for (name, value) in battery_properties(battery) {
         xml.extend(format!("<key>{name}</key>{value}").into_bytes());
     }
     xml.extend(b"</dict>\0");

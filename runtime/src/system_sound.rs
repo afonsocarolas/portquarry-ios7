@@ -106,17 +106,27 @@ fn unique_arm_pattern(bytes: &[u8], pattern: &[u32]) -> Option<usize> {
     matches.next().is_none().then_some(offset)
 }
 
+/// The calls that play a system sound by its ID, the first argument. The runtime plays the
+/// predefined interface sounds itself (see `ui_sound`).
+pub(crate) const PLAY: [u32; 3] = [
+    0x37753464, // AudioServicesPlaySystemSound
+    0x37752d70, // AudioServicesPlayAlertSound
+    0x377534bc, // AudioServicesPlaySystemSoundWithVibration
+];
+
 /// The verified iOS 6 cache's alert and key-click calls normally contact the system sound daemon.
-/// Complete the silent operations immediately, and report sound creation as unavailable.
+/// The calls in `PLAY` stop for the runtime. The other operations complete silently at once, and
+/// sound creation is reported as unavailable.
 pub(crate) fn install(cpu: &mut Cpu) {
+    for address in PLAY {
+        cpu.breaks.insert(address);
+        cpu.mark(address);
+    }
     let operations: &[(u32, &[u32])] = &[
         (
             native::SYSTEM_SOUND_SILENT,
             &[
-                0x37753464, // AudioServicesPlaySystemSound
-                0x37752d70, // AudioServicesPlayAlertSound
                 0x377534a0, // AudioServicesPlaySoundWithBehavior
-                0x377534bc, // AudioServicesPlaySystemSoundWithVibration
                 0x37753610, // AudioServicesStartSystemSound
                 0x3775364c, // AudioServicesStopSystemSound
                 0x37754084, // AudioServicesDisposeSystemSoundID

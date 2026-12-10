@@ -1,14 +1,31 @@
 //! The running session's touch inbox, reachable from the host's UI thread. It also takes the
 //! device's motion.
 
-use portquarry_runtime::{TouchInbox, TouchPhase};
+use portquarry_runtime::{BatteryState, HostBattery, TouchInbox, TouchPhase};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 static INBOX: Mutex<Option<Arc<TouchInbox>>> = Mutex::new(None);
+/// The host's battery as last reported, handed to every session that starts.
+static BATTERY: Mutex<Option<HostBattery>> = Mutex::new(None);
 
 pub(crate) fn connect(inbox: Option<Arc<TouchInbox>>) {
+    if let (Some(inbox), Some(battery)) = (&inbox, *BATTERY.lock().unwrap_or_else(PoisonError::into_inner)) {
+        inbox.post_battery(battery);
+    }
     *INBOX.lock().unwrap_or_else(PoisonError::into_inner) = inbox;
+}
+
+/// The host's battery level in percent and its power source: 0 unplugged, 1 charging, 2 full.
+pub(crate) fn post_battery(level: u32, state: u32) {
+    let state = match state {
+        1 => BatteryState::Charging,
+        2 => BatteryState::Full,
+        _ => BatteryState::Unplugged,
+    };
+    let battery = HostBattery::new(level.min(100) as u8, state);
+    *BATTERY.lock().unwrap_or_else(PoisonError::into_inner) = Some(battery);
+    with_inbox(|inbox| inbox.post_battery(battery));
 }
 
 /// Uses the guest's phase numbers. `finger` is the host's id for the finger. Touches without a

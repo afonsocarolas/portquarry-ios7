@@ -32,6 +32,8 @@ final class NativeRuntime {
     static native void nativeAcceleration(float x, float y, float z);
     /** The device's orientation as a UIDeviceOrientation, 1 to 6. */
     static native void nativeOrientation(int orientation);
+    /** The battery level in percent and the power source: 0 unplugged, 1 charging, 2 full. */
+    static native void nativeBattery(int level, int state);
     /** Seconds between the readings the guest in front wants, or 0 when it wants none. */
     static native double nativeAccelerometerInterval();
     static native void nativeCameraFrame(int width, int height, int rotation,
