@@ -1,6 +1,7 @@
 //! For the verified iPhone 4 iOS 6 cache, translate EAGL and OpenGL ES 1.1 and 2.0 guest calls.
 mod drawable;
 mod host;
+mod names;
 mod shared;
 
 use crate::{vm::Vm, DisplayFrame};
@@ -84,7 +85,18 @@ enum Operation {
     CullFace,
     FrontFace,
     StencilFunc,
+    StencilFuncSeparate,
+    StencilMask,
+    StencilOp,
     StencilOpSeparate,
+    ClearStencil,
+    BlendColor,
+    BlendEquation,
+    BlendEquationSeparate,
+    SampleCoverage,
+    Flush,
+    IsTexture,
+    TextureParameterFloat,
     Enable,
     Disable,
     BindTexture,
@@ -171,6 +183,17 @@ const HOOKS: &[(u32, Operation)] = &[
     (0x36a60524, Operation::FrontFace),
     (0x36a60ec0, Operation::StencilFunc),
     (0x36a6200c, Operation::StencilOpSeparate),
+    (0x36a61fe0, Operation::StencilFuncSeparate),
+    (0x36a60ee0, Operation::StencilMask),
+    (0x36a60efc, Operation::StencilOp),
+    (0x36a60148, Operation::ClearStencil),
+    (0x36a61228, Operation::BlendColor),
+    (0x36a61274, Operation::BlendEquation),
+    (0x36a62054, Operation::BlendEquationSeparate),
+    (0x36a614b4, Operation::SampleCoverage),
+    (0x36a60494, Operation::Flush),
+    (0x36a608f0, Operation::IsTexture),
+    (0x36a61060, Operation::TextureParameterFloat),
     (0x36a6007c, Operation::Clear),
     (0x36a60094, Operation::ClearColor),
     (0x36a60198, Operation::Color),
@@ -608,6 +631,21 @@ impl Gles {
         };
         Ok(Some(result))
     }
+}
+
+/// The OpenGL ES functions an app imports that PortQuarry does not translate. A call to one of
+/// them runs the iOS 6 framework's own code, which does nothing on our contexts, so a missing
+/// function shows up only as missing drawing. Sorted and without duplicates.
+pub(crate) fn untranslated_imports<'a>(symbols: impl Iterator<Item = &'a [u8]>) -> Vec<String> {
+    let mut missing: Vec<String> = symbols
+        .filter_map(|symbol| symbol.strip_prefix(b"_"))
+        .filter(|name| name.starts_with(b"gl"))
+        .filter(|name| !names::NAMES.iter().any(|(known, _)| known.as_bytes() == *name))
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    missing.sort();
+    missing.dedup();
+    missing
 }
 
 fn strings_for_api(index: usize, memory: &mut Memory, vm: &mut Vm) -> io::Result<[u32; 5]> {
@@ -1116,6 +1154,7 @@ impl Context {
             CullFace => gl!(host, c"glCullFace", (u32), a),
             FrontFace => gl!(host, c"glFrontFace", (u32), a),
             StencilFunc => gl!(host, c"glStencilFunc", (u32, i32, u32), a, b as i32, c),
+            StencilOpSeparate if self.host_index == 0 => return Ok(self.reject()),
             StencilOpSeparate => gl!(
                 host,
                 c"glStencilOpSeparate",
@@ -1139,6 +1178,23 @@ impl Context {
             Disable => gl!(host, c"glDisable", (u32), a),
             BindTexture => gl!(host, c"glBindTexture", (u32, u32), a, b),
             TextureParameter => self.sampling.parameter(host, a, b, c as i32)?,
+            // Every texture parameter of OpenGL ES 1.1 and 2.0 takes an enum or an integer.
+            TextureParameterFloat => self.sampling.parameter(host, a, b, f32::from_bits(c) as i32)?,
+            StencilFuncSeparate if self.host_index == 0 => return Ok(self.reject()),
+            StencilFuncSeparate => gl!(host, c"glStencilFuncSeparate", (u32, u32, i32, u32), a, b, c as i32, d),
+            StencilMask => gl!(host, c"glStencilMask", (u32), a),
+            StencilOp => gl!(host, c"glStencilOp", (u32, u32, u32), a, b, c),
+            ClearStencil => gl!(host, c"glClearStencil", (i32), a as i32),
+            BlendColor if self.host_index == 0 => return Ok(self.reject()),
+            BlendColor => gl!(host, c"glBlendColor", (f32, f32, f32, f32),
+                f32::from_bits(a), f32::from_bits(b), f32::from_bits(c), f32::from_bits(d)),
+            BlendEquation if self.host_index == 0 => return Ok(self.reject()),
+            BlendEquation => gl!(host, c"glBlendEquation", (u32), a),
+            BlendEquationSeparate if self.host_index == 0 => return Ok(self.reject()),
+            BlendEquationSeparate => gl!(host, c"glBlendEquationSeparate", (u32, u32), a, b),
+            SampleCoverage => gl!(host, c"glSampleCoverage", (f32, u8), f32::from_bits(a), b as u8),
+            Flush => gl!(host, c"glFlush", ()),
+            IsTexture => return Ok(u32::from(gl!(host, c"glIsTexture", (u32) -> u8, a))),
             TextureEnvironment => gl!(host, c"glTexEnvi", (u32, u32, i32), a, b, c as i32),
             UploadTexture | UpdateTexture => self.upload(
                 host,
@@ -1641,6 +1697,34 @@ fn orient_drawable(pixels: &[u32], layout: Layout) -> DisplayFrame {
         }
     }
     DisplayFrame::new(WIDTH_PX as u32, HEIGHT_PX as u32, argb)
+}
+
+#[cfg(test)]
+mod untranslated_tests {
+    use super::{fixed, geometry, names::NAMES, shader, untranslated_imports, HOOKS};
+
+    #[test]
+    fn every_named_function_is_a_hook() {
+        let hooks: Vec<u32> = HOOKS.iter().map(|&(address, _)| address)
+            .chain(shader::HOOKS.iter().map(|&(address, _)| address))
+            .chain(geometry::HOOKS.iter().map(|&(address, _)| address))
+            .chain(fixed::HOOKS.iter().map(|&(address, _)| address))
+            .collect();
+        for (name, address) in NAMES {
+            assert!(hooks.contains(address), "{name} at {address:#x} has no hook");
+        }
+        // Every hook except the 11 EAGLContext methods has its function name.
+        let mut unique = hooks.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), NAMES.len() + 11);
+    }
+
+    #[test]
+    fn lists_only_untranslated_gl_imports() {
+        let symbols: [&[u8]; 5] = [b"_glGetFloatv", b"_glLightxv", b"_objc_msgSend", b"_glLightxv", b"_glClipPlanef"];
+        assert_eq!(untranslated_imports(symbols.into_iter()), ["glClipPlanef", "glLightxv"]);
+    }
 }
 
 #[cfg(test)]

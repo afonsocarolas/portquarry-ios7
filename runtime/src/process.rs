@@ -222,6 +222,8 @@ pub struct Process {
     mach: Mach,
     files: Files,
     gles: Gles,
+    /// Reported once on the app's first frame: the GL functions it imports that are not translated.
+    untranslated_gl: Option<String>,
     gles_overlay: Option<DisplayFrame>,
     openal: Option<OpenAl>,
     #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -453,6 +455,13 @@ impl Process {
             mach,
             files,
             gles: Gles::default(),
+            untranslated_gl: {
+                let missing = crate::gles::untranslated_imports(image.imported_symbols());
+                (!missing.is_empty()).then(|| format!(
+                    "PortQuarry: this app imports OpenGL ES functions that are not translated: {}\n",
+                    missing.join(" ")
+                ))
+            },
             gles_overlay: None,
             openal: None,
             #[cfg(any(target_vendor = "apple", target_os = "android"))]
@@ -991,6 +1000,9 @@ impl Process {
         stderr: &mut dyn Write,
         trace: bool,
     ) -> io::Result<DisplayFrame> {
+        if let Some(notice) = self.untranslated_gl.take() {
+            stderr.write_all(notice.as_bytes())?;
+        }
         self.mach.capture_display(true);
         self.gles.capture();
         self.capture_windows(limit, timeout, stdout, stderr, trace, true)

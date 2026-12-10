@@ -1,5 +1,21 @@
 # Compatibility
 
+## PortQuarry 0.5.21 OpenGL ES coverage
+
+We scanned the game IPAs we test with for imported OpenGL ES functions that had no translation. Calls to those functions silently did nothing. The ones these games use are now passed to the host GL:
+
+- **Lighting and materials (OpenGL ES 1.1):** `glLightf`, `glLightfv`, `glLightModelf`, `glLightModelfv`, `glMaterialf`, `glMaterialfv` and `glTexEnvfv`.
+- **Stencil and blending:** `glStencilOp`, `glStencilMask`, `glStencilFuncSeparate`, `glClearStencil`, `glBlendColor`, `glBlendEquation` and `glBlendEquationSeparate`.
+- **Textures:** `glTexParameterf` and `glIsTexture`.
+- **Shaders (OpenGL ES 2.0):** `glUniformMatrix2fv`, `glUniformMatrix3fv`, `glUniform2iv`, `glUniform3iv`, `glUniform4iv`, `glDetachShader` and `glVertexAttrib4f`.
+- **Other:** `glFlush` and `glSampleCoverage`.
+
+The functions that exist only in OpenGL ES 2.0 set GL_INVALID_OPERATION on an ES 1.1 context, as the iOS driver does.
+
+When an imported app draws its first frame, the guest log now has one line that lists the OpenGL ES functions it imports that are still not translated. A game that is missing part of its drawing can be checked this way. The games we test with still import a few untranslated functions: `glCopyTexSubImage2D`, `glCompressedTexSubImage2D`, `glGetShaderSource`, `glGetFramebufferAttachmentParameterivOES`, `glPointSizePointerOES` and the `GL_APPLE_framebuffer_multisample` calls. PortQuarry doesn't advertise that extension.
+
+We checked Subway Surfers, from the menu into a run, on an iPhone 14, and Angry Birds Rio on a Pixel 6. On the Mac we checked Subway Surfers, Tekken Bowl and Flappy Bird. All of them drew as before.
+
 ## PortQuarry 0.5.20 fixes
 
 - **Minecraft PE 0.3.3 worlds ([issue #23](https://github.com/atomsprout/portquarry/issues/23)):** the 3D world now draws. The game builds its view frustum from the matrices that `glGetFloatv` returns. That call was not translated, so every chunk was culled and only the sky and the held block appeared. `glGetFloatv` now reads the host GL state. `glDepthRangef`, `glPolygonOffset`, `glLineWidth`, `glNormal3f` and `glFogx` are now passed to the host GL too.

@@ -123,9 +123,10 @@ impl LegacyVolume {
 
 /// Takes an exclusive `flock` on `file`. A session that has just closed, or an app process that
 /// was killed but has not finished exiting, can still hold it for a moment, so a held lock is
-/// tried again for up to five seconds before its EWOULDBLOCK is returned.
+/// tried again for up to five seconds before its EWOULDBLOCK is returned. Tests wait one second.
 pub(crate) fn lock_exclusive(file: &File) -> io::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let wait = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+    let deadline = std::time::Instant::now() + wait;
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
             return Ok(());
@@ -385,7 +386,7 @@ mod lock_tests {
         let holder = File::create(&path).unwrap();
         assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX) }, 0);
         let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(100));
             drop(holder);
         });
         lock_exclusive(&File::open(&path).unwrap()).unwrap();

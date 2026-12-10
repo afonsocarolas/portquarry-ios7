@@ -11,7 +11,13 @@ pub(super) enum Operation {
     FogFixed,
     FogVector,
     GetFloat,
+    Light,
+    LightModel,
+    LightModelVector,
+    LightVector,
     LineWidth,
+    Material,
+    MaterialVector,
     Normal,
     PolygonOffset,
     Frustum,
@@ -22,6 +28,7 @@ pub(super) enum Operation {
     Scale,
     ShadeModel,
     TextureEnvironment,
+    TextureEnvironmentVector,
     Translate,
 }
 
@@ -32,7 +39,13 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a604ac, Hook::Fixed(Operation::Fog)),
     (0x36a604ec, Hook::Fixed(Operation::FogFixed)),
     (0x36a60678, Hook::Fixed(Operation::GetFloat)),
+    (0x36a6098c, Hook::Fixed(Operation::Light)),
+    (0x36a609b4, Hook::Fixed(Operation::LightVector)),
+    (0x36a60914, Hook::Fixed(Operation::LightModel)),
+    (0x36a60954, Hook::Fixed(Operation::LightModelVector)),
     (0x36a60a14, Hook::Fixed(Operation::LineWidth)),
+    (0x36a60abc, Hook::Fixed(Operation::Material)),
+    (0x36a60b04, Hook::Fixed(Operation::MaterialVector)),
     (0x36a60b98, Hook::Fixed(Operation::Normal)),
     (0x36a60cf8, Hook::Fixed(Operation::PolygonOffset)),
     (0x36a604d0, Hook::Fixed(Operation::FogVector)),
@@ -44,6 +57,7 @@ pub(super) const HOOKS: &[(u32, Hook)] = &[
     (0x36a60e20, Hook::Fixed(Operation::Scale)),
     (0x36a60ea4, Hook::Fixed(Operation::ShadeModel)),
     (0x36a60f48, Hook::Fixed(Operation::TextureEnvironment)),
+    (0x36a60f70, Hook::Fixed(Operation::TextureEnvironmentVector)),
     (0x36a61178, Hook::Fixed(Operation::Translate)),
 ];
 
@@ -98,6 +112,37 @@ pub(super) fn call(
             let bytes: Vec<u8> = values[..count].iter().flat_map(|value| value.to_le_bytes()).collect();
             if !memory.write_raw(b, &bytes) {
                 return Ok(context.reject());
+            }
+        }
+        Light => gl!(host, c"glLightf", (u32, u32, f32), a, b, f32::from_bits(c)),
+        LightModel => gl!(host, c"glLightModelf", (u32, f32), a, f32::from_bits(b)),
+        Material => gl!(host, c"glMaterialf", (u32, u32, f32), a, b, f32::from_bits(c)),
+        LightVector | LightModelVector | MaterialVector | TextureEnvironmentVector => {
+            let (target, parameter, address) = match operation {
+                LightModelVector => (0, a, b),
+                _ => (a, b, c),
+            };
+            let count = match (operation, parameter) {
+                // Spot direction is three floats. Colors, positions and the
+                // texture environment color are four.
+                (LightVector, 0x1204) => 3,
+                (LightVector, 0x1200..=0x1203) => 4,
+                (LightModelVector, 0x0b53) => 4,
+                (MaterialVector, 0x1200..=0x1202 | 0x1600 | 0x1602) => 4,
+                (TextureEnvironmentVector, 0x2201) => 4,
+                _ => 1,
+            };
+            let mut bytes = [0u8; 16];
+            if !memory.read_raw(address, &mut bytes[..count * 4]) {
+                return Ok(context.reject());
+            }
+            let values = bytes.as_chunks::<4>().0.iter().map(|value| f32::from_le_bytes(*value));
+            let values: Vec<f32> = values.collect();
+            match operation {
+                LightVector => gl!(host, c"glLightfv", (u32, u32, *const f32), target, parameter, values.as_ptr()),
+                MaterialVector => gl!(host, c"glMaterialfv", (u32, u32, *const f32), target, parameter, values.as_ptr()),
+                TextureEnvironmentVector => gl!(host, c"glTexEnvfv", (u32, u32, *const f32), target, parameter, values.as_ptr()),
+                _ => gl!(host, c"glLightModelfv", (u32, *const f32), parameter, values.as_ptr()),
             }
         }
         LineWidth => gl!(host, c"glLineWidth", (f32), f32::from_bits(a)),
