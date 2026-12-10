@@ -1,9 +1,9 @@
 GUEST = build/abi-probe
-PACKAGE_VERSION ?= 0.5.25
+PACKAGE_VERSION ?= 0.5.26
 IOS_SIMULATOR ?= booted
 IOS_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-iOS-arm64-unsigned.ipa
 ANDROID_PACKAGE ?= build/dist/PortQuarry-$(PACKAGE_VERSION)-Android-arm64.apk
-ANDROID_VERSION_CODE ?= 20046
+ANDROID_VERSION_CODE ?= 20047
 
 .PHONY: cpu cpu-test ios-simulator ios-ipa ios-device-check release
 cpu:
@@ -111,7 +111,7 @@ $(GUEST): build/abi-probe.o
 .PHONY: firmware-ios6-smoke
 firmware-ios6-smoke: rust-firmware-entry-smoke rust-firmware-render-smoke rust-settings-touch-smoke \
 	rust-springboard-smoke app-resume-smoke rust-photos-smoke camera-smoke notes-smoke rust-buzzbee-smoke \
-	input-probe-smoke battery-smoke
+	input-probe-smoke battery-smoke search-smoke
 
 .PHONY: rust-photos-smoke
 rust-photos-smoke:
@@ -158,6 +158,13 @@ battery-smoke: | build
 	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
 	cargo run --locked --manifest-path runtime/Cargo.toml --release --example battery-smoke -- \
 		"$(FIRMWARE_ROOT)" build/battery
+
+# Searching for "no" on SpringBoard's search page lists Notes, and the result opens it.
+.PHONY: search-smoke
+search-smoke: | build
+	@test -n "$(FIRMWARE_ROOT)" || { echo "Set FIRMWARE_ROOT to the extracted iPhone3,1 10A403 firmware" >&2; exit 2; }
+	cargo run --locked --manifest-path runtime/Cargo.toml --release --example search-smoke -- \
+		"$(FIRMWARE_ROOT)" build/search
 
 .PHONY: rust-springboard-smoke
 rust-springboard-smoke:

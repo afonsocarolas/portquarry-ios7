@@ -14,6 +14,7 @@ mod memory_entry;
 mod photos;
 mod plist15;
 mod port_notifications;
+mod search;
 mod springboard_services;
 mod status_bar;
 mod tcc;
@@ -147,6 +148,7 @@ pub(crate) struct Mach {
     privacy: Option<tcc::Privacy>,
     trust_port: Option<u32>,
     web_bookmarks: Option<web_bookmarks::WebBookmarks>,
+    search: Option<search::Search>,
     workspace: Option<workspace::Workspace>,
     photo_proxy: Option<photos::PhotoProxy>,
     memory_entries: HashMap<u32, memory_entry::MemoryEntry>,
@@ -193,6 +195,7 @@ impl Mach {
             privacy: None,
             trust_port: None,
             web_bookmarks: None,
+            search: None,
             workspace: None,
             photo_proxy: None,
             memory_entries: HashMap::new(),
@@ -471,6 +474,9 @@ impl Mach {
         }
         if let Some(bookmarks) = &mut self.web_bookmarks {
             bookmarks.remove_port(name);
+        }
+        if let Some(search) = &mut self.search {
+            search.remove_port(name);
         }
         if let Some(workspace) = &mut self.workspace {
             for (alias, reply) in workspace.remove_port(name) {
@@ -1006,6 +1012,9 @@ impl Mach {
         }
         if self.web_bookmarks.as_ref().is_some_and(|service| service.owns(destination)) {
             return self.web_bookmarks_message(destination, request);
+        }
+        if self.search.as_ref().is_some_and(|service| service.owns(destination)) {
+            return self.search_message(destination, request);
         }
         if self
             .photo_proxy
