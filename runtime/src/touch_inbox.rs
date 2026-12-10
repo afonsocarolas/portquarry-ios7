@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HostTouch {
+    /// The host's id for the finger.
+    pub(crate) finger: u32,
     pub(crate) phase: TouchPhase,
     pub(crate) x: f32,
     pub(crate) y: f32,
@@ -20,12 +22,12 @@ pub struct TouchInbox {
 }
 
 impl TouchInbox {
-    /// `age` is how long ago the host sampled the finger.
-    pub fn post(&self, phase: TouchPhase, x: f32, y: f32, age: Duration) {
+    /// `age` is how long ago the host sampled the finger. `finger` is the host's id for it.
+    pub fn post(&self, finger: u32, phase: TouchPhase, x: f32, y: f32, age: Duration) {
         let now = Instant::now();
-        let touch = HostTouch { phase, x, y, time: now.checked_sub(age).unwrap_or(now) };
+        let touch = HostTouch { finger, phase, x, y, time: now.checked_sub(age).unwrap_or(now) };
         let mut touches = self.lock();
-        match touches.back_mut() {
+        match touches.iter_mut().rev().find(|last| last.finger == finger) {
             // The guest only needs the finger's latest position.
             Some(last) if phase == TouchPhase::Move && last.phase == phase => *last = touch,
             _ => touches.push_back(touch),
@@ -63,11 +65,21 @@ mod tests {
             (TouchPhase::Down, 1.0), (TouchPhase::Move, 2.0), (TouchPhase::Move, 3.5),
             (TouchPhase::Up, 4.0), (TouchPhase::Down, 5.0), (TouchPhase::Move, 6.0),
         ] {
-            inbox.post(phase, x, 10.0, Duration::ZERO);
+            inbox.post(0, phase, x, 10.0, Duration::ZERO);
         }
         let taken: Vec<_> = inbox.take().into_iter().map(|touch| (touch.phase as u32, touch.x)).collect();
         assert_eq!(taken, [(1, 1.0), (2, 3.5), (6, 4.0), (1, 5.0), (2, 6.0)]);
         assert!(inbox.take().is_empty());
+    }
+
+    #[test]
+    fn each_finger_keeps_its_own_latest_position() {
+        let inbox = TouchInbox::default();
+        inbox.post(1, TouchPhase::Move, 1.0, 10.0, Duration::ZERO);
+        inbox.post(2, TouchPhase::Move, 2.0, 10.0, Duration::ZERO);
+        inbox.post(1, TouchPhase::Move, 3.0, 10.0, Duration::ZERO);
+        let taken: Vec<_> = inbox.take().into_iter().map(|touch| (touch.finger, touch.x)).collect();
+        assert_eq!(taken, [(1, 3.0), (2, 2.0)]);
     }
 
     #[test]
@@ -77,7 +89,7 @@ mod tests {
         let start = Instant::now();
         let poster = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            host.post(TouchPhase::Down, 1.0, 1.0, Duration::ZERO);
+            host.post(0, TouchPhase::Down, 1.0, 1.0, Duration::ZERO);
         });
         while inbox.take().is_empty() {
             inbox.wait(Duration::from_secs(10));

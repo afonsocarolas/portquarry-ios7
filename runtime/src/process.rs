@@ -513,6 +513,11 @@ impl Process {
         self.input.touch(phase, x, y, Instant::now().checked_sub(age))
     }
 
+    /// One of several fingers down at once. `finger` is the host's id for it.
+    pub fn queue_finger_touch(&mut self, finger: u32, phase: TouchPhase, x: f32, y: f32) -> bool {
+        self.input.finger_touch(finger, phase, x, y, Some(Instant::now()))
+    }
+
     /// Takes the host's touches while running, or none when another guest is in front.
     pub fn listen_for_touches(&mut self, touches: Option<&Arc<TouchInbox>>) {
         self.touches = touches.cloned();
@@ -521,7 +526,7 @@ impl Process {
     pub fn receive_touches(&mut self) {
         if let Some(touches) = &self.touches {
             for touch in touches.take() {
-                self.input.touch(touch.phase, touch.x, touch.y, Some(touch.time));
+                self.input.finger_touch(touch.finger, touch.phase, touch.x, touch.y, Some(touch.time));
             }
         }
     }

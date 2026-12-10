@@ -1,5 +1,12 @@
 # Compatibility
 
+## PortQuarry 0.5.22 multi-touch and app icon
+
+- **Multi-touch ([issue #36](https://github.com/atomsprout/portquarry/issues/36)):** apps now get every finger on the screen, up to five. Before, a second finger was dropped while the first was down. In Minecraft PE, that meant you couldn't look around while walking. iOS 6 UIKit keys each touch by the path index in the GraphicsServices hand event, so each finger now gets its own path index. Its down, move and up events carry its path. Moves of several fingers are sent in one event. A cancel ends all the fingers, as it does in UIKit.
+- **App icon:** the new icon is based on [east2-west's design](https://github.com/atomsprout/portquarry/issues/19). It has the iOS 6 gloss, pinstripes and a brushed-metal P. We made the stripes softer and gave the letter a soft dark edge.
+
+We checked Minecraft PE 0.3.3 on an iPhone 14 with scripted fingers. One finger held the D-pad while a second finger dragged, and the camera tilted while the player walked. We checked the same on the Mac. On the Pixel 6, adb can't inject two fingers at once, so we only checked single-finger taps and drags with the new Android touch code.
+
 ## PortQuarry 0.5.21 OpenGL ES coverage
 
 We scanned the game IPAs we test with for imported OpenGL ES functions that had no translation. Calls to those functions silently did nothing. The ones these games use are now passed to the host GL:

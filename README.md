@@ -104,6 +104,8 @@ The [source-build and device-test guide](docs/ios-app.md#build) covers the mobil
 
 When [opening a GitHub issue](https://github.com/atomsprout/portquarry/issues), include the PortQuarry version, phone model, host OS version, and steps to reproduce. The gear menu's **Report a Problem** action fills in the device and version. Questions are welcome on [Discord](https://discord.gg/eGzEaP6TzR) and [Telegram](https://t.me/atomsprout).
 
+The app icon is based on a design by [east2-west](https://github.com/east2-west), contributed in [#19](https://github.com/atomsprout/portquarry/issues/19).
+
 ## License
 
 PortQuarry and BuzzBee are licensed under [Apache 2.0](LICENSE). See the [third-party notices](THIRD-PARTY-NOTICES.txt) for bundled dependencies.

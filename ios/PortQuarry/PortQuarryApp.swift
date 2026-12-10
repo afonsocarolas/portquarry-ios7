@@ -457,8 +457,8 @@ struct ScreenView: View {
                 ZStack {
                     Color.black
                     if session.showsGuest {
-                        GuestSurface { phase, location, time in
-                            touch(phase, at: location, scale: scale, time: time)
+                        GuestSurface { phase, finger, location, time in
+                            touch(phase, finger: finger, at: location, scale: scale, time: time)
                         }
                         .accessibilityHidden(true)
                     } else {
@@ -495,11 +495,16 @@ struct ScreenView: View {
 
     @State private var touchStart: CGPoint?
 
-    private func touch(_ phase: String, at location: CGPoint, scale: CGFloat, time: TimeInterval) {
+    @State private var touchFinger: UInt32?
+
+    private func touch(_ phase: String, finger: UInt32, at location: CGPoint, scale: CGFloat, time: TimeInterval) {
         // The guest screen has two pixels per point, so fractions of a point matter in a slow drag.
         let x = min(319.99, max(0, location.x / scale))
         let y = min(479.99, max(0, location.y / scale))
-        session.touch(phase, x: x, y: y, at: time)
+        session.touch(phase, finger: finger, x: x, y: y, at: time)
+        // The Home hint follows the first finger only.
+        guard touchFinger == nil ? phase == "down" : touchFinger == finger else { return }
+        touchFinger = phase == "up" || phase == "cancel" ? nil : finger
         switch phase {
         case "down":
             touchStart = CGPoint(x: x, y: y)
@@ -515,11 +520,12 @@ struct ScreenView: View {
 
 /// The guest's screen: shows its frames and takes its touches.
 private struct GuestSurface: UIViewRepresentable {
-    let send: (String, CGPoint, TimeInterval) -> Void
+    let send: (String, UInt32, CGPoint, TimeInterval) -> Void
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface()
-        view.isMultipleTouchEnabled = false
+        // Games such as Minecraft PE walk with one finger and look around with another.
+        view.isMultipleTouchEnabled = true
         view.isOpaque = true
         view.layer.contentsGravity = .resize
         GuestSession.shared.display = view
@@ -532,7 +538,10 @@ private struct GuestSurface: UIViewRepresentable {
     }
 
     final class Surface: UIView, GuestDisplay {
-        var send: ((String, CGPoint, TimeInterval) -> Void)?
+        var send: ((String, UInt32, CGPoint, TimeInterval) -> Void)?
+        /// The id the guest knows each finger by.
+        private var fingers: [ObjectIdentifier: UInt32] = [:]
+        private var nextFinger: UInt32 = 0
         /// Shows the frames. The guest's thread sets its contents itself unless direct
         /// presentation is off (`GuestSession.presentsDirectly`).
         let frames = CALayer()
@@ -578,8 +587,16 @@ private struct GuestSurface: UIViewRepresentable {
         }
 
         private func forward(_ phase: String, _ touches: Set<UITouch>) {
-            guard let touch = touches.first else { return }
-            send?(phase, touch.location(in: self), touch.timestamp)
+            for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
+                let key = ObjectIdentifier(touch)
+                if phase == "down" {
+                    nextFinger &+= 1
+                    fingers[key] = nextFinger
+                }
+                guard let finger = fingers[key] else { continue }
+                if phase == "up" || phase == "cancel" { fingers[key] = nil }
+                send?(phase, finger, touch.location(in: self), touch.timestamp)
+            }
         }
     }
 }

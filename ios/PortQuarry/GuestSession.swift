@@ -407,6 +407,12 @@ final class GuestSession: ObservableObject {
                             self.scriptError = "Could not capture \(label)."
                         }
                     }
+                case "finger":
+                    // finger:id,down|move|up,x,y drives one of several fingers down at once.
+                    let values = (parts.last ?? "").split(separator: ",").map(String.init)
+                    guard values.count == 4, let id = UInt32(values[0]), ["down", "move", "up"].contains(values[1]),
+                          let x = Int(values[2]), let y = Int(values[3]) else { continue }
+                    DispatchQueue.main.sync { self.touch(values[1], finger: id, x: CGFloat(x), y: CGFloat(y)) }
                 case "tap":
                     let point = (parts.last ?? "").split(separator: ",").compactMap { Int($0) }
                     guard point.count == 2 || point.count == 3 else { continue }
@@ -728,12 +734,12 @@ final class GuestSession: ObservableObject {
         }
     }
 
-    func touch(_ phase: String, x: CGFloat, y: CGFloat, at eventTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+    func touch(_ phase: String, finger: UInt32 = 0, x: CGFloat, y: CGFloat, at eventTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if recordingBenchmark {
             let codes: [String: Double] = ["down": 1, "move": 2, "up": 6, "cancel": 8]
             benchmarkTouches.append([eventTime, codes[phase] ?? 0, Double(x), Double(y)])
         }
-        rustGuest?.touch(phase, x: x, y: y, at: eventTime)
+        rustGuest?.touch(phase, finger: finger, x: x, y: y, at: eventTime)
     }
 
     /// Samples the picture below the status bar, whose clock changes by itself.

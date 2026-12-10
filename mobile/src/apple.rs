@@ -370,8 +370,8 @@ unsafe extern "C" fn pq_guest_render(
 }
 
 #[no_mangle]
-extern "C" fn pq_guest_touch(phase: u32, x: f32, y: f32, age_millis: u64) {
-    crate::host_touch::post(phase, x, y, Duration::from_millis(age_millis));
+extern "C" fn pq_guest_touch(finger: u32, phase: u32, x: f32, y: f32, age_millis: u64) {
+    crate::host_touch::post(finger, phase, x, y, Duration::from_millis(age_millis));
 }
 
 #[no_mangle]
