@@ -20,6 +20,8 @@ pub(crate) struct HostTouch {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct HostMotion {
     pub(crate) acceleration: Option<[f32; 3]>,
+    /// A gyroscope reading in radians a second about the guest screen's axes.
+    pub(crate) rotation: Option<[f32; 3]>,
     /// A UIDeviceOrientation, or 0 before the host knows.
     pub(crate) orientation: u32,
     /// The host's battery, once the host has reported it.
@@ -30,7 +32,14 @@ pub(crate) struct HostMotion {
 pub struct TouchInbox {
     touches: Mutex<VecDeque<HostTouch>>,
     arrived: Condvar,
-    motion: Mutex<(HostMotion, Option<Duration>)>,
+    motion: Mutex<(HostMotion, Wanted)>,
+}
+
+/// How often the guest in front wants each sensor read, if at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Wanted {
+    pub(crate) accelerometer: Option<Duration>,
+    pub(crate) gyro: Option<Duration>,
 }
 
 impl TouchInbox {
@@ -51,6 +60,12 @@ impl TouchInbox {
     /// An accelerometer reading in g along the guest screen's axes (see `Process::set_acceleration`).
     pub fn post_acceleration(&self, acceleration: [f32; 3]) {
         self.motion_lock().0.acceleration = Some(acceleration);
+    }
+
+    /// A gyroscope reading in radians a second about the guest screen's axes: x to the right,
+    /// y to the top and z out of the screen, counterclockwise positive, as iOS reports it.
+    pub fn post_rotation(&self, rotation: [f32; 3]) {
+        self.motion_lock().0.rotation = Some(rotation);
     }
 
     /// The device's orientation as a UIDeviceOrientation, relative to the guest screen. A change
@@ -82,17 +97,22 @@ impl TouchInbox {
     /// How often the guest in front wants accelerometer readings, so the host runs the sensor
     /// only while one is listening.
     pub fn accelerometer_interval(&self) -> Option<Duration> {
-        self.motion_lock().1
+        self.motion_lock().1.accelerometer
+    }
+
+    /// How often the guest in front wants gyroscope readings, if at all.
+    pub fn gyro_interval(&self) -> Option<Duration> {
+        self.motion_lock().1.gyro
     }
 
     /// Takes the latest motion and records how often the guest wants readings.
-    pub(crate) fn exchange_motion(&self, interval: Option<Duration>) -> HostMotion {
+    pub(crate) fn exchange_motion(&self, wanted: Wanted) -> HostMotion {
         let mut motion = self.motion_lock();
-        motion.1 = interval;
+        motion.1 = wanted;
         motion.0
     }
 
-    fn motion_lock(&self) -> MutexGuard<'_, (HostMotion, Option<Duration>)> {
+    fn motion_lock(&self) -> MutexGuard<'_, (HostMotion, Wanted)> {
         self.motion.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

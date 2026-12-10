@@ -52,6 +52,11 @@ pub(crate) fn post_acceleration(x: f32, y: f32, z: f32) {
     with_inbox(|inbox| inbox.post_acceleration([x, y, z]));
 }
 
+/// A gyroscope reading in radians a second about the guest screen's axes, counterclockwise.
+pub(crate) fn post_rotation(x: f32, y: f32, z: f32) {
+    with_inbox(|inbox| inbox.post_rotation([x, y, z]));
+}
+
 /// The device's orientation relative to the guest screen, as a UIDeviceOrientation (1 to 6).
 pub(crate) fn post_orientation(orientation: u32) {
     with_inbox(|inbox| inbox.post_orientation(orientation));
@@ -60,4 +65,9 @@ pub(crate) fn post_orientation(orientation: u32) {
 /// Seconds between the readings the guest in front wants, or 0 when it wants none.
 pub(crate) fn accelerometer_interval() -> f64 {
     with_inbox(|inbox| inbox.accelerometer_interval()).flatten().map_or(0.0, |interval| interval.as_secs_f64())
+}
+
+/// Seconds between the gyroscope readings the guest in front wants, or 0 when it wants none.
+pub(crate) fn gyro_interval() -> f64 {
+    with_inbox(|inbox| inbox.gyro_interval()).flatten().map_or(0.0, |interval| interval.as_secs_f64())
 }

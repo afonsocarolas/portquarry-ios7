@@ -285,6 +285,22 @@ extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeAcceleration(
 }
 
 #[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeRotation(
+    _: JNIEnv,
+    _: JClass,
+    x: jfloat,
+    y: jfloat,
+    z: jfloat,
+) {
+    crate::host_touch::post_rotation(x, y, z);
+}
+
+#[no_mangle]
+extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeGyroInterval(_: JNIEnv, _: JClass) -> jdouble {
+    crate::host_touch::gyro_interval()
+}
+
+#[no_mangle]
 extern "system" fn Java_dev_portquarry_android_NativeRuntime_nativeOrientation(_: JNIEnv, _: JClass, orientation: jint) {
     crate::host_touch::post_orientation(orientation as u32);
 }

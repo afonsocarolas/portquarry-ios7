@@ -55,22 +55,53 @@ fn main() -> io::Result<()> {
     }
     println!("PASS: UIDevice reported each new orientation once");
 
-    // The app asked UIAccelerometer for 30 readings a second.
-    if probe.guest.accelerometer_interval() != Some(Duration::from_secs_f64(1.0 / 30.0)) {
+    // The app asked UIAccelerometer, and Core Motion for both sensors, for 30 readings a second.
+    let near_30_hz = |interval: Option<Duration>| {
+        interval.is_some_and(|interval| interval.abs_diff(Duration::from_secs_f64(1.0 / 30.0)) < Duration::from_micros(10))
+    };
+    if !near_30_hz(probe.guest.accelerometer_interval()) {
         return Err(io::Error::other(format!(
             "the app's accelerometer interval is {:?}",
             probe.guest.accelerometer_interval()
         )));
     }
+    if !near_30_hz(probe.guest.gyro_interval()) {
+        return Err(io::Error::other(format!("the app's gyroscope interval is {:?}", probe.guest.gyro_interval())));
+    }
     probe.guest.set_acceleration([0.5, -0.25, -0.75]);
     let started = Instant::now();
     let seen = probe.settle()?;
     let seconds = started.elapsed().as_secs_f64();
-    let readings = seen.iter().filter(|line| *line == "acceleration 0.50 -0.25 -0.75").count();
-    if readings == 0 || readings != seen.len() || readings as f64 > seconds * 30.0 + 2.0 {
+    // The app reads Core Motion twice a second; the rest come from UIAccelerometer.
+    let (motion, uikit): (Vec<_>, Vec<_>) = seen.iter().partition(|line| line.starts_with("motion "));
+    let readings = uikit.iter().filter(|line| **line == "acceleration 0.50 -0.25 -0.75").count();
+    if readings == 0 || readings != uikit.len() || readings as f64 > seconds * 30.0 + 2.0 {
         return Err(io::Error::other(format!("in {seconds:.2} s the app saw {seen:?}")));
     }
     println!("PASS: UIAccelerometer delivered {readings} readings in {seconds:.2} s");
+    if !motion.iter().any(|line| *line == "motion acceleration 0.50 -0.25 -0.75")
+        || motion.iter().any(|line| line.starts_with("motion acceleration") && *line != "motion acceleration 0.50 -0.25 -0.75")
+    {
+        return Err(io::Error::other(format!("Core Motion's accelerometer gave {motion:?}")));
+    }
+    println!("PASS: Core Motion read the accelerometer");
+
+    // The gyroscope turns counterclockwise about each axis in turn.
+    for rotation in [[1.5, 0.0, 0.0], [0.0, -0.75, 0.0], [0.0, 0.0, 2.25]] {
+        probe.guest.set_rotation(rotation);
+        let expected = format!("motion rotation {:.2} {:.2} {:.2}", rotation[0], rotation[1], rotation[2]);
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.extend(probe.settle()?);
+            if seen.contains(&expected) {
+                break;
+            }
+        }
+        if !seen.contains(&expected) {
+            return Err(io::Error::other(format!("expected {expected}, the app saw {seen:?}")));
+        }
+    }
+    println!("PASS: Core Motion read the gyroscope");
     Ok(())
 }
 

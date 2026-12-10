@@ -18,7 +18,7 @@ See [docs/compatibility.md](docs/compatibility.md) for details.
 - [ ] Spotlight search ([#41](https://github.com/atomsprout/portquarry/issues/41)) finds only apps, by name. Contacts, mail, notes, music and other content aren't searched.
 - [ ] Sounds that apps create from their own files with `AudioServicesCreateSystemSoundID` don't play.
 - [ ] Camera has no video recording, flash, or camera switching.
-- [ ] Core Motion (`CMMotionManager`) isn't supported, so there's no gyroscope, and apps that read the accelerometer through Core Motion instead of `UIAccelerometer` get nothing.
+- [ ] Core Motion's device motion (attitude and user acceleration) and the magnetometer aren't checked yet. The raw accelerometer and gyroscope work. Check the gyroscope on the phones (iPhone 14, Pixel 6) by turning them.
 - [ ] Turn the phones (iPhone 14, Pixel 6) to landscape and upside down in InputProbe or a tilt game. Face up, the readings, and the rate the guest asks for are already checked on both.
 - [ ] Hardware keyboard input and importing photos from the host aren't supported.
 - [ ] Joining or selecting a host Wi-Fi network from the guest isn't supported.

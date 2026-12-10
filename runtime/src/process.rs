@@ -410,6 +410,10 @@ impl Process {
                     mach.install_springboard_services()
                         .ok_or_else(|| io::Error::other("cannot register the motion requests"))?;
                 }
+                if args[0] != b"/System/Library/CoreServices/SpringBoard.app/SpringBoard" {
+                    mach.install_hid_events()
+                        .ok_or_else(|| io::Error::other("cannot register the HID event system"))?;
+                }
                 mach.install_web_bookmarks()
                     .ok_or_else(|| io::Error::other("cannot register the WebBookmarks service"))?;
                 if !mach.service_is_active(b"com.apple.audio.AudioSession")
@@ -564,9 +568,16 @@ impl Process {
             for touch in touches.take() {
                 self.input.finger_touch(touch.finger, touch.phase, touch.x, touch.y, Some(touch.time));
             }
-            let motion = touches.exchange_motion(self.mach.accelerometer_interval());
+            let wanted = crate::touch_inbox::Wanted {
+                accelerometer: self.accelerometer_interval(),
+                gyro: self.gyro_interval(),
+            };
+            let motion = touches.exchange_motion(wanted);
             if let Some(acceleration) = motion.acceleration {
                 self.input.set_acceleration(acceleration);
+            }
+            if let Some(rotation) = motion.rotation {
+                self.input.set_rotation(rotation);
             }
             self.input.set_orientation(motion.orientation);
             if let Some(battery) = motion.battery {
@@ -591,9 +602,22 @@ impl Process {
         self.input.set_orientation(orientation);
     }
 
-    /// How often the guest wants accelerometer readings, if at all.
+    /// The gyroscope's reading in radians a second about the guest screen's axes.
+    pub fn set_rotation(&mut self, rotation: [f32; 3]) {
+        self.input.set_rotation(rotation);
+    }
+
+    /// How often the guest wants accelerometer readings, through UIAccelerometer or Core
+    /// Motion, if at all.
     pub fn accelerometer_interval(&self) -> Option<Duration> {
-        self.mach.accelerometer_interval()
+        let uikit = self.mach.accelerometer_interval();
+        let motion = self.mach.hid_interval(crate::mach::Sensor::Accelerometer);
+        uikit.into_iter().chain(motion).min()
+    }
+
+    /// How often the guest wants gyroscope readings, if at all.
+    pub fn gyro_interval(&self) -> Option<Duration> {
+        self.mach.hid_interval(crate::mach::Sensor::Gyro)
     }
 
     pub fn cancel_touch(&mut self) {

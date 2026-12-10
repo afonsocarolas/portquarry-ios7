@@ -380,6 +380,16 @@ extern "C" fn pq_guest_acceleration(x: f32, y: f32, z: f32) {
 }
 
 #[no_mangle]
+extern "C" fn pq_guest_rotation(x: f32, y: f32, z: f32) {
+    crate::host_touch::post_rotation(x, y, z);
+}
+
+#[no_mangle]
+extern "C" fn pq_guest_gyro_interval() -> f64 {
+    crate::host_touch::gyro_interval()
+}
+
+#[no_mangle]
 extern "C" fn pq_guest_orientation(orientation: u32) {
     crate::host_touch::post_orientation(orientation);
 }

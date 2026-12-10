@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod configd;
 mod installation;
+mod hid_events;
 mod iokit;
 mod local;
 mod memory_entry;
@@ -24,6 +25,7 @@ mod web_bookmarks;
 mod wifi;
 mod workspace;
 mod xpc;
+pub(crate) use hid_events::Sensor;
 pub(crate) use photos::PhotoRelay;
 pub(crate) use tcc::ASSETSD;
 pub(crate) use workspace::Launch as WorkspaceLaunch;
@@ -144,6 +146,7 @@ pub(crate) struct Mach {
     status_bar: Option<status_bar::StatusBar>,
     battery: crate::battery::HostBattery,
     wifi: wifi::Wifi,
+    hid_events: hid_events::HidEvents,
     port_notifications: port_notifications::Requests,
     installation: Option<installation::Installation>,
     privacy: Option<tcc::Privacy>,
@@ -191,6 +194,7 @@ impl Mach {
             status_bar: None,
             battery: Default::default(),
             wifi: wifi::Wifi::default(),
+            hid_events: hid_events::HidEvents::default(),
             port_notifications: port_notifications::Requests::default(),
             installation: None,
             privacy: None,
@@ -1057,6 +1061,9 @@ impl Mach {
         }
         let route = (destination, message_id);
         let request_bits = word(request, 0);
+        if self.hid_events.owns(destination) && word(request, 12) == 0 {
+            return self.hid_oneway(message_id, request_bits, &request[HEADER_SIZE..]);
+        }
         if self.wifi.owns(destination) && word(request, 12) == 0 {
             return self.wifi_oneway(
                 destination,
@@ -1077,6 +1084,7 @@ impl Mach {
             || self.iokit.expects_complex(destination, message_id)
             || self.wifi.expects_complex(destination, message_id)
             || self.configd.expects_complex(destination, message_id)
+            || self.hid_events.expects_complex(destination, message_id)
         {
             0x80001513
         } else {
@@ -1123,6 +1131,12 @@ impl Mach {
         } else if self.configd.owns(destination) {
             let (complex, payload) =
                 self.configd_request(destination, message_id, body, memory, vm)?;
+            if complex {
+                reply_bits |= 0x80000000;
+            }
+            reply.extend(payload);
+        } else if self.hid_events.owns(destination) {
+            let (complex, payload) = self.hid_request(destination, message_id, body, memory, vm)?;
             if complex {
                 reply_bits |= 0x80000000;
             }
